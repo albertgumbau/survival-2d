@@ -1,0 +1,27 @@
+import { TARGET_GAME_HEIGHT, PIXEL_SCALE } from './config';
+
+export interface ScreenSize {
+  canvasW: number; // tamaño del lienzo en píxeles reales de la pantalla
+  canvasH: number;
+  scale: number;   // píxeles de pantalla por cada píxel de juego (siempre entero)
+  gameW: number;   // tamaño de la vista en píxeles de juego
+  gameH: number;
+}
+
+// Mide la ventana en píxeles reales (teniendo en cuenta el escalado de Windows)
+// y elige un tamaño de pixel entero.
+export function measureScreen(): ScreenSize {
+  const dpr = window.devicePixelRatio || 1;
+  const canvasW = Math.max(1, Math.round(window.innerWidth * dpr));
+  const canvasH = Math.max(1, Math.round(window.innerHeight * dpr));
+  const scale = PIXEL_SCALE > 0
+    ? Math.round(PIXEL_SCALE)
+    : Math.max(1, Math.round(canvasH / TARGET_GAME_HEIGHT));
+  return {
+    canvasW,
+    canvasH,
+    scale,
+    gameW: Math.ceil(canvasW / scale),
+    gameH: Math.ceil(canvasH / scale),
+  };
+}

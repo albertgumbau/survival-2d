@@ -1,0 +1,820 @@
+import { RotSprite } from './rotsprite';
+import { Container, Sprite, Texture } from 'pixi.js';
+import { World } from './world/world';
+import { Tile } from './world/tiles';
+import { Spring } from './spring';
+import {
+  HIP_HEIGHT, FOOT_SPACING, STRIDE_LENGTH, STEP_HEIGHT, FOOT_ROLL, WALK_BOB,
+  LEG_MIN_BEND, SLOPE_DIP, SLOPE_STRIDE_MIN, SLOPE_HALFLIFE, FOOT_RISE_MAX, FOOT_DROP_MAX, FAR_LIMB_TINT,
+  PELVIS_HALFLIFE, POSE_HALFLIFE, AIR_HALFLIFE,
+  IMPACT_HALFLIFE, JUMP_EXTEND, LAND_SQUASH, LAND_SQUASH_MAX, AIR_TUCK_UP, AIR_TUCK_DOWN,
+  ARM_SWING, ARM_ELBOW, ARM_AIR_RISE, ARM_AIR_FALL, BODY_LEAN, SLOPE_TILT, SLOPE_TILT_MAX, STUMBLE_PITCH, HEAD_LAG, CROUCH_DROP,
+  RUN_MIN_SPEED, RUN_STRIDE, RUN_SWING_FRACTION, RUN_LAND, RUN_TRAIL, RUN_KICK_HEIGHT, RUN_KNEE_HEIGHT, RUN_REACH,
+  RUN_LEG_MIN, CROUCH_LEG_MIN, CROUCH_HUNCH, RUN_HIP_DROP, RUN_BOB, RUN_LEAN,
+  RUN_ARM_SWING, RUN_ELBOW_FWD, RUN_ELBOW_BACK, RUN_HALFLIFE,
+  AIR_LEG_SPREAD, AIR_LEG_HALFLIFE, JET_TILT,
+} from './config';
+
+export const CHAR_PARTS = [
+  'head', 'upper_body', 'lower_body', 'shoulder', 'upper_arm', 'lower_arm', 'upper_leg', 'lower_leg', 'foot',
+] as const;
+
+// ── Esqueleto (medidas en píxeles de sprite) ──
+const L_UP_LEG = 13, L_LO_LEG = 17;          // hueso = distancia entre articulaciones (algo menos que el sprite, para que solapen)
+const LEG_REACH = (L_UP_LEG + L_LO_LEG) * 0.99;   // lo máximo que estira una pierna sin quedar del todo recta
+const LEG_MIN = LEG_MIN_BEND;                      // lo máximo que se dobla (distancia mínima cadera-tobillo)
+const L_UP_ARM = 14, L_LO_ARM = 13;
+const FOOT_H = 5;                            // del tobillo a la suela
+const HIP_SIDE = 4, HIP_DY = 3;              // la cadera, respecto a la pelvis
+const TORSO_DY = -11, HEAD_DY = -15;         // el torso respecto a la pelvis, y la cabeza respecto al torso
+const SHOULDER_SIDE = 8, SHOULDER_DY = -4;   // el hombro respecto al centro del torso
+
+export interface BodyState {
+  x: number; y: number;                      // y = suelo bajo los pies
+  vx: number; vy: number;
+  onGround: boolean;
+  facing: number;                            // 1 = derecha, -1 = izquierda
+  crouch?: number;                           // 0 = de pie, 1 = agachado
+  run?: boolean;                             // quiere correr
+  stumble?: number;                          // tropiezo: 0 = nada, 1 = a tope
+  jet?: number;                              // jetpack encendido (0 / 1)
+  jetX?: number;                             // hacia qué lado empuja (-1, 0, 1)
+  ledge?: { x: number; y: number; dir: number; climb: number; pull: boolean } | null;   // agarrado a un borde: punto de la mano, lado y lo que lleva subido (0..1)
+}
+
+/** Una pierna. sign = lado de la cadera (1 = adelantada, -1 = atrasada). La lejana (detrás del cuerpo) va adelantada, como su hombro. */
+interface Leg {
+  sign: number;
+  x: number; y: number;                      // suela, en coordenadas del mundo
+  groundY: number;                           // la misma suela pero sin el arco del paso: la usa la pelvis
+  rot: number;                               // inclinación del pie (ángulo del suelo, en el mundo)
+  fromX: number; fromY: number; fromRot: number;
+  toX: number; toY: number; toRot: number;
+  t: number; dur: number; arc: number;
+  swinging: boolean;
+  wantX: number;                             // dónde quería pisar antes de acortar el paso por la cuesta
+  // Correr
+  stance: boolean;                           // el pie está apoyado (fase de apoyo del ciclo de correr)
+  plantX: number; plantY: number;            // dónde se apoyó
+  liftRel: number;                           // dónde despegó, respecto a su cadera (hacia delante = positivo)
+  offX: number; offY: number;                // al empezar a correr: distancia a la pose de antes, que se va desvaneciendo (sin saltos)
+  // En el aire el pie va respecto al cuerpo (nunca respecto al mundo: así no se queda atrás y estira la pierna)
+  airX: Spring; airY: Spring; airRot: Spring;
+  vx: number; vy: number; lx: number; ly: number;   // velocidad del pie (medida) y su posición del fotograma anterior
+  v0x: number; v0y: number;
+  kox: number; koy: number;                  // rodilla respecto a la cadera, en píxeles enteros (con histéresis)                  // velocidad con la que empezó el paso: el pie no frena en seco al empezar uno nuevo
+  up: Sprite; lo: Sprite; foot: Sprite;
+}
+
+const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const frac = (v: number) => v - Math.floor(v);
+/** Redondeo con histéresis: solo cambia de píxel si el valor se ha alejado claramente del actual (evita el parpadeo) */
+const hyst = (prev: number, v: number) => (Math.abs(v - prev) > 0.75 ? Math.round(v) : prev);
+
+/**
+ * Trayectoria del pie en el aire al correr, respecto a su cadera: [momento (0..1), adelante, altura sobre el suelo, giro del pie].
+ * Despega detrás, se estira hacia atrás, el talón sube al glúteo, la rodilla tira hacia delante y arriba,
+ * la pierna se estira por delante y baja a pisar. El primer y el último punto se ponen al usarla (despegue y apoyo).
+ */
+const RUN_PATH: [number, number, number, number][] = [
+  [0, 0, 0, 0.6],
+  [0.16, -RUN_TRAIL, 7, 1.0],
+  [0.42, -RUN_TRAIL * 0.4, RUN_KICK_HEIGHT, 0.8],
+  [0.68, RUN_REACH * 0.4, RUN_KNEE_HEIGHT, 0.2],
+  [0.88, RUN_REACH, 5, -0.2],
+  [1, 0, 0, 0],
+];
+
+/**
+ * Curva suave (Hermite) que pasa por los puntos de RUN_PATH respetando sus tiempos, así la velocidad del pie no cambia
+ * de golpe en ningún punto. groundVel = velocidad del suelo respecto a la cadera (en unidades de u): al despegar y al
+ * pisar el pie va justo a esa velocidad, así el paso de apoyo a vuelo (y al revés) no da tirones.
+ */
+function runPath(u: number, lift: number, land: number, liftRot: number, landRot: number, groundVel: number) {
+  const k = RUN_PATH, n = k.length;
+  let j = 0;
+  while (j < n - 2 && u >= k[j + 1][0]) j++;
+  const u0 = k[j][0], u1 = k[j + 1][0], du = u1 - u0;
+  const s = clamp((u - u0) / du, 0, 1);
+  const val = (i: number, c: number) => {
+    if (c === 1 && i === 0) return lift;
+    if (c === 1 && i === n - 1) return land;
+    if (c === 3 && i === 0) return liftRot;
+    if (c === 3 && i === n - 1) return landRot;
+    return k[i][c];
+  };
+  const tan = (i: number, c: number) => {
+    if (c === 1 && (i === 0 || i === n - 1)) return groundVel;
+    const a = Math.max(i - 1, 0), b = Math.min(i + 1, n - 1);
+    return (val(b, c) - val(a, c)) / (k[b][0] - k[a][0]);
+  };
+  const s2 = s * s, s3 = s2 * s;
+  const herm = (c: number) =>
+    (2 * s3 - 3 * s2 + 1) * val(j, c) + (s3 - 2 * s2 + s) * du * tan(j, c) +
+    (-2 * s3 + 3 * s2) * val(j + 1, c) + (s3 - s2) * du * tan(j + 1, c);
+  return { rx: herm(1), h: Math.max(0, herm(2)), rot: herm(3) };
+}
+
+/** Dos huesos que llegan desde (ax,ay) hacia (tx,ty). bend = hacia qué lado se dobla la articulación (±1). */
+function ik(ax: number, ay: number, tx: number, ty: number, l1: number, l2: number, bend: number) {
+  const dx = tx - ax, dy = ty - ay;
+  // IK suave: al acercarse a la pierna estirada del todo, se estira cada vez más despacio. Si no, la rodilla da un salto
+  // en el último píxel (justo donde la pierna se queda recta).
+  const L = l1 + l2, soft = L * 0.05, raw = Math.hypot(dx, dy);
+  const ds = raw > L - soft ? L - soft + soft * (1 - Math.exp(-(raw - (L - soft)) / soft)) : raw;
+  const d = clamp(ds, Math.abs(l1 - l2) + 0.01, L - 0.01);
+  const base = Math.atan2(dy, dx);
+  const A = Math.acos(clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1));
+  const a = base + bend * A;
+  return { kx: ax + Math.cos(a) * l1, ky: ay + Math.sin(a) * l1, ex: ax + Math.cos(base) * d, ey: ay + Math.sin(base) * d };
+}
+
+/** Pone un sprite con su parte de arriba en (x,y), apuntando hacia (tx,ty) */
+function seg(s: Sprite, x: number, y: number, tx: number, ty: number) {
+  s.position.set(Math.round(x), Math.round(y));
+  s.rotation = Math.atan2(ty - y, tx - x) - Math.PI / 2;
+}
+
+/**
+ * Animación procedural del personaje.
+ *
+ * La idea, sacada de cómo lo hace Overgrowth: no hay estados que cambien de golpe, por ejemplo
+ * andar, saltar, caer o aterrizar. Hay poses que se mezclan con pesos, y todos esos pesos los
+ * lleva un muelle. Así cualquier transición es continua, y los golpes del salto y del aterrizaje
+ * son empujones al muelle, no animaciones nuevas que empiecen y acaben.
+ *
+ * Las piernas van aparte: cada pie se clava donde pisa y se queda quieto hasta que le toca dar el
+ * paso. La pelvis se coloca encima de los pies y las piernas se resuelven con IK de dos huesos.
+ */
+export class Character {
+  readonly container = new Container();
+  private world: World;
+  private legs: Leg[] = [];
+  private armUp: Sprite[] = [];
+  private armLo: Sprite[] = [];
+  private shoulders: Sprite[] = [];
+  private head!: Sprite;
+  private upperBody!: Sprite;
+  private lowerBody!: Sprite;
+
+  // Todo lo que se mueve lleva muelle, así nada da saltos
+  private pelvis = new Spring();
+  private rots: RotSprite[] = [];
+  private lean = new Spring();
+  private tilt = new Spring();                 // giro de la parte de arriba del cuerpo hacia la cuesta (radianes)
+  private prevStumble = 0;
+  private armFix = [new Spring(), new Spring()];   // giro extra del brazo para no atravesar el suelo
+  private grip = new Spring();                     // 0 = suelto, 1 = la mano de atrás agarrada al borde
+  private gripAt = { x: 0, y: 0 };                 // dónde está (o estaba) agarrada
+  private swing = 0;                               // colgado: el cuerpo se balancea como un péndulo alrededor de la mano (radianes)
+  private swingV = 0;
+  private swingT = 0;
+  private hanging = false;
+  private jetLean = new Spring();                  // inclinación del cuerpo por el jetpack (radianes)
+  private effort = new Spring();                   // subiendo a un borde con W: 0 = nada, 1 = tirando con todo
+
+  private gy = 0;                           // suelo bajo el centro del cuerpo (en cuestas, más abajo que la esquina de la caja)
+  private baseOff = new Spring();           // altura del suelo bajo el centro del cuerpo, suavizada
+  private prevY = 0;
+  private vyF = 0;                          // velocidad vertical del cuerpo, suavizada
+  private slope = new Spring();              // pendiente del suelo bajo el cuerpo
+  private tuck = new Spring();              // lo recogidos que van los pies en el aire
+  private air = new Spring();                 // 0 = en el suelo, 1 = en el aire
+  private impact = new Spring();              // encogerse al aterrizar y estirarse al saltar
+  private elbow = [{ x: 0, y: 0 }, { x: 0, y: 0 }];   // codo respecto al hombro, en píxeles enteros (con histéresis)
+  private runAge = 0;                         // cuánto lleva corriendo seguido
+  private rx = 0;                             // píxel de la pelvis (con histéresis)
+  private ry = 0;
+  private headY = new Spring();               // la cabeza sigue la altura del cuerpo con un poco de retraso
+  private armA = [
+    { up: new Spring(), lo: new Spring() },
+    { up: new Spring(), lo: new Spring() },
+  ];
+
+  private ready = false;
+  private wasGround = true;
+  private prevVy = 0;
+  private walking = false;
+  private running = false;
+  private runW = new Spring();               // 0 = pose de andar, 1 = pose de correr
+  private phase = 0;                         // momento del ciclo de correr (0..1). Avanza con la distancia recorrida, no con el tiempo
+  private prevX = 0;
+  private airFront = 1;
+  private lastStep = -1;                     // al andar: qué pierna dio el último paso (se alternan siempre)                      // en el aire: qué pierna va delante (la que iba más adelantada al despegar)
+  private dir = 1;
+
+  constructor(tex: Record<string, Texture>, world: World) {
+    this.world = world;
+    const mk = (name: string, ax: number, ay: number, far = false) => {
+      const s = new Sprite(tex[name]);
+      s.anchor.set(ax, ay);
+      if (far) s.tint = FAR_LIMB_TINT;
+      this.container.addChild(s);
+      this.rots.push(new RotSprite(s, `${name}:${ax}:${ay}`, tex[name], ax, ay));   // se dibuja girado con RotSprite
+      return s;
+    };
+    const mkLeg = (sign: number, far: boolean): Leg => ({
+      sign, x: 0, y: 0, groundY: 0, rot: 0,
+      fromX: 0, fromY: 0, fromRot: 0, toX: 0, toY: 0, toRot: 0,
+      t: 0, dur: 0.2, arc: 0, swinging: false, wantX: 0,
+      stance: false, plantX: 0, plantY: 0, liftRel: 0, offX: 0, offY: 0,
+      airX: new Spring(), airY: new Spring(), airRot: new Spring(),
+      vx: 0, vy: 0, lx: 0, ly: 0, v0x: 0, v0y: 0, kox: 0, koy: 0,
+      up: mk('upper_leg', 0.375, 0, far), lo: mk('lower_leg', 0.375, 0, far), foot: mk('foot', 0.33, 0, far),
+    });
+    // Orden de dibujo: primero el lado lejano, luego el cuerpo y encima el cercano
+    this.armUp[0] = mk('upper_arm', 0.5, 0, true);
+    this.armLo[0] = mk('lower_arm', 0.5, 0, true);
+    this.shoulders[0] = mk('shoulder', 0.5, 0.5, true);
+    this.legs[0] = mkLeg(1, true);
+    this.lowerBody = mk('lower_body', 0.5, 0.5);
+    this.upperBody = mk('upper_body', 0.5, 0.5);
+    this.head = mk('head', 0.5, 0.5);
+    this.legs[1] = mkLeg(-1, false);
+    this.armUp[1] = mk('upper_arm', 0.5, 0);
+    this.armLo[1] = mk('lower_arm', 0.5, 0);
+    this.shoulders[1] = mk('shoulder', 0.5, 0.5);
+  }
+
+  private solid(x: number, y: number) {
+    return this.world.getTile(x, y) !== Tile.Air;
+  }
+
+  /** Lanza un rayo hacia abajo desde (x, y0) y devuelve la altura del suelo en esa columna */
+  private groundAt(x: number, y0: number): number {
+    let y = y0, n = 0;
+    while (this.solid(x, y) && n < 24) { y -= 1; n++; }        // si empieza dentro de roca, sube hasta el aire
+    let m = 0;
+    while (!this.solid(x, y) && m < 90) { y += 1; m++; }       // y baja hasta tocar roca
+    let lo = y - 1, hi = y;                                    // afina el punto exacto
+    for (let i = 0; i < 4; i++) {
+      const mid = (lo + hi) / 2;
+      if (this.solid(x, mid)) hi = mid; else lo = mid;
+    }
+    return hi;
+  }
+
+  /** Inclinación del suelo en un punto, para apoyar bien el pie */
+  private slopeAt(x: number, y: number): number {
+    const dy = this.groundAt(x + 3, y - 8) - this.groundAt(x - 3, y - 8);
+    return clamp(Math.atan2(dy, 6), -0.7, 0.7);
+  }
+
+  /** Lo estirada que está la pierna de este pie: distancia de la cadera al tobillo */
+  private stretch(p: BodyState, leg: Leg) {
+    const hx = p.x + leg.sign * HIP_SIDE * p.facing;
+    return Math.hypot(leg.x - hx, leg.y - FOOT_H - this.pelvis.value - HIP_DY);
+  }
+
+  /** Dónde descansa el pie de esta pierna con el cuerpo parado */
+  private restX(p: BodyState, leg: Leg) {
+    return p.x + leg.sign * FOOT_SPACING * p.facing;
+  }
+
+  private plant(leg: Leg, x: number, y: number, rot: number) {
+    leg.x = leg.fromX = leg.toX = x;
+    leg.y = leg.groundY = leg.fromY = leg.toY = y;
+    leg.rot = leg.fromRot = leg.toRot = rot;
+    leg.swinging = false;
+    leg.t = 0;
+  }
+
+  /** Empieza un paso de esta pierna hacia tx. En cuestas fuertes el paso se acorta. */
+  private startSwing(leg: Leg, tx: number, dur: number, p: BodyState, anchor = p.x, refY = this.gy) {
+    leg.wantX = tx;
+    let ty = this.groundAt(tx, refY - 14);
+    // Si el pie caería muy por encima o por debajo del cuerpo, acorta el paso en vez de estirar la pierna.
+    // Se acorta hacia `anchor` (al correr, dónde estará el cuerpo al aterrizar) y se mide contra `refY` (el suelo que tendrá debajo).
+    for (let k = 0; k < 4 && (ty < refY - FOOT_RISE_MAX || ty > refY + FOOT_DROP_MAX); k++) {
+      tx = anchor + (tx - anchor) * 0.7;
+      ty = this.groundAt(tx, refY - 14);
+    }
+    const wasSwinging = leg.swinging;
+    leg.v0x = clamp(leg.vx, -320, 320);
+    leg.v0y = clamp(leg.vy, -320, 320);
+    leg.swinging = true;
+    leg.t = 0;
+    leg.dur = dur;
+    leg.fromX = leg.x; leg.fromY = wasSwinging ? leg.y : leg.groundY; leg.fromRot = leg.rot;
+    leg.groundY = leg.fromY;                                 // el paso parte de aquí (al salir de correr, groundY era el suelo)
+    leg.toX = tx;
+    leg.toY = clamp(ty, refY - FOOT_RISE_MAX - 2, refY + FOOT_DROP_MAX + 2);
+    leg.toRot = this.slopeAt(tx, leg.toY);
+    leg.arc = STEP_HEIGHT + Math.max(0, leg.fromY - leg.toY) * 0.5;      // si sube un escalón, levanta más el pie
+  }
+
+  /** Cambia el destino de un paso a medias sin empezarlo de nuevo: el pie sigue desde donde está, en la misma fase */
+  private retarget(leg: Leg, tx: number, p: BodyState) {
+    const t = leg.t, e = t * t * (3 - 2 * t);
+    if (e > 0.85) return;                                    // ya casi ha pisado: que termine
+    const x = leg.x, gy = leg.groundY, rot = leg.rot, dur = leg.dur, arc = leg.arc, v0x = leg.v0x, v0y = leg.v0y;
+    this.startSwing(leg, tx, dur, p);                        // calcula el nuevo destino (acortado en cuestas, altura...)
+    // ...pero conserva la fase, la altura del arco y la velocidad inicial, y recalcula el origen para que el pie no salte
+    leg.t = t; leg.v0x = v0x; leg.v0y = v0y; leg.arc = arc;
+    const h10 = (t - 2 * t * t + t * t * t) * dur;
+    leg.fromX = (x - h10 * v0x - leg.toX * e) / (1 - e);
+    leg.fromY = (gy - leg.toY * e) / (1 - e);
+    const roll = Math.sin(t * Math.PI * 2) * FOOT_ROLL * this.dir;          // el giro extra del pie al rodar
+    leg.fromRot = (rot + roll - leg.toRot * e) / (1 - e);
+  }
+
+  update(dt: number, p: BodyState) {
+    dt = Math.min(dt, 1 / 30);
+    const lgE = p.ledge;
+    const climbing = !!lgE && lgE.climb >= 0;
+    this.effort.step(dt, climbing ? (lgE!.pull ? 1 : 0.35) * (1 - clamp((lgE!.climb - 0.55) / 0.3, 0, 1)) : 0, 0.07);
+    const eff = clamp(this.effort.value, 0, 1);
+    const speed = Math.abs(p.vx);
+    const face = p.facing;                                     // el giro es total e instantáneo
+    const crouch = p.crouch ?? 0;
+
+    if (!this.ready) {
+      for (const leg of this.legs) {
+        const x = this.restX(p, leg), y = this.groundAt(x, p.y - 10);
+        this.plant(leg, x, y, this.slopeAt(x, y));
+        leg.lx = x; leg.ly = y; leg.vx = leg.vy = 0;
+      }
+      this.baseOff.set(p.y);
+      this.gy = p.y;
+      this.pelvis.set(p.y - HIP_HEIGHT);
+      this.headY.set(-HIP_HEIGHT);
+      this.prevY = p.y;
+      this.ready = true;
+    }
+
+    // La caja física se apoya en su esquina de cuesta arriba, así que en una cuesta queda más alta que el suelo bajo el
+    // centro del cuerpo. El personaje se coloca sobre el suelo del centro.
+    // Se suaviza la altura del suelo en sí (no la diferencia con la caja): la caja sube y baja de píxel en píxel,
+    // pero el suelo bajo el personaje es continuo, así que el cuerpo no da tirones.
+    const gyGoal = p.onGround ? clamp(this.groundAt(p.x, p.y - 12), p.y, p.y + 16) : p.y;
+    // En el aire va pegada al cuerpo: si se suavizase, al caer rápido se quedaría atrás y al aterrizar los pies se apoyarían en el aire
+    if (p.onGround) this.baseOff.step(dt, gyGoal, 0.04); else this.baseOff.set(gyGoal);
+    this.gy = this.baseOff.value;
+
+    // ── Peso de "estar en el aire" ───────────────────────────
+    // En vez de cambiar de pose de golpe, se mezcla la del suelo con la del aire
+    this.air.step(dt, p.onGround ? 0 : 1, AIR_HALFLIFE);
+    this.tuck.step(dt, p.vy < 0 ? AIR_TUCK_UP : AIR_TUCK_DOWN, 0.08);
+    const airW = clamp(this.air.value, 0, 1);
+
+    // Despegue y aterrizaje: empujones al muelle de la pelvis. El cuerpo se estira al saltar,
+    // se encoge al caer y vuelve solo a su sitio.
+    if (this.wasGround && !p.onGround && p.vy < 0) this.impact.kick(-JUMP_EXTEND);
+    if (!this.wasGround && p.onGround) {
+      this.impact.kick(Math.min(this.prevVy * LAND_SQUASH, LAND_SQUASH_MAX));
+    }
+    this.impact.step(dt, 0, IMPACT_HALFLIFE);
+
+    // ── Ciclo de andar ───────────────────────────────────────
+    // Pendiente del suelo bajo el cuerpo (suavizada). En cuestas fuertes el paso se acorta para que las piernas lleguen
+    if (p.onGround) {
+      const sl = (this.groundAt(p.x + 8, p.y - 14) - this.groundAt(p.x - 8, p.y - 14)) / 16;
+      this.slope.step(dt, clamp(sl, -2, 2), SLOPE_HALFLIFE);
+    }
+    const slopeAbs = Math.abs(this.slope.value);
+    // Un paso = una pierna en el aire mientras la otra está apoyada, y luego se cambian. El pie cae a `half` por delante
+    // del cuerpo. En cuestas fuertes el paso se acorta para que el pie nunca quede más alto o bajo de lo que la pierna alcanza.
+    const half0 = STRIDE_LENGTH / 4;
+    const stride = STRIDE_LENGTH * clamp((FOOT_DROP_MAX - 1) / ((half0 + FOOT_SPACING) * slopeAbs + 0.001) * 1.0, SLOPE_STRIDE_MIN, 1);
+    const wantsWalk = p.onGround && speed > 8;
+    // Entra en modo correr al pasar de RUN_MIN_SPEED y no sale hasta que va bastante más lento (en cuestas la velocidad baja sola)
+    const wasRunning = this.running;
+    this.running = p.onGround && this.wasGround && !!p.run && speed > (this.running ? RUN_MIN_SPEED * 0.55 : RUN_MIN_SPEED);
+    const runMode = this.running;
+    this.runW.step(dt, runMode || (!p.onGround && !!p.run) ? 1 : 0, RUN_HALFLIFE);
+    const runW = clamp(this.runW.value, 0, 1);
+    if (wantsWalk) this.dir = Math.sign(p.vx) || face;
+    this.walking = wantsWalk;
+    const half = stride / 4;
+    const dur = clamp(stride / (2 * Math.max(speed, 1)), 0.09, 0.5);   // el paso dura lo mismo que la pierna apoyada: sin prisa
+
+    // ── Ciclo de correr ──────────────────────────────────────
+    // Cada pierna repite el mismo ciclo, la segunda media vuelta por detrás: apoyo (el pie queda clavado en el suelo)
+    // y vuelo (sigue RUN_PATH). Como el ciclo avanza con la distancia, el pie apoyado nunca resbala, vaya a la velocidad que vaya.
+    const stanceFrac = 1 - RUN_SWING_FRACTION;
+    const stanceLen = RUN_STRIDE * stanceFrac;              // lo que avanza el cuerpo con un pie apoyado
+    const land = stanceLen * RUN_LAND;                      // el pie pisa tanto por delante de su cadera...
+    const hipOf = (leg: Leg) => p.x + leg.sign * HIP_SIDE * face;
+    const entering = runMode && !wasRunning;
+    if (entering) {
+      // Empieza a correr: el ciclo arranca donde encajan los pies de verdad. Un pie apoyado entre el punto de pisar y el de
+      // despegar sigue apoyado, en el momento del ciclo que le corresponde por su posición; el otro va por el aire.
+      const rel = this.legs.map((l) => (l.x - hipOf(l)) * face);
+      let f = -1, tf = 0;
+      for (let k = 0; k < 2; k++) {
+        const t = (land - rel[k]) / RUN_STRIDE;
+        if (t >= 0 && t < stanceFrac - 0.02 && (f < 0 || rel[k] > rel[f])) { f = k; tf = t; }
+      }
+      if (f < 0) {                                          // ninguno encaja: el más adelantado apoya, lo más cerca posible
+        f = rel[1] > rel[0] ? 1 : 0;
+        tf = clamp((land - rel[f]) / RUN_STRIDE, 0, stanceFrac - 0.02);
+      }
+      this.phase = frac(tf - 0.5 * f);
+      for (let i = 0; i < 2; i++) {
+        const leg = this.legs[i];
+        leg.stance = i === f;
+        leg.plantX = leg.x;
+        leg.plantY = this.groundAt(leg.x, this.gy - 14);
+        leg.liftRel = rel[i];
+        leg.swinging = false;
+      }
+    }
+    if (runMode) this.phase = frac(this.phase + Math.abs(p.x - this.prevX) / RUN_STRIDE);
+    this.runAge = runMode ? this.runAge + dt : 0;
+    if (!runMode && wasRunning && p.onGround) {
+      // Deja de correr: los pies apoyados se quedan donde están y los que van por el aire bajan al suelo con un paso corto
+      // Si los dos van por el aire, baja antes el que estaba más cerca de pisar: así no pisan a la vez (canguro)
+      const both = !this.legs[0].stance && !this.legs[1].stance;
+      const tOf = (k: number) => frac(this.phase + 0.5 * k);
+      const first = tOf(0) > tOf(1) ? 0 : 1;
+      for (let k = 0; k < 2; k++) {
+        const leg = this.legs[k];
+        if (leg.stance) this.plant(leg, leg.plantX, leg.plantY, leg.rot);
+        else {
+          leg.swinging = true;
+          this.startSwing(leg, hipOf(leg) + this.dir * half * 0.5, both ? (k === first ? 0.1 : 0.22) : 0.14, p);
+          leg.arc = Math.min(leg.arc, 3);                      // ya va levantado: solo baja
+        }
+        leg.stance = false;
+      }
+    }
+    this.prevX = p.x;
+
+    // ── Tropiezo ─────────────────────────────────────────────
+    // Al empezar, el pie que va más atrás da un paso rápido y largo hacia delante para no caerse
+    const stum = p.stumble ?? 0;
+    const mdir = Math.sign(p.vx) || face;
+    if (stum > 0 && this.prevStumble === 0 && p.onGround && !runMode) {
+      const behind = (l: Leg) => (p.x - l.x) * mdir;
+      const k = behind(this.legs[0]) > behind(this.legs[1]) ? 0 : 1;
+      const leg = this.legs[k];
+      if (leg.swinging) this.retarget(leg, p.x + mdir * half * 1.6, p);
+      else this.startSwing(leg, p.x + mdir * half * 1.6, 0.13, p);
+      this.lastStep = k;
+    }
+    this.prevStumble = stum;
+
+    for (let i = 0; i < 2; i++) {
+      const leg = this.legs[i];
+      const other = this.legs[1 - i];
+
+      if (runMode) {
+        const t = frac(this.phase + 0.5 * i);
+        const hx = hipOf(leg);
+        let tx: number, ty: number;
+        if (t < stanceFrac) {
+          if (!leg.stance) {                       // acaba de pisar
+            leg.stance = true;
+            leg.plantX = leg.x;
+            // (sobre un precipicio no busca suelo más abajo de lo que una pierna puede llegar)
+            leg.plantY = Math.min(this.groundAt(leg.x, this.gy - 14), this.gy + 24);
+            leg.rot = this.slopeAt(leg.plantX, leg.plantY);
+            // Si el suelo real está más abajo (o arriba) de donde llegaba el pie (cuestas fuertes), el pie baja hasta él
+            // poco a poco en vez de saltar; y con él la pelvis, que si no se teletransportaba
+            leg.offX = 0;
+            leg.offY = leg.y - leg.plantY;
+          }
+          tx = leg.plantX;
+          ty = leg.groundY = leg.plantY;
+        } else {
+          if (leg.stance) {                        // acaba de despegar
+            leg.stance = false;
+            leg.liftRel = (leg.x - hx) * face;
+          }
+          const u = (t - stanceFrac) / RUN_SWING_FRACTION;
+          const path = runPath(u, leg.liftRel, land, 0.6, 0, -RUN_STRIDE * RUN_SWING_FRACTION);
+          tx = hx + path.rx * face;
+          const g = clamp(this.groundAt(tx, this.gy - 14), this.gy - 12, this.gy + 12);
+          leg.groundY = g;
+          ty = g - path.h;
+          leg.rot = path.rot * face;
+        }
+        if (entering) { leg.offX = leg.x - tx; leg.offY = leg.y - ty; }
+        const k = Math.exp(-dt / 0.06);
+        leg.offX *= k; leg.offY *= k;
+        leg.x = tx + leg.offX;
+        leg.y = ty + leg.offY;
+      } else if (p.onGround) {
+        const lagOf = (l: Leg) => (p.x + l.sign * FOOT_SPACING * face - l.x) * this.dir;   // cuánto se ha quedado atrás el pie
+        if (wantsWalk) {
+          // Da el paso la pierna que más atrás se ha quedado, en cuanto la otra ha pisado. Así se alternan siempre
+          // y se adaptan al terreno y a la velocidad sin fases que se desajusten.
+          // Se alternan siempre: da el paso la pierna que no lo dio la última vez. Solo se salta el turno si la otra se ha
+          // quedado claramente más atrás (al aterrizar, al girarse...). Comparar solo "cuál va más atrás" no vale: la separación
+          // lateral de los pies es casi medio paso, y a veces la misma pierna daba dos pasos seguidos (andar de canguro).
+          const myTurn = this.lastStep !== i || lagOf(leg) > lagOf(other) + half;
+          if (!leg.swinging && !other.swinging && myTurn && lagOf(leg) >= half * 0.5) {
+            this.startSwing(leg, p.x + p.vx * dur + this.dir * half + leg.sign * FOOT_SPACING * face, dur, p);
+            this.lastStep = i;
+          }
+        } else if (!leg.swinging && !other.swinging && Math.abs(leg.x - this.restX(p, leg)) > 3) {
+          this.startSwing(leg, this.restX(p, leg), 0.16, p);   // parado, los pies se juntan
+        }
+        // Si la pierna no llegase, da el paso ya (aunque la otra esté en el aire) en vez de estirarse.
+        // Si la otra está en el aire, este paso es muy rápido: así pisa antes que ella y no acaban moviéndose a la vez (canguro).
+        if (!leg.swinging) {
+          const hx = hipOf(leg);
+          if (Math.hypot(leg.x - hx, leg.y - FOOT_H - this.pelvis.value - HIP_DY) > LEG_REACH + 2) {
+            this.startSwing(leg, this.restX(p, leg) + this.dir * 4, other.swinging ? Math.max(0.04, Math.min(0.08, other.dur * (1 - other.t) * 0.5)) : 0.14, p);
+            this.lastStep = i;
+          }
+        }
+
+        // Si el cuerpo cambia de rumbo en mitad de un paso, el pie se reorienta hacia dónde va ahora, en vez de seguir hacia atrás
+        if (leg.swinging && wantsWalk) {
+          const rem = Math.max(leg.dur * (1 - leg.t), 0.08);
+          const ideal = p.x + p.vx * rem + this.dir * half + leg.sign * FOOT_SPACING * face;
+          if (Math.abs(ideal - leg.wantX) > 7) this.retarget(leg, ideal, p);
+        }
+
+        if (leg.swinging) {
+          leg.t += dt / leg.dur;
+          if (leg.t >= 1) {
+            this.plant(leg, leg.toX, leg.toY, leg.toRot);
+          } else {
+            const t = leg.t, e = t * t * (3 - 2 * t);           // acelera y frena
+            const h10 = (t - 2 * t * t + t * t * t) * leg.dur;    // empieza con la velocidad que ya llevaba el pie (sin frenazo)
+            leg.x = mix(leg.fromX, leg.toX, e) + h10 * leg.v0x;
+            leg.groundY = mix(leg.fromY, leg.toY, e);
+            leg.y = leg.groundY - Math.sin(t * Math.PI) * leg.arc + h10 * leg.v0y;
+            // El pie rueda: la punta baja al despegar y sube al llegar, como al andar de verdad
+            leg.rot = mix(leg.fromRot, leg.toRot, e) - Math.sin(leg.t * Math.PI * 2) * FOOT_ROLL * this.dir;
+          }
+        }
+      }
+
+      // ── En el aire ──
+      // Los pies van respecto al cuerpo, con muelles: salen de la pose que tenían al despegar y van hacia la del aire.
+      // Subiendo, la pierna de delante sube la rodilla y la de detrás se queda estirada atrás; cayendo, se juntan
+      // y bajan un poco por delante para recibir el suelo.
+      if (!p.onGround) {
+        if (this.wasGround) {
+          if (i === 0) {
+            const fwd = this.legs.map((l) => (l.x - hipOf(l)) * face + (l.swinging || (runMode && !l.stance) ? 6 : 0));
+            this.airFront = fwd[1] >= fwd[0] ? 1 : 0;
+          }
+          leg.airX.set((leg.x - p.x) * face);
+          leg.airY.set(leg.y - p.y);
+          leg.airRot.set(leg.rot * face);
+          // ...y con la velocidad que llevaba respecto al cuerpo (si no, se frena en seco al despegar)
+          leg.airX.vel = clamp((leg.vx - p.vx) * face, -300, 300);
+          leg.airY.vel = clamp(leg.vy - p.vy, -300, 300);
+          leg.swinging = false;
+          leg.stance = false;
+        }
+        const front = i === this.airFront ? 1 : -1;
+        const spread = AIR_LEG_SPREAD * clamp(speed / 90, 0.25, 1);
+        const rising = clamp(-p.vy / 200, 0, 1);              // 1 = subiendo rápido, 0 = en lo alto o cayendo
+        const tx = leg.sign * FOOT_SPACING * 0.5 + front * mix(2, spread, rising);
+        const ty = -mix(AIR_TUCK_DOWN + (front > 0 ? 2 : 0), front > 0 ? this.tuck.value + 3 : 1, rising);
+        const trot = front > 0 ? mix(-0.1, 0.2, rising) : mix(0.1, 0.7, rising);
+        // Subiendo a un borde: las piernas patalean contra la pared buscando apoyo
+        const kick = Math.sin(this.swingT * 13 + i * Math.PI);
+        const etx = tx + eff * (3 + kick * 5), ety = ty - eff * (3 + (1 + Math.cos(this.swingT * 13 + i * Math.PI)) * 4);
+        leg.airX.step(dt, etx, eff > 0.05 ? 0.03 : AIR_LEG_HALFLIFE);
+        leg.airY.step(dt, ety, eff > 0.05 ? 0.03 : AIR_LEG_HALFLIFE);
+        leg.airRot.step(dt, trot, AIR_LEG_HALFLIFE);
+        leg.x = p.x + leg.airX.value * face;
+        leg.y = leg.groundY = p.y + leg.airY.value;
+        leg.rot = leg.airRot.value * face;
+      } else if (!this.wasGround) {
+        // Aterrizaje: los dos pies se apoyan donde estén, en el suelo que haya debajo. Si un pie iba por encima del suelo,
+        // baja con un paso rapidísimo en vez de pegarse de golpe.
+        const gx = leg.x, gyy = this.groundAt(gx, p.y - 14);
+        if (gyy - leg.y > 1.5) {
+          leg.swinging = true;
+          this.startSwing(leg, gx + leg.vx * 0.03, 0.07, p);
+          leg.arc = 0;
+        } else this.plant(leg, gx, gyy, this.slopeAt(gx, gyy));
+      }
+    }
+
+    for (const leg of this.legs) {
+      leg.vx = (leg.x - leg.lx) / dt; leg.vy = (leg.y - leg.ly) / dt;
+      leg.lx = leg.x; leg.ly = leg.y;
+    }
+    this.wasGround = p.onGround;
+    this.prevVy = p.vy;
+
+    // ── Pelvis ───────────────────────────────────────────────
+    // Va con el cuerpo físico (que ya sigue el suelo), no con los pies: así nunca se hunde ni tiembla cuando
+    // un pie cambia de sitio. Solo baja un poco en las cuestas. Después, los pies mandan: la cadera no puede
+    // quedar tan alta que la pierna no llegue, ni tan baja que se doble del todo.
+    const [far, near] = this.legs;
+    // El cuerpo sube cuando una pierna pasa por el aire y baja cuando los dos pies están apoyados
+    const swingSin = this.legs.map((l) => (l.swinging ? Math.sin(l.t * Math.PI) : 0));
+    const bobWalk = this.walking ? -WALK_BOB * Math.max(...swingSin) : 0;
+    const ground = this.gy - HIP_HEIGHT + RUN_HIP_DROP * runW + bobWalk * (1 - runW) + SLOPE_DIP * Math.min(1, slopeAbs) + CROUCH_DROP * crouch + this.impact.value + stum * 4;
+    // El muelle siempre va un poco por detrás de algo que sube o baja a velocidad constante (una cuesta). Se compensa
+    // para que el cuerpo no se hunda al subir.
+    this.vyF = mix(this.vyF, (p.y - this.prevY) / dt, 1 - Math.exp(-dt / 0.08));
+    // En el aire la pelvis viaja con el cuerpo (si no, el muelle se queda atrás al subir rápido y las piernas se aplastan,
+    // y al caer se estiran). El muelle solo suaviza la pose respecto al cuerpo.
+    if (!p.onGround) this.pelvis.value += p.y - this.prevY;
+    this.prevY = p.y;
+    const lead = clamp(this.vyF, -200, 200) * 1.4427 * PELVIS_HALFLIFE;
+    let goal = mix(ground + lead, p.y - HIP_HEIGHT - 2 + this.impact.value, airW);
+    // Agachado, las rodillas se doblan mucho más (si no, la pelvis apenas baja y la cabeza se mete en el techo)
+    const legMin = mix(mix(LEG_MIN, RUN_LEG_MIN, runW), CROUCH_LEG_MIN, crouch);
+    let pMin = -Infinity, pMax = Infinity;
+    for (const leg of this.legs) {
+      const dx = Math.abs(leg.x - (p.x + leg.sign * HIP_SIDE * face));
+      const ay = leg.y - FOOT_H;
+      if (dx < LEG_REACH) pMin = Math.max(pMin, ay - Math.sqrt(LEG_REACH * LEG_REACH - dx * dx) - HIP_DY);
+      if (dx < legMin) pMax = Math.min(pMax, ay - Math.sqrt(legMin * legMin - dx * dx) - HIP_DY);
+    }
+    goal = clamp(goal, pMin, Math.max(pMin, pMax));
+    this.pelvis.step(dt, goal, PELVIS_HALFLIFE);
+    // Que la pierna llegue al pie es obligatorio (si no, se vería separada). Que no se doble demasiado lo corrige el muelle, sin tirones.
+    // ...pero sin teletransportarse: baja deprisa, como mucho 5 px por fotograma (mientras, el pie se queda donde llega)
+    if (this.pelvis.value < pMin) { this.pelvis.value = Math.min(pMin, this.pelvis.value + 300 * dt); this.pelvis.vel = Math.max(this.pelvis.vel, 0); }
+    void far; void near;
+
+    // Al correr el cuerpo baja a mitad del apoyo (amortigua) y sube en la fase de vuelo. Va fuera del muelle para que
+    // marque bien el ritmo; solo la limita que las piernas lleguen a los pies.
+    const bobRun = runMode ? RUN_BOB * Math.cos(4 * Math.PI * (this.phase - stanceFrac * 0.5)) * runW : 0;
+    const px = p.x;
+    const py = Math.max(this.pelvis.value + bobRun, Math.min(pMin, this.pelvis.value));
+    // Inclinación: hacia delante al ir rápido y al correr, y hacia la cuesta (cuesta arriba hacia delante, abajo hacia atrás)
+    this.lean.step(dt, clamp(p.vx * BODY_LEAN, -3.5, 3.5) + RUN_LEAN * runW * face + crouch * 4 * face, POSE_HALFLIFE);
+    // La parte de arriba del cuerpo (torso, cabeza y brazos) gira como un bloque alrededor de la pelvis: solo hacia delante,
+    // al subir una cuesta andando o corriendo. Cuesta abajo, parado o en el aire, se mantiene erguido.
+    const uphill = -this.slope.value * face;                    // > 0 si la cuesta sube hacia donde mira
+    const tiltGoal = p.onGround ? clamp(uphill * SLOPE_TILT, 0, SLOPE_TILT_MAX) * clamp(speed / 60, 0, 1) * (1 - airW) * face : 0;
+    // Tropezando, el torso se va hacia delante (deprisa) y vuelve
+    // Subiendo a un borde: el torso se echa hacia delante, sobre el borde
+    // Agachado: encorvado hacia delante (así la cabeza cabe bajo techos bajos)
+    this.tilt.step(dt, tiltGoal + stum * STUMBLE_PITCH * mdir + eff * 0.4 * face + crouch * CROUCH_HUNCH * face, stum > 0.01 ? 0.05 : 0.12);
+    const th = this.tilt.value, ct = Math.cos(th), st = Math.sin(th);
+    const lean = this.lean.value;
+
+    // La cabeza sigue la altura del cuerpo (respecto al suelo) con un poco de retraso: rebota al trotar y al aterrizar
+    const ref = py - this.gy;
+    this.headY.step(dt, ref, HEAD_LAG);
+    const headOff = clamp(this.headY.value - ref, -1.5, 1.5);
+
+    // ── Píxeles ──────────────────────────────────────────────
+    // Solo se redondea la pelvis; cada pieza va a una distancia entera de su padre. Si cada pieza se redondease por su
+    // cuenta, unas cruzarían el medio píxel antes que otras y el cuerpo temblaría.
+    // Con histéresis: la pelvis solo cambia de píxel cuando se ha movido claramente, no al oscilar en el medio píxel
+    if (Math.abs(px - this.rx) > 0.7) this.rx = Math.round(px);
+    if (Math.abs(py - this.ry) > 0.7) this.ry = Math.round(py);
+    const rx = this.rx, ry = this.ry;
+    const r = Math.round;
+
+    // ── Torso y cabeza ───────────────────────────────────────
+    // Un punto de la parte de arriba (respecto a la pelvis), girado con la inclinación
+    const upX = (dx: number, dy: number) => rx + r(dx * ct - dy * st);
+    const upY = (dx: number, dy: number) => ry + r(dx * st + dy * ct);
+    this.lowerBody.position.set(rx, ry);
+    this.lowerBody.scale.x = face;
+    this.upperBody.position.set(upX(lean * 0.5, TORSO_DY), upY(lean * 0.5, TORSO_DY));
+    this.upperBody.scale.x = face;
+    this.upperBody.rotation = th;
+    const hdx = lean, hdy = TORSO_DY + HEAD_DY + headOff;
+    this.head.position.set(upX(hdx, hdy), upY(hdx, hdy));
+    this.head.scale.x = face;
+    this.head.rotation = th;
+
+    // ── Piernas ──────────────────────────────────────────────
+    for (const leg of this.legs) {
+      const hx = rx + leg.sign * HIP_SIDE * face, hy = ry + HIP_DY;
+      const ax = leg.x, ay = leg.y - FOOT_H;
+      const k = ik(hx, hy, ax, ay, L_UP_LEG, L_LO_LEG, -face);     // la rodilla se dobla hacia delante
+      leg.kox = hyst(leg.kox, k.kx - hx); leg.koy = hyst(leg.koy, k.ky - hy);
+      const kx = hx + leg.kox, ky = hy + leg.koy;                 // la rodilla, a distancia entera de la cadera
+      seg(leg.up, hx, hy, k.kx, k.ky);
+      seg(leg.lo, kx, ky, k.ex, k.ey);
+      leg.foot.position.set(r(k.ex), r(k.ey) - 1);           // el pie va en el mundo (si no, resbalaría al apoyarse)
+      leg.foot.scale.x = face;
+      leg.foot.rotation = leg.rot;
+    }
+
+    // Agarrado a un borde: la mano de atrás va a él. Al terminar de subir lo suelta poco a poco
+    const lg = p.ledge;
+    if (lg) { this.gripAt.x = lg.x; this.gripAt.y = lg.y; }
+    this.grip.step(dt, lg && lg.climb < 0.75 ? 1 : 0, lg && lg.climb < 0.75 ? 0.04 : 0.1);
+    const gripW = clamp(this.grip.value, 0, 1);
+
+    // ── Brazos ───────────────────────────────────────────────
+    // Cuelgan rectos del hombro y se balancean como un péndulo, al contrario que las piernas.
+    // Los ángulos van en el espacio de "hacia donde mira": positivo = hacia delante.
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? 1 : -1;                           // hombro lejano adelantado y cercano atrasado (igual que las caderas)
+      const sdx = lean * 0.5 + side * SHOULDER_SIDE * face, sdy = TORSO_DY + SHOULDER_DY;
+      this.shoulders[i].position.set(upX(sdx, sdy), upY(sdx, sdy));
+      this.shoulders[i].scale.x = side * face;
+      this.shoulders[i].rotation = th;
+      const ax = upX(sdx, sdy + 3), ay = upY(sdx, sdy + 3);
+
+      // En el suelo siguen al pie contrario; en el aire van atrás al subir y delante al caer
+      const opposite = this.legs[1 - i];                       // cada brazo va con la pierna del otro lado
+      const fwd = clamp(((opposite.x - px) * face) / 14, -1, 1);
+      const walkUp = fwd * ARM_SWING + crouch * 0.25;
+      const walkLo = walkUp + ARM_ELBOW + Math.max(0, fwd) * 0.45 + crouch * 0.2;
+      // Al correr los brazos siguen el ciclo de la pierna contraria: delante el codo va doblado y la mano alta,
+      // detrás el brazo se estira hacia atrás
+      const fwdRun = Math.cos(2 * Math.PI * (frac(this.phase + 0.5 * (1 - i)) + 0.08));
+      const runUp = fwdRun * RUN_ARM_SWING * (fwdRun > 0 ? 1.1 : 0.85);
+      const runLo = runUp + mix(RUN_ELBOW_BACK, RUN_ELBOW_FWD, (fwdRun + 1) / 2);
+      const groundUp0 = mix(walkUp, runUp, runW);
+      const groundLo0 = mix(walkLo, runLo, runW);
+      // Tropezando, los brazos van hacia delante a buscar el equilibrio
+      const groundUp1 = mix(groundUp0, 1.3 - i * 0.35, stum * 0.9);
+      const groundLo = mix(groundLo0, 1.3 - i * 0.35 + 0.7, stum * 0.9);
+      const airUp = mix(ARM_AIR_RISE, ARM_AIR_FALL, clamp(p.vy / 220 + 0.5, 0, 1));
+      const a = this.armA[i];
+      // Al correr los brazos siguen el ritmo de cerca, pero no nada más empezar: ahí el ciclo arranca en el momento que
+      // encaja con los pies, que puede no ser el que llevaban los brazos (si no, darían un latigazo)
+      const armHL = mix(POSE_HALFLIFE, 0.03, runW * clamp(this.runAge / 0.3, 0, 1));
+      a.up.step(dt, mix(groundUp1, airUp, airW), armHL);
+      a.lo.step(dt, mix(groundLo, airUp + ARM_ELBOW + 0.5, airW), armHL);
+
+      // Que el brazo no atraviese el suelo: si el codo o la mano caerían en la roca, busca el giro más pequeño
+      // (hacia un lado u otro) que los deja en el aire. Va con muelle, así no da saltos.
+      const u0 = a.up.value * face - th, l0 = a.lo.value * face - th;   // los brazos giran con el torso
+      const inRock = (o: number) => {
+        const ux = ax + Math.sin(u0 + o) * L_UP_ARM, uy = ay + Math.cos(u0 + o) * L_UP_ARM;
+        const sl = Math.sin(l0 + o), cl = Math.cos(l0 + o);
+        return this.solid(ux, uy) || this.solid(ux + sl * L_LO_ARM * 0.6, uy + cl * L_LO_ARM * 0.6) || this.solid(ux + sl * L_LO_ARM, uy + cl * L_LO_ARM);
+      };
+      // Prueba primero hacia el lado al que ya se estaba apartando, así no salta de un lado a otro
+      const fx = this.armFix[i];
+      const pref = fx.value < 0 ? -1 : 1;
+      let need = 0;
+      if (inRock(0) && !(gripW > 0.05 && (i === 0 || eff > 0.05))) {
+        for (let k = 1; k <= 10; k++) {
+          const o = k * 0.1;
+          if (!inRock(pref * o)) { need = pref * o; break; }
+          if (!inRock(-pref * o)) { need = -pref * o; break; }
+        }
+      }
+      fx.step(dt, need, 0.07);                                  // siempre con muelle: nada de saltos
+      let aUp = u0 + this.armFix[i].value, aLo = l0 + this.armFix[i].value;
+      // La mano de atrás agarra al colgarse; subiendo, la otra también se apoya en el borde y tiran las dos
+      const wArm = i === 0 ? gripW : gripW * eff;
+      if (wArm > 0.001) {
+        // IK hasta el borde (el codo se dobla hacia fuera de la pared). Se mezcla por el camino corto del ángulo
+        const k = ik(ax, ay, this.gripAt.x + (i === 1 ? face * 5 : 0), this.gripAt.y - 1, L_UP_ARM, L_LO_ARM, face);
+        const gUp = Math.atan2(k.kx - ax, k.ky - ay), gLo = Math.atan2(k.ex - k.kx, k.ey - k.ky);
+        const wrap = (v: number) => Math.atan2(Math.sin(v), Math.cos(v));
+        aUp += wrap(gUp - aUp) * wArm;
+        aLo += wrap(gLo - aLo) * wArm;
+      }
+      const eo = this.elbow[i];
+      eo.x = hyst(eo.x, Math.sin(aUp) * L_UP_ARM); eo.y = hyst(eo.y, Math.cos(aUp) * L_UP_ARM);
+      const ex = ax + eo.x, ey = ay + eo.y;                       // codo a distancia entera del hombro
+      this.armUp[i].position.set(ax, ay);
+      this.armUp[i].rotation = -aUp;
+      this.armLo[i].position.set(ex, ey);
+      this.armLo[i].rotation = -aLo;
+    }
+
+    // ── Colgado: balanceo ────────────────────────────────────
+    // Péndulo alrededor de la mano. Al agarrarse lleva un empujón (el cuerpo sigue un poco hacia donde iba y vuelve),
+    // y luego se queda meciéndose suave. Positivo = el cuerpo se aparta de la pared.
+    const hangNow = !!lg && lg.climb < 0;
+    if (hangNow && !this.hanging) this.swingV += 0.55 + Math.min(0.5, Math.abs(this.vyF) * 0.002);
+    this.hanging = hangNow;
+    this.swingT += dt;
+    const idle = hangNow ? Math.sin(this.swingT * 1.7) * 0.6 : 0;            // un poco de vaivén siempre
+    this.swingV += (-26 * this.swing - (hangNow ? 1.4 : 9) * this.swingV + idle) * dt;
+    this.swing += this.swingV * dt;
+    this.swing = Math.max(-0.04, Math.min(0.22, this.swing));                 // hacia la pared casi nada: chocaría
+    const sw = this.swing * gripW * (lg ? lg.dir : this.dir);
+    // Tirando con fuerza: el cuerpo tiembla un píxel (no las manos, que están agarradas)
+    if (eff > 0.3 && lg && lg.pull) {
+      const shake = Math.round(Math.sin(this.swingT * 47) * 0.9 * eff);
+      if (shake !== 0) for (let j = 0; j < this.container.children.length; j++) {
+        const c = this.container.children[j];
+        if (c !== this.armLo[0] && c !== this.armLo[1]) c.position.x += shake;
+      }
+    }
+    if (Math.abs(sw) > 0.002) {
+      const gx = this.gripAt.x, gy = this.gripAt.y, cs = Math.cos(sw), sn = Math.sin(sw);
+      for (const c of this.container.children) {
+        const dx = c.position.x - gx, dy = c.position.y - gy;
+        c.position.set(Math.round(gx + dx * cs - dy * sn), Math.round(gy + dx * sn + dy * cs));
+        c.rotation += sw;
+      }
+    }
+
+    // ── Jetpack: inclinación ─────────────────────────────────
+    // Todo el cuerpo se inclina hacia donde empuja, girando alrededor de la pelvis
+    this.jetLean.step(dt, (p.jet ?? 0) * (p.jetX ?? 0) * JET_TILT, 0.08);
+    const jl = this.jetLean.value;
+    if (Math.abs(jl) > 0.002) {
+      const gx = this.rx, gy = this.ry, cs = Math.cos(jl), sn = Math.sin(jl);
+      for (const c of this.container.children) {
+        const dx = c.position.x - gx, dy = c.position.y - gy;
+        c.position.set(Math.round(gx + dx * cs - dy * sn), Math.round(gy + dx * sn + dy * cs));
+        c.rotation += jl;
+      }
+    }
+
+    // ── RotSprite ────────────────────────────────────────────
+    // Las piezas giradas se cambian por su imagen ya girada con RotSprite (sin dientes ni parpadeo)
+    for (const rs of this.rots) rs.apply();
+  }
+}
