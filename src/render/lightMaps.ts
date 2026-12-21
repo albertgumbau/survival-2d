@@ -1,0 +1,93 @@
+import { Container, Geometry, Mesh, Renderer, RenderTexture, Shader, UniformGroup } from 'pixi.js';
+import { TERRAIN_VERTEX } from './shaders/terrain';
+import { LIGHTMAP_FRAGMENT, POINT_SHADOW_FRAGMENT, FORMATION_FRAGMENT } from './shaders/lightmaps';
+import { OCC_TEXEL, OCC_MARGIN, LIGHTMAP_TEXEL } from '../config';
+
+// Los mapas que describen la luz de la zona visible. Se pintan una vez por fotograma, en este orden:
+//   occ  mapa de obstáculos: el campo de todos los chunks (lo pinta cada chunk con su occMesh)
+//   lm   luz principal, cielo y linterna con sus sombras
+//   lm2, lm3  sombras de las luces puntuales 0-3 y 4-7
+//   fm   pared de fondo de los badlands (huecos, luz de la roca de fondo y su sombra) — solo si hay badlands
+// Todos los shaders los leen con las mismas funciones (shaders/common.ts, MAPS) y los reciben con resources().
+
+const FM_TEXEL = 2;
+const FM_MARGIN = 100;          // los haces miran hasta ~96 px hacia la luz
+
+interface View { x: number; y: number; w: number; h: number }
+
+export class LightMaps {
+  readonly occ = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  readonly lm = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  readonly lm2 = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  readonly lm3 = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  readonly fm = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  /** Aquí cada chunk añade su occMesh */
+  readonly occContainer = new Container();
+  private passes: { mesh: Mesh<Geometry, Shader>; holder: Container; target: RenderTexture }[] = [];
+
+  constructor(private shared: UniformGroup) {}
+
+  /** Texturas para los shaders: todas, con los nombres que usa MAPS */
+  resources() {
+    const r: Record<string, unknown> = {};
+    for (const [name, t] of [['uOcc', this.occ], ['uLm', this.lm], ['uLm2', this.lm2], ['uLm3', this.lm3], ['uFm', this.fm]] as const) {
+      r[name] = t.source; r[name + 'Sampler'] = t.source.style;
+    }
+    return r;
+  }
+
+  private rect(v: View, texel: number, margin: number) {
+    const x0 = Math.floor((v.x - margin) / texel) * texel, y0 = Math.floor((v.y - margin) / texel) * texel;
+    const w = Math.ceil((v.w + margin * 2) / texel) + 1, h = Math.ceil((v.h + margin * 2) / texel) + 1;
+    return { x0, y0, w, h, rect: [x0, y0, w * texel, h * texel] };
+  }
+
+  /** El mapa de obstáculos: llamar cada fotograma antes de dibujar el terreno */
+  renderOcclusion(renderer: Renderer, v: View) {
+    const r = this.rect(v, OCC_TEXEL, OCC_MARGIN);
+    if (this.occ.width !== r.w || this.occ.height !== r.h) this.occ.resize(r.w, r.h);
+    this.occContainer.scale.set(1 / OCC_TEXEL);
+    this.occContainer.position.set(-r.x0 / OCC_TEXEL, -r.y0 / OCC_TEXEL);
+    // Lo que no está generado cuenta como aire (rojo = 1 → muy lejos del borde) y sin formación (alfa = 1)
+    renderer.render({ container: this.occContainer, target: this.occ, clear: true, clearColor: [1, 0, 0, 1] });
+    (this.shared.uniforms.uOccRect as Float32Array).set(r.rect);
+  }
+
+  /** Los mapas de luz: llamar cada fotograma, después de renderOcclusion y con la luz ya puesta en los uniforms */
+  renderLight(renderer: Renderer, v: View, badlands: boolean) {
+    if (!this.passes.length) {
+      const quad = new Geometry({
+        attributes: { aPosition: [0, 0, 1, 0, 1, 1, 0, 1], aUV: [0, 0, 1, 0, 1, 1, 0, 1] },
+        indexBuffer: [0, 1, 2, 0, 2, 3],
+      });
+      const add = (fragment: string, target: RenderTexture, extra: Record<string, unknown> = {}) => {
+        const mesh = new Mesh<Geometry, Shader>({
+          geometry: quad,
+          shader: Shader.from({ gl: { vertex: TERRAIN_VERTEX, fragment }, resources: { uOcc: this.occ.source, uOccSampler: this.occ.source.style, terrainUniforms: this.shared, ...extra } }),
+        });
+        mesh.blendMode = 'none';   // se escribe tal cual (el alfa también es un dato)
+        const holder = new Container();
+        holder.addChild(mesh);
+        this.passes.push({ mesh, holder, target });
+      };
+      add(LIGHTMAP_FRAGMENT, this.lm);
+      add(POINT_SHADOW_FRAGMENT, this.lm2, { pointU: new UniformGroup({ uLightOffset: { value: 0, type: 'f32' } }) });
+      add(POINT_SHADOW_FRAGMENT, this.lm3, { pointU: new UniformGroup({ uLightOffset: { value: 4, type: 'f32' } }) });
+      add(FORMATION_FRAGMENT, this.fm);
+    }
+    const lr = this.rect(v, LIGHTMAP_TEXEL, 8);
+    (this.shared.uniforms.uLmRect as Float32Array).set(lr.rect);
+    const fr = this.rect(v, FM_TEXEL, FM_MARGIN);
+    (this.shared.uniforms.uFmRect as Float32Array).set(fr.rect);
+    const count = this.shared.uniforms.uLightCount as number;
+    for (const p of this.passes) {
+      const fm = p.target === this.fm;
+      if (fm && !badlands) continue;                          // sin badlands no hace falta (los shaders no lo leen)
+      if ((p.target === this.lm2 && count === 0) || (p.target === this.lm3 && count <= 4)) continue;   // sin luces que sombrear
+      const r = fm ? fr : lr;
+      if (p.target.width !== r.w || p.target.height !== r.h) p.target.resize(r.w, r.h);
+      p.mesh.scale.set(r.w, r.h);
+      renderer.render({ container: p.holder, target: p.target, clear: true, clearColor: [0, 0, 0, 0] });
+    }
+  }
+}

@@ -1,20 +1,19 @@
 import { Texture } from 'pixi.js';
 import {
-  SUN_ANGLE, SUN_FRONT, SUN_SKY_MIX, SUN_INTENSITY, AMBIENT_INTENSITY, SKY_LIGHT_DEPTH, CAVE_AMBIENT,
-  MAX_LIGHTS, LIGHT_STEPS, TEXTURE_NORMAL_BAKE, SURFACE_BG_MARGIN,
-} from './config';
+  SUN_ANGLE, SUN_FRONT, SUN_SKY_MIX, SUN_INTENSITY, AMBIENT_INTENSITY, CAVE_AMBIENT, MAX_LIGHTS, TEXTURE_NORMAL_BAKE,
+} from '../config';
 
 // Sistema de luz.
 //
+// Es la única fuente de verdad de la luz: todos los shaders la leen igual (render/shaders/common.ts).
 // Hay dos tipos de luz:
-//   - La del cielo: el sol, que llega desde arriba con una dirección, y la luz ambiente que llega de todo el cielo.
-//     Las dos salen del color del cielo, así que si el cielo cambia, la luz cambia con él (setSky).
-//     Bajo tierra se apaga poco a poco según la profundidad, así que las cuevas quedan a oscuras.
-//   - Las dinámicas: puntos de luz (antorchas, fuego, linternas...). Todavía no las usa nada, pero el shader ya
-//     las suma, así que para añadir una basta con addLight().
+//   - La del cielo: la luz principal (el sol de día, la luna de noche), que llega con una dirección, y la ambiente
+//     que llega de todo el cielo. Las dos salen del color del cielo, así que si el cielo cambia, la luz cambia con él
+//     (setSky). Bajo tierra se apagan poco a poco, así que las cuevas quedan a oscuras.
+//   - Las puntuales: setas, el rebote de la linterna... (addLight). Las 8 primeras a la vista tienen sombra.
+//   La linterna va aparte (World.setFlashlight): tiene su propio haz.
 //
-// La luz se calcula por píxel de terreno en el shader, con un mapa de normales: el del borde del terreno
-// (sale del propio campo del terreno) más el relieve de la textura (que se calcula de sus luces y sombras).
+// En los sprites y el terreno la luz se calcula por píxel con un mapa de normales.
 
 export type RGB = [number, number, number];
 
@@ -35,8 +34,11 @@ export class Lighting {
   /** Sube cada vez que cambia el cielo: así se sabe cuándo hay que redibujarlo */
   version = 0;
 
+  /** Hacia la luz principal (el sol de día, la luna de noche): para la luna, setSunAngle con su ángulo */
   sunDir: [number, number, number] = [0, -1, 0];
   sunColor: RGB = [1, 1, 1];
+  /** 1 = de día, 0 = de noche (sale del brillo de la luz principal: un cielo oscuro es de noche) */
+  day = 1;
   ambient: RGB = [0.5, 0.5, 0.5];
   /** Luz de las cuevas profundas, donde ya no llega el cielo */
   caveLight: RGB = [0.3, 0.3, 0.3];
@@ -62,6 +64,7 @@ export class Lighting {
     // En las cuevas queda una luz tenue con el tono del cielo, pero menos saturada
     const am = Math.max(amb[0], amb[1], amb[2], 0.001);
     this.caveLight = [0, 1, 2].map((i) => (0.5 + 0.5 * amb[i] / am) * CAVE_AMBIENT) as RGB;
+    this.day = smooth(0.2, 0.8, Math.max(...this.sunColor));
     this.version++;
   }
 
@@ -89,6 +92,7 @@ export class Lighting {
     return {
       uSunDir: { value: new Float32Array(3), type: 'vec3<f32>' as const },
       uSunColor: { value: new Float32Array(3), type: 'vec3<f32>' as const },
+      uDay: { value: 1, type: 'f32' as const },
       uAmbient: { value: new Float32Array(3), type: 'vec3<f32>' as const },
       uCaveLight: { value: new Float32Array(3), type: 'vec3<f32>' as const },
       uLightCount: { value: 0, type: 'f32' as const },
@@ -101,12 +105,14 @@ export class Lighting {
   apply(u: Record<string, any>, viewX: number, viewY: number, viewW: number, viewH: number) {
     u.uSunDir.set(this.sunDir);
     u.uSunColor.set(this.sunColor);
+    u.uDay = this.day;
     u.uAmbient.set(this.ambient);
     u.uCaveLight.set(this.caveLight);
     const pos = u.uLights as Float32Array, col = u.uLightColors as Float32Array;
     let n = 0;
     for (const l of this.lights) {
       if (n >= MAX_LIGHTS) break;
+      if (l.intensity <= 0) continue;            // apagada: ni ocupa sitio ni se calcula su sombra
       if (l.x + l.radius < viewX || l.x - l.radius > viewX + viewW || l.y + l.radius < viewY || l.y - l.radius > viewY + viewH) continue;
       const c = rgb(l.color);
       pos.set([l.x, l.y, l.radius, l.intensity], n * 4);
@@ -116,39 +122,6 @@ export class Lighting {
     u.uLightCount = n;
   }
 
-  /** Igual que en el shader: deja la luz en LIGHT_STEPS tonos como mucho, contando el brillo respecto al pleno sol */
-  quantize(light: RGB): RGB {
-    if (LIGHT_STEPS <= 0) return light;
-    const lumOf = (c: RGB) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-    const full = Math.max(lumOf([this.ambient[0] + this.sunColor[0], this.ambient[1] + this.sunColor[1], this.ambient[2] + this.sunColor[2]]), 1e-4);
-    const lum = lumOf(light);
-    const t = Math.min(1, Math.max(0, lum / full));
-    const q = Math.round(t * (LIGHT_STEPS - 1)) / Math.max(LIGHT_STEPS - 1, 1);   // el tono más bajo es negro
-    const k = (q * full) / Math.max(lum, 1e-4);
-    return [light[0] * k, light[1] * k, light[2] * k];
-  }
-
-  /**
-   * Luz que recibe un objeto (el personaje, bichos...) en un punto del mundo. Misma cuenta que el shader, pero para
-   * algo de cara a la cámara. surfaceY = altura de la superficie en esa columna. Devuelve un tinte 0xRRGGBB.
-   */
-  tintAt(x: number, y: number, surfaceY: number): number {
-    const under = y - surfaceY - SURFACE_BG_MARGIN;
-    const vis = 1 - smooth(0, SKY_LIGHT_DEPTH, under);
-    const sun = this.sunDir[2] * vis;
-    let out: RGB = [0, 0, 0];
-    for (let i = 0; i < 3; i++) out[i] = this.ambient[i] * vis + this.caveLight[i] * (1 - vis) + this.sunColor[i] * sun;
-    for (const l of this.lights) {
-      const d = Math.hypot(l.x - x, l.y - y);
-      if (d >= l.radius) continue;
-      const k = (1 - d / l.radius) ** 2 * l.intensity;
-      const c = rgb(l.color);
-      for (let i = 0; i < 3; i++) out[i] += c[i] * k;
-    }
-    out = this.quantize(out);
-    const to = (v: number) => Math.round(Math.min(1, v) * 255);
-    return (to(out[0]) << 16) | (to(out[1]) << 8) | to(out[2]);
-  }
 }
 
 /**

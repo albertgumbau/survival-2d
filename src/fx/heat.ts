@@ -1,5 +1,5 @@
 import { Filter, GlProgram, Matrix, Renderer, RenderTexture, UniformGroup, defaultFilterVert, Container } from 'pixi.js';
-import { JET_HEAT_ANGLE, JET_HEAT_STRENGTH, JET_HEAT_WAVE, JET_HEAT_SPEED } from './config';
+import { JET_HEAT_ANGLE, JET_HEAT_STRENGTH, JET_HEAT_WAVE, JET_HEAT_SPEED } from '../config';
 
 // Onda de calor del jetpack: un cono que sale de la mochila hacia el suelo y deforma lo que hay detrás, con ondas que
 // bajan. Es un filtro sobre toda la escena, pero pixel perfect: se calcula por píxel de juego (anclado al mundo) y solo

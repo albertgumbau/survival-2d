@@ -1,8 +1,9 @@
 import { BufferImageSource, Geometry, Mesh, Shader, Texture, UniformGroup } from 'pixi.js';
 import { Tile } from './tiles';
-import { CHUNK_SIZE, GEN_STEP, SURFACE_BG_MARGIN, PUMICE_ABOVE } from '../config';
-import { FIELD_SIZE, FIELD_RANGE } from './generator';
-import { TERRAIN_VERTEX, TERRAIN_FRAGMENT, OCC_FRAGMENT } from './terrainShader';
+import { CHUNK_SIZE, GEN_STEP, SURFACE_BG_MARGIN, SLAB_ABOVE } from '../config';
+import { FIELD_SIZE, FIELD_RANGE } from './gen/generator';
+import { TERRAIN_VERTEX, TERRAIN_FRAGMENT, OCC_FRAGMENT } from '../render/shaders/terrain';
+import type { LightMaps } from '../render/lightMaps';
 
 const K = FIELD_SIZE;
 const enc = (v: number) => Math.max(0, Math.min(255, Math.round(128 + (v / FIELD_RANGE) * 127)));
@@ -64,12 +65,12 @@ export class Chunk {
 
   getTile(lx: number, ly: number): number {
     if (this.sample(lx, ly) > 0) return Tile.Air;
-    if (this.lerp(this.under, lx, ly) < -(SURFACE_BG_MARGIN + PUMICE_ABOVE)) return Tile.Pumice;   // losa de los badlands
+    if (this.lerp(this.under, lx, ly) < -(SURFACE_BG_MARGIN + SLAB_ABOVE)) return Tile.Slab;   // losa de los badlands
     return this.lerp(this.sand, lx, ly) > 0.5 ? Tile.Sand : Tile.Rock;
   }
 
   /** Crea el cuadrado que dibuja este chunk. El shader lee el campo y pinta el borde a resolución de pantalla. */
-  buildMesh(shared: UniformGroup, tile: Texture, normal: Texture, sandTile: Texture, sandNormal: Texture, moss: Texture, mud: Texture, grass: Texture, pumice: Texture, pumiceNormal: Texture, occ: Texture, lm: Texture, lm2: Texture): Mesh<Geometry, Shader> {
+  buildMesh(shared: UniformGroup, maps: LightMaps, textures: Record<string, Texture>): Mesh<Geometry, Shader> {
     // El campo viaja a la GPU como una textura pequeña: rojo = borde, verde = bajo tierra, azul = arena
     const data = new Uint8Array(K * K * 4);
     for (let k = 0; k < K * K; k++) {
@@ -103,30 +104,8 @@ export class Chunk {
       resources: {
         uField: this.source,
         uFieldSampler: this.source.style,
-        uTile: tile.source,
-        uTileSampler: tile.source.style,
-        uNormal: normal.source,
-        uNormalSampler: normal.source.style,
-        uSand: sandTile.source,
-        uSandSampler: sandTile.source.style,
-        uSandNormal: sandNormal.source,
-        uSandNormalSampler: sandNormal.source.style,
-        uMoss: moss.source,
-        uMud: mud.source,
-        uGrass: grass.source,
-        uPumice: pumice.source,
-        uPumiceSampler: pumice.source.style,
-        uPumiceNormal: pumiceNormal.source,
-        uPumiceNormalSampler: pumiceNormal.source.style,
-        uMossSampler: moss.source.style,
-        uMudSampler: mud.source.style,
-        uGrassSampler: grass.source.style,
-        uOcc: occ.source,
-        uOccSampler: occ.source.style,
-        uLm: lm.source,
-        uLmSampler: lm.source.style,
-        uLm2: lm2.source,
-        uLm2Sampler: lm2.source.style,
+        ...Object.fromEntries(Object.entries(textures).flatMap(([k, t]) => [[k, t.source], [k + 'Sampler', t.source.style]])),
+        ...maps.resources(),
         terrainUniforms: shared,
       },
     });

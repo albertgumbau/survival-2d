@@ -1,0 +1,176 @@
+import { mulberry32, hashInt } from '../../util/random';
+import { Surface } from './surface';
+import { BADLANDS_HEIGHT } from '../../config';
+
+// Formaciones de los badlands (fondo): pilares (butte, columna, tocón) unidos por aletas con arcos, como en Arches.
+// Todo es un campo de distancia: > 0 dentro de la roca, < 0 fuera.
+
+/** Hueco de un arco: superelipse (p=2 redonda, p>2 más cuadrada). flat = ventana con suelo (no baja hasta el terreno) */
+interface BadOpening { cx: number; a: number; b: number; gy: number; p: number; flat: boolean }
+/** Aleta de roca entre dos pilares (como en Arches): cubierta de cima a cima, con huecos debajo */
+interface BadFin { xa: number; xb: number; ea: number; eb: number; ya: number; yb: number; ph: number; open: BadOpening[]; y0: number }
+interface BadPillar {
+  x: number; base: number; H: number; hw: number; flare: number; cap: number; ph: number;
+  fins: BadFin[]; linked: boolean;
+}
+const BAD_CELL = 150;           // ancho de cada tramo de los badlands (un pilar como mucho)
+const BAD_CLEAR = 35;           // altura mínima de un hueco de arco
+const BAD_SMOOTH = 6;           // radio de la unión suave entre piezas (px)
+
+export class Badlands {
+  private badBases = new Map<number, number>();
+  private badPillars = new Map<number, BadPillar | null>();
+
+  constructor(private seed: number, private s: Surface) {}
+
+  /** Suelo de las formaciones: la superficie suavizada (no siguen cada bache) */
+  private badBase(x: number): number {
+    const hit = this.badBases.get(x);
+    if (hit !== undefined) return hit;
+    if (this.badBases.size > 20000) this.badBases.clear();
+    let sum = 0;
+    for (let k = -3; k <= 3; k++) sum += this.s.surfaceHeightF(x + k * 20);
+    this.badBases.set(x, sum / 7);
+    return sum / 7;
+  }
+
+  /**
+   * Pilar k de los badlands (uno por tramo de BAD_CELL px, o null). Tipos reales: butte (ancho, cima plana), columna,
+   * y tocón (bajo y macizo, suelto). Siempre igual para la semilla.
+   */
+  private badPillar(k: number): BadPillar | null {
+    if (this.badPillars.has(k)) return this.badPillars.get(k)!;
+    const r = mulberry32(hashInt(k, 7331, this.seed));
+    const x = (k + 0.5 + (r() - 0.5) * 0.5) * BAD_CELL;
+    const b = this.s.badlandsAt(x);
+    let P: BadPillar | null = null;
+    if (b > 0.5 && r() < 0.95) {
+      const edge = Math.min(1, 0.4 + (b - 0.5) * 3);
+      const kind = r();
+      // La cima sale de una cresta suave (vecinos a alturas parecidas: las cubiertas no quedan empinadas), más un poco propio
+      const ridge = BADLANDS_HEIGHT * edge * (0.5 + 0.55 * (this.s.detailNoise.fbm2(x * 0.0015 + 11.0, 3.7, 2) * 0.5 + 0.5));
+      const top = this.badBase(Math.round(x)) - ridge - (r() - 0.5) * 16;
+      let H = Math.max(110, this.s.surfaceHeightF(x) - top);
+      if (kind >= 0.92) H = Math.max(70, H * (0.5 + r() * 0.25));  // los tocones, más bajos que la cresta
+      const hw = kind < 0.3 ? 28 + r() * 22 : kind < 0.92 ? 15 + r() * 10 : 16 + r() * 10;
+      P = { x, base: this.s.surfaceHeightF(x), H, hw, flare: 8 + r() * 14, cap: kind >= 0.92 ? 1 : 0, ph: r() * 100, fins: [], linked: false };   // cap = tocón (bajo, suelto, sin arcos)
+    }
+    if (this.badPillars.size > 2000) this.badPillars.clear();
+    this.badPillars.set(k, P);
+    return P;
+  }
+
+  /**
+   * Une el pilar k con el k+1 con una aleta de roca: la cubierta va de la cima de uno a la del otro (así la losa de
+   * arriba es continua) y debajo se abre el hueco. Variantes reales: arco simple, arcos gemelos (dos huecos con una pata
+   * en medio) y arco doble apilado (hueco grande abajo y una ventana encima, con su propio suelo).
+   */
+  private badLink(k: number): BadPillar | null {
+    const A = this.badPillar(k);
+    if (!A || A.linked) return A;
+    A.linked = true;
+    const r = mulberry32(hashInt(k, 9157, this.seed));
+    if (A.cap || r() > 0.92) return A;
+    let B = this.badPillar(k + 1), M: BadPillar | null = null;
+    if (!B || B.cap) {
+      // Puente largo al siguiente, por encima del hueco o del tocón de en medio (queda dentro del arco)
+      M = B; B = this.badPillar(k + 2);
+      if (!B || B.cap) return A;
+    }
+    const span = B.x - A.x, ea = A.x + A.hw * 1.05, eb = B.x - B.hw * 1.05, lim = Math.max(0, eb - ea) * 0.8;
+    let ya = A.base - A.H, yb = B.base - B.H;
+    if (Math.abs(ya - yb) > lim) return A;                          // demasiado empinada: quedaría una pared; van sueltos
+    const f: BadFin = { xa: A.x, xb: B.x, ea, eb, ya, yb, ph: r() * 100, open: [], y0: Math.min(ya, yb) - 12 };
+    const deck = (cx: number) => ya + (yb - ya) * Math.max(0, Math.min(1, (cx - ea) / (eb - ea)));
+    const ground = (cx: number) => A.base + (B.base - A.base) * (cx - A.x) / span;
+    if (M && M.base - M.H < Math.max(ya, yb) + 40) return A;       // el tocón de en medio no cabe debajo
+    const in0 = A.x + A.hw * 0.85, in1 = B.x - B.hw * 0.85, room = in1 - in0;
+    const th = M ? 10 + r() * 8 : 12 + r() * 16;                                      // grosor de la cubierta
+    const p = 2 + r() * 1.6;
+    const add = (cx: number, a: number, bottom: number, top: number, flat: boolean) => {
+      const bb = bottom - top;
+      if (bb >= (flat ? 22 : BAD_CLEAR) && a > 12) f.open.push({ cx, a, b: bb, gy: bottom, p, flat });
+    };
+    const style = r();
+    if (room < 40) return A;
+    if (!M && style < 0.25 && room > 95) {
+      // Gemelos
+      const leg = 8 + r() * 6, a = (room - leg) / 4;
+      for (const cx of [in0 + a, in1 - a]) add(cx, a * (0.9 + r() * 0.1), ground(cx), deck(cx) + th, false);
+    } else {
+      const a = room / 2 * (0.8 + r() * 0.2), cx = in0 + room / 2 + (r() - 0.5) * (room / 2 - a);
+      const gnd = ground(cx), top = deck(cx) + th;
+      if (!M && style < 0.65 && gnd - top > 125) {
+        // Apilado: hueco abajo, suelo, ventana encima
+        const lowTop = gnd - (gnd - top) * (0.5 + r() * 0.12), floor = 10 + r() * 8;
+        add(cx, a, gnd, lowTop, false);
+        const a2 = a * (0.4 + r() * 0.4), cx2 = cx + (r() - 0.5) * (a - a2);
+        add(cx2, a2, lowTop - floor, top, true);
+      } else add(cx, a, gnd, top, false);
+    }
+    if (!f.open.length) return A;
+    A.fins.push(f);
+    return A;
+  }
+
+  /** Estratos: capas horizontales; las blandas se erosionan más y quedan metidas (px que se meten a esa altura) */
+  private badStrata(x: number, y: number): number {
+    const L = y / 15 + 0.6 * this.s.detailNoise.noise2(x * 0.003, 2.0);
+    const li = Math.floor(L), fr = L - li;
+    const h = Math.sin(li * 127.1 + this.seed * 0.013) * 43758.5453;
+    const soft = h - Math.floor(h);
+    const s = 2 * fr - 1;
+    return soft * soft * 5 * (1 - s * s * s * s);
+  }
+
+  /**
+   * Formación de los badlands en (x, y): > 0 dentro (px), < 0 fuera. Campos de distancia de las piezas, unidos con un
+   * máximo suave. Detalles de formaciones reales:
+   *  - estratos horizontales: las caras verticales tienen entrantes por capas (no ondas en el eje)
+   *  - pie de derrubios: el pilar se abre en la base como un talud
+   *  - las cimas y cubiertas son planas: por ahí se anda (losa)
+   */
+  badForm(x0: number, y0: number): number {
+    const N = this.s.detailNoise;
+    const x = x0 + 2.5 * N.noise2(x0 * 0.02 + 3.0, y0 * 0.02), y = y0 + 2 * N.noise2(x0 * 0.02 + 41.0, y0 * 0.02 + 7.0);
+    const k0 = Math.floor(x / BAD_CELL);
+    let G = -99;
+    const K = BAD_SMOOTH;
+    const smax = (a: number, b: number) => {
+      const h = Math.max(0, Math.min(1, 0.5 + 0.5 * (b - a) / K));
+      return a + (b - a) * h + K * h * (1 - h);
+    };
+    let st = -1;
+    const strata = () => (st < 0 ? (st = this.badStrata(x, y)) : st);
+    for (let k = k0 - 3; k <= k0 + 1; k++) {
+      const P = this.badLink(k);
+      if (!P) continue;
+      const up = P.base - y, dx = x - P.x;
+      if (up < P.H + 20 && up > -260 && Math.abs(dx) < P.hw * Math.max(1, P.cap) + P.flare + 20) {
+        const v = Math.max(0, Math.min(1, up / P.H));
+        let hw = P.hw * (1 - 0.12 * v) + P.flare * Math.pow(Math.max(0, 1 - up / 45), 2);
+        hw -= strata() * Math.min(1, P.hw / 30);                  // en los finos se notan menos (si no, parecen retorcidos)
+        let g = Math.min(hw - Math.abs(dx), P.H - up);
+        G = G < -90 ? g : smax(G, g);
+      }
+      for (const f of P.fins) {
+        if (x < f.xa || x > f.xb || y < f.y0) continue;
+        const t = Math.max(0, Math.min(1, (x - f.ea) / (f.eb - f.ea)));   // plana sobre las cimas, en rampa entre ellas
+        const top = f.ya + (f.yb - f.ya) * t + N.noise2(x * 0.03, f.ph);
+        let g = Math.min(x - f.xa, f.xb - x, y - top);
+        for (const o of f.open) {
+          const ex = Math.abs(x - o.cx) / (o.a + strata());
+          let ey = (o.gy - y) / o.b;
+          if (!o.flat) ey = Math.abs(ey);
+          const e = Math.pow(Math.pow(ex, o.p) + Math.pow(Math.max(0, ey), o.p), 1 / o.p);
+          let d = (e - 1) * Math.min(o.a, o.b) + 1.5 * N.noise2(x * 0.06 + f.ph, y * 0.06);
+          if (o.flat) d = Math.max(d, y - o.gy);
+          g = Math.min(g, d);
+        }
+        G = G < -90 ? g : smax(G, g);
+      }
+    }
+    if (G > -10) G += N.noise2(x0 * 0.12, y0 * 0.12) * 1.2;    // grano del borde
+    return G;
+  }
+}

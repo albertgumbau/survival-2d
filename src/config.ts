@@ -26,7 +26,6 @@ export const SUN_FRONT = 0.55;                 // cuánto viene el sol "desde la
 export const SUN_SKY_MIX = 0.3;                // color del sol: 0 = el de arriba del cielo, 1 = el de abajo
 export const SUN_INTENSITY = 1.6;              // fuerza del sol
 export const AMBIENT_INTENSITY = 0.55;         // luz que llega de todo el cielo (rellena las sombras)
-export const SKY_LIGHT_DEPTH = 64;             // píxeles bajo la superficie hasta los que llega la luz del cielo (máximo 64)
 export const CAVE_AMBIENT = 0.08;              // luz que hay en las cuevas profundas, para que se vea algo (0 = negro total). Lleva el tono del cielo
 export const ROCK_LIGHT_DEPTH = 30;            // píxeles que penetra la luz dentro de la roca desde su borde
 export const ROCK_FADE_TAIL = 2.2;              // la luz más tenue de la roca se apaga del todo a ROCK_LIGHT_DEPTH × esto (corte menos evidente)
@@ -49,8 +48,7 @@ export const SHADOW_STEPS = 32;                // saltos máximos por rayo (más
 export const SHADOW_PENUMBRA = 5;              // borde de las sombras: más bajo = penumbra más ancha (se abre con la distancia al obstáculo)
 export const SHADOW_SOFT = 6;                  // píxeles de roca que puede atravesar la luz antes de quedar en sombra total (borde de la sombra)
 export const OCC_TEXEL = 2;                    // resolución del mapa de obstáculos: píxeles de juego por texel (más alto = más barato y menos preciso)
-export const OCC_MARGIN = 256;                 // el mapa cubre también esto fuera de pantalla. Tiene que ser >= que el rayo más largo (si no, la luz se cuela)
-export const TEST_LIGHT_KEY = 'KeyL';          // (pruebas) enciende una luz que sigue al ratón
+export const OCC_MARGIN = 352;                 // el mapa cubre también esto fuera de pantalla. Tiene que ser >= que el rayo más largo (si no, la luz se cuela) y que lo que miran los huecos de la pared de los badlands (100 + 240)
 // Mapa de luz: los rayos se calculan aquí, a baja resolución, y el terreno solo lo lee (mucho más barato)
 export const LIGHTMAP_TEXEL = 2;               // píxeles de juego por texel del mapa de luz (más alto = más barato y más borroso)
 export const SUN_RAY_LENGTH = 256;             // hasta dónde se busca si algo tapa el sol (píxeles). Da los haces que entran en las cuevas
@@ -73,8 +71,6 @@ export const FLASH_STREAKS = 0.12;              // vetas e imperfecciones a lo l
 export const FLASH_SPOT_BRIGHTNESS = 1.0;      // brillo de la mancha que el haz dibuja en la pared del fondo, sobre el ratón
 export const FLASH_SPOT_ELONGATION = 0.9;      // cuánto se alarga esa mancha en la dirección del haz cuanto más lejos (0 = siempre círculo)
 export const FLASH_BEAM_AIR = 0.3;             // brillo del cono sobre la pared del fondo antes de la mancha (0 = solo la mancha)
-export const FLASH_SOURCE_LIGHT = 0;         // luz en la boca de la linterna (ilumina al personaje y lo que tiene cerca)
-export const FLASH_SOURCE_RADIUS = 120;
 export const FLASH_SPOT_MIN = 22;              // radio mínimo de la mancha (con el ratón muy cerca no se queda en un puntito)
 export const FLASH_SPILL = 0.2;               // luz dispersa fuera del cono: tenue pero cubre mucha más zona (0 = sin)
 export const FLASH_SPILL_ANGLE = 120;           // cuántos grados más allá del borde del cono llega esa luz dispersa
@@ -280,7 +276,11 @@ export const RUN_HALFLIFE = 0.1;              // lo rápido que se mezcla la pos
 // far: se dibuja detrás de los demás props (los árboles grandes).
 // sway: cuánto mueve el viento la copa (píxeles). bend: si se dobla al pasar por encima (hierbajos, arbustos).
 // crown: desde qué altura se mueve con el viento (0 = todo, desde la base; 0.45 = solo la copa, por encima del 45 %).
-// plant: deja pasar la luz por sus partes finas (subsurface scattering). cave: sale en las cuevas (en suelo, paredes o techo) en vez de en la superficie. glow: brilla y da luz.
+// material: cómo recibe la luz (render/spriteLayers.ts): 'rock' (por defecto) con relieve, 'plant' deja pasar la luz
+// por sus partes finas, 'matte' seco y apagado (ni brilla ni la deja pasar). cave: sale en las cuevas (en suelo, paredes
+// o techo) en vez de en la superficie. glow: brilla y da luz. small: cabe en las losas. floor: también en el suelo de
+// cualquier cueva. grass: va en matas por donde el terreno tiene hierba. wavy: se mueve como la hierba. clump: a
+// veces sale en una mata de hasta tantos más al lado (PROP_CLUMP_CHANCE).
 export const WIND_STRENGTH = 1;               // fuerza general del viento (0 = sin viento)
 export const WIND_GUST_SPEED = 0.25;          // lo rápido que van y vienen las rachas
 // Luz de los sprites (personaje y props): se les simula un mapa de normales a partir de su forma y su brillo.
@@ -289,7 +289,8 @@ export const PLANT_SSS = 0.55;                // luz que atraviesa las plantas p
 export const SSS_TINT: [number, number, number] = [1.0, 0.62, 0.32];   // color de esa luz (cálida, como a través de hojas secas)
 export const PROP_SLOT = 36;
 export const PROP_CHANCE = 0.4;
-export const PUMICE_PROP_CHANCE = 0.3;        // probabilidad de un matojo en cada tramo de losa de pumita
+export const SLAB_PROP_CHANCE = 0.3;        // probabilidad de un matojo en cada tramo de losa
+export const PROP_CLUMP_CHANCE = 0.5;         // los props con clump salen en matas (1..clump más al lado) con esta probabilidad; si no, solos
 export const PROP_JITTER = 0.8;               // cuánto se mueve dentro de su tramo (0 = en el centro, 1 = en cualquier sitio)
 export const CAVE_PROP_CELL = 40;             // cuevas: tamaño de las celdas de la rejilla (una seta como mucho por celda)
 export const CAVE_PROP_CHANCE = 0.55;         // probabilidad de que una celda tenga prop (si cae cerca de una pared y en su bioma)
@@ -297,16 +298,16 @@ export const CAVE_PROP_MIN_DEPTH = 40;        // solo por debajo de tantos píxe
 export const PROP_SPAWN_MARGIN = 220;         // se crean un poco antes de entrar en pantalla (píxeles)
 export const PROPS: {
   name: string; weight: number; maxSlope: number; tilt: number; sink: number; far?: boolean; sway: number; bend?: boolean;
-  crown?: number; cave?: boolean; plant?: boolean; glow?: { color: number; radius: number; intensity: number };
-  grass?: boolean; small?: boolean; floor?: boolean; wavy?: boolean;   // wavy: se mueve como la hierba   // floor: también en el suelo de cualquier cueva
+  crown?: number; cave?: boolean; material?: 'plant' | 'matte' | 'rock'; glow?: { color: number; radius: number; intensity: number };
+  grass?: boolean; small?: boolean; floor?: boolean; wavy?: boolean; clump?: number;
 }[] = [
-  { name: 'dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, plant: true },
-  { name: 'crooked_dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, plant: true },
-  { name: 'big_dead_bush', weight: 0.8, maxSlope: 0.6, tilt: 0.35, sink: 3, far: true, sway: 4, bend: true, crown: 0.1, plant: true },
-  { name: 'dead_bush', weight: 2.5, maxSlope: 0.9, tilt: 0.6, sink: 2, sway: 2, bend: true, plant: true, small: true },
+  { name: 'dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, material: 'plant' },
+  { name: 'crooked_dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, material: 'plant' },
+  { name: 'big_dead_bush', weight: 0.8, maxSlope: 0.6, tilt: 0.35, sink: 3, far: true, sway: 4, bend: true, crown: 0.1, material: 'plant' },
+  { name: 'dead_bush', weight: 2.5, maxSlope: 0.9, tilt: 0.6, sink: 2, sway: 2, bend: true, material: 'plant', small: true },
   // Hierba: no sale por tramos como los demás, sino en matas densas por donde el terreno tiene hierba
-  { name: 'short_grass', weight: 0, maxSlope: 0.8, tilt: 0.5, sink: 1, sway: 3, bend: true, plant: true, grass: true },
-  { name: 'dry_grass', weight: 2, maxSlope: 0.8, tilt: 1, sink: 2, sway: 3, bend: true, plant: true, small: true, floor: true, wavy: true },
+  { name: 'short_grass', weight: 0, maxSlope: 0.8, tilt: 0.5, sink: 1, sway: 3, bend: true, material: 'plant', grass: true },
+  { name: 'dry_grass', weight: 2, maxSlope: 0.8, tilt: 1, sink: 2, sway: 3, bend: true, material: 'matte', small: true, floor: true, wavy: true, clump: 3 },
   { name: 'rock', weight: 2.5, maxSlope: 1.4, tilt: 1, sink: 3, sway: 0 },
   { name: 'tall_rock', weight: 1.5, maxSlope: 1.1, tilt: 1, sink: 3, sway: 0 },
   { name: 'glowing_mushrooms', weight: 1, maxSlope: 99, tilt: 1, sink: 2, sway: 0, bend: true, cave: true, glow: { color: 0xffd860, radius: 48, intensity: 1.1 } },
@@ -328,7 +329,7 @@ export const CAVE_POOL_MIN_DEPTH = 80;        // por debajo de la superficie
 export const CAVE_POOL_MAX_DEPTH = 22;        // profundidad máxima del agua
 export const MUD_WIDTH = 14;                  // grosor del barro alrededor del agua (píxeles)
 export const MUD_TEXTURE = './assets/tiles/mud.png';
-export const PUMICE_TEXTURE = './assets/tiles/coarse_ground.png';   // losas de los badlands (plataformas)
+export const SLAB_TEXTURE = './assets/tiles/coarse_ground.png';   // losas de los badlands (plataformas)
 export const GRASS_TEXTURE = './assets/tiles/grass.png';
 export const GRASS_DEPTH = 6;                 // grosor del musgo de la superficie (píxeles de terreno)
 export const GRASS_TUFT_SPACING = 4;
@@ -342,19 +343,6 @@ export const WATER_SPRING = 60;               // lo que tira cada columna de vue
 export const WATER_DAMPING = 2.5;             // lo que tarda en calmarse (más alto = se calma antes)
 export const WATER_SPREAD = 900;              // lo que se contagia el movimiento a las columnas vecinas (la onda)
 export const WATER_SPLASH = 2.6;               // cuánto la agita el personaje
-
-// ── Agarrarse a bordes ──
-export const LEDGE_ENABLED = false;           // desactivado por ahora (el código sigue ahí: true para volver a tenerlo)
-// Al saltar contra un borde, o al caer por un despeñadero, se agarra con la mano de atrás. Arriba (W / espacio) sube,
-// abajo (S) se suelta.
-export const LEDGE_REACH_UP = 8;              // hasta cuántos píxeles por encima de la cabeza alcanza el borde
-export const LEDGE_REACH_DOWN = 18;           // y por debajo (al caer deprisa pasa varios píxeles por fotograma)
-export const LEDGE_HANG_DROP = 66;            // colgado: los pies quedan tantos píxeles por debajo del borde
-export const LEDGE_MIN_DROP = 40;             // solo si debajo hay un buen hueco (un escalón no es un despeñadero)
-export const LEDGE_CLIMB_TIME = 0.9;          // lo que tarda en subir (manteniendo W)
-export const LEDGE_COMMIT = 0.6;               // pasado este punto de la subida (el cuerpo ya está arriba) termina solo
-export const LEDGE_SLIP_TIME = 0.5;           // al soltar W a medias, lo que tarda en volver a quedar colgado
-export const LEDGE_REGRAB = 0.35;             // al soltarse, tiempo sin volver a agarrarse
 
 // ── Jetpack ──
 // En el aire, volver a pulsar W (o pulsarla al caer) lo enciende mientras se mantiene. Empuja hacia arriba y hacia el lado
@@ -463,41 +451,21 @@ export const RAGDOLL_GRAVITY = 900;
 export const RAGDOLL_BOUNCE = 0.25;            // rebote al chocar con la roca
 export const RAGDOLL_FRICTION = 0.75;          // rozamiento con la roca (0 = hielo, 1 = se pega)
 
-// ── Rams (bichos grandes de la superficie) ──
-export const RAMS_ENABLED = false;             // desactivados de momento (en desarrollo)
-export const RAM_CELL = 900;                   // el mundo se parte en franjas de este ancho; cada una puede tener un ram
-export const RAM_CHANCE = 0.45;                // probabilidad de que una franja tenga ram
-export const RAM_MAX = 3;
-export const RAM_SPEED = 16;                   // velocidad andando (px/s)
-export const RAM_STRIDE = 22;                  // lo que avanza el cuerpo por ciclo de paso
-export const RAM_LIFT = 4;                     // cuánto levanta el casco al dar el paso
-export const RAM_FAR_TINT = 0x8c7d78;          // las patas del otro lado, más oscuras
-export const RAM_EDGE_DROP = 18;               // si en 20 px el suelo de delante baja más que esto (barranco, cueva), se da la vuelta
-export const RAM_EDGE_RISE = 16;               // y si sube más que esto (pared)
-export const RAM_ACCEL = 9;                    // lo que gana o pierde de velocidad por segundo (bajo = pesado)
-export const RAM_SAG = 0.8;                    // cuánto cede el cuerpo con una pata en el aire (px)
-export const RAM_STOMP = 9;                    // golpe hacia abajo al plantar un casco
-export const RAM_BODY_K = 70;                  // muelle del cuerpo sobre las patas (más alto = más rígido)
-export const RAM_BODY_DAMP = 9;                // amortiguación (más bajo = se mece más)
-export const RAM_PITCH_FOLLOW = 0.6;           // cuánto se inclina el cuerpo con la cuesta (1 = del todo)
-export const RAM_ROT_STEPS = 384;              // ángulos por vuelta de sus piezas (< 1° cada uno: giran suave)
-export const RAM_DOME = 1.4;                   // relieve de cúpula con la luz (como las cochinillas, pero a su tamaño)
-export const RAM_DOME_RADIUS = 7;              // separación entre los anillos que miden la cúpula (px; más = más redondeado)
-
 // ── Badlands: zonas de formaciones rocosas sobre la superficie ──
 // Detrás, formaciones de fondo (decorado) con arcos y agujeros; delante, losas de roca que se pueden pisar: encima de
 // las formaciones, repisas a media altura y montículos en la base
 export const BADLANDS_FREQUENCY = 0.00045;     // tamaño de las zonas (más bajo = zonas más largas)
 export const BADLANDS_AMOUNT = 0.3;            // parte del mundo que es badlands (0..1)
 export const BADLANDS_HEIGHT = 230;            // altura de las formaciones (px sobre la superficie)
-export const BADLANDS_SLAB = 9;                // media anchura de las losas transitables (px)
 export const BADLANDS_FORM_BELOW = 20;         // la formación sigue tantos px bajo la superficie (se junta con el fondo de cueva)
 export const BADLANDS_DEPTH = 40;             // a cuántos px del aire (hacia el sol) la formación queda ya del todo oscura
 export const BADLANDS_DEEP = 0.6;              // lo oscura que queda por dentro (1 = como está, 0 = negro)
 export const BADLANDS_EDGE = 1.7;              // lo clara que queda junto al aire del lado del sol
-export const BADLANDS_PUMICE_MIN = 45;         // las losas de pumita solo por encima de tantos px sobre el suelo (así no molestan al andar)
-export const BADLANDS_PUMICE_SLOPE = 1.5;      // pendiente máxima de la cara de arriba para llevar pumita (1 = 45°)
-export const PUMICE_ABOVE = 4;                // la roca que queda tantos px por encima de la superficie es pumita (losas)
+export const BADLANDS_SLAB_MIN = 45;         // las losas solo por encima de tantos px sobre el suelo (así no molestan al andar)
+export const BADLANDS_SLAB_SLOPE = 1.5;      // pendiente máxima de la cara de arriba para llevar losa (1 = 45°)
+export const SLAB_ABOVE = 4;                // la roca que queda tantos px por encima de la superficie es losa (losas)
 export const PLATFORM_DROP_TIME = 0.22;        // al pulsar S sobre una plataforma, cuánto tiempo deja de pisarlas (s)
-export const BADLANDS_SHAFT = 0.24;           // fuerza del haz de sol tenue que entra por los huecos de los arcos (0 = nada)
+export const SHAFT_CAVE_FADE = 90;            // los haces se apagan en tantos px al entrar bajo la superficie (boca de cueva)
+export const BADLANDS_SHAFT = 0.24;           // fuerza del polvo iluminado de los haces en el aire, sobre el cielo (0 = nada)
+export const SHAFT_LIGHT = 1.6;               // luz que los haces echan sobre la pared y el fondo de cueva (× luz del sol; con su relieve)
 export const BADLANDS_ARCH_SHADOW = 0.7;      // cuánto sol quitan los arcos y pilares a lo que tienen debajo (personajes, props, suelo)

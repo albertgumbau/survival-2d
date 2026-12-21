@@ -1,4 +1,4 @@
-import { TARGET_GAME_HEIGHT, PIXEL_SCALE } from './config';
+import { TARGET_GAME_HEIGHT, PIXEL_SCALE } from '../config';
 
 export interface ScreenSize {
   canvasW: number; // tamaño del lienzo en píxeles reales de la pantalla

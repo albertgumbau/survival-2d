@@ -1,6 +1,7 @@
+import { isGround } from '../world/tiles';
 import { Container, Sprite, Texture } from 'pixi.js';
-import { World } from './world/world';
-import { DUST_MAX, DUST_PER_STEP, DUST_LIFE, DUST_HEIGHT, DUST_CURL, DUST_OPACITY, DUST_COLOR, DUST_SAND_COLOR } from './config';
+import { World } from '../world/world';
+import { DUST_MAX, DUST_PER_STEP, DUST_LIFE, DUST_HEIGHT, DUST_CURL, DUST_OPACITY, DUST_COLOR, DUST_SAND_COLOR } from '../config';
 
 // Polvo al andar: hilos finos de humo que se levantan del suelo en cada pisada, se retuercen al subir y se desvanecen
 // (más densos abajo, transparentes arriba).
@@ -84,7 +85,7 @@ export class Dust {
 
   /** Altura del suelo en la columna x cerca de y0 */
   private groundAt(x: number, y0: number): number {
-    const solid = (yy: number) => this.world.getTile(x + 0.5, yy + 0.5) !== 0;
+    const solid = (yy: number) => isGround(this.world.getTile(x + 0.5, yy + 0.5));
     let y = Math.round(y0);
     if (solid(y)) { for (let k = 0; k < 10 && solid(y - 1); k++) y--; return y; }
     for (let k = 0; k < 10 && !solid(y); k++) y++;

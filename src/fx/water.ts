@@ -1,14 +1,15 @@
-import { Filter, GlProgram, UniformGroup, defaultFilterVert, Texture } from 'pixi.js';
-import { World } from './world/world';
-import { Tile } from './world/tiles';
-import { FIELD_RANGE } from './world/generator';
-import { BodyState } from './character';
-import { JET_HEAT_REACH, JET_HEAT_ANGLE, JET_WATER_PUSH } from './config';
+import { Filter, GlProgram, UniformGroup, defaultFilterVert } from 'pixi.js';
+import { World } from '../world/world';
+import { isGround } from '../world/tiles';
+import { hash01 as hash } from '../util/random';
+import { HEADER, MAPS, LIGHT_UNIFORMS, LIGHT } from '../render/shaders/common';
+import { BodyState } from '../entities/character';
+import { JET_HEAT_REACH, JET_HEAT_ANGLE, JET_WATER_PUSH } from '../config';
 import {
   POOL_CELL, POOL_SCAN_MARGIN, WATER_COLOR, WATER_DEEP_COLOR, CAVE_POOL_CELL, CAVE_POOL_CHANCE, CAVE_POOL_MIN_DEPTH,
   CAVE_POOL_MAX_DEPTH, MUD_WIDTH,
   WATER_DISTORT, WATER_SPRING, WATER_DAMPING, WATER_SPREAD, WATER_SPLASH,
-} from './config';
+} from '../config';
 
 // Charcos de agua en la superficie. El generador excava cubetas en zonas planas (siempre las mismas para una semilla) y
 // aquí se llenan, si el terreno real de alrededor está entero (sin una cueva cerca que corte la cubeta).
@@ -28,29 +29,15 @@ interface Pool {
   h: Float32Array; v: Float32Array;  // desplazamiento y velocidad de cada columna (+ = hacia abajo)
 }
 
-function hash(a: number, b: number): number {
-  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35);
-  h = Math.imul(h ^ (h >>> 15), 0x27d4eb2d);
-  h ^= h >>> 13;
-  return (h >>> 0) / 4294967296;
-}
 
 const rgb = (c: number) => [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255];
 
-const WATER_FRAGMENT = `#version 300 es
-precision highp float;
+const WATER_FRAGMENT = HEADER + `
 in vec2 vTextureCoord;
 uniform sampler2D uTexture;
 uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
-uniform sampler2D uOcc;
-uniform sampler2D uLm;
-uniform vec4 uOccRect;
-uniform vec4 uLmRect;
-uniform vec3 uSunColor;
-uniform vec3 uSunDir;
-uniform vec3 uAmbient;
-uniform vec3 uCaveLight;
+${MAPS}${LIGHT_UNIFORMS}${LIGHT}
 uniform vec3 uCam;                  // esquina de la vista en el mundo (x, y) y píxeles de pantalla por píxel de mundo
 uniform float uTime;
 uniform float uPoolCount;
@@ -61,7 +48,6 @@ uniform vec3 uWaterColor;
 uniform vec3 uDeepColor;
 uniform float uDistort;
 out vec4 fragColor;
-const float RANGE = ${FIELD_RANGE.toFixed(1)};
 
 float waveAt(int i) {
   vec4 v = uWave[i / 4];
@@ -92,7 +78,7 @@ void main() {
   if (!inside) { fragColor = base; return; }
   // Solo donde hay aire (el agua no tapa la roca). Entra unos píxeles en el borde (que es barro liso): así llena los
   // huecos del borde del terreno y no queda ninguna rendija con el cielo detrás
-  float rock = (texture(uOcc, (px - uOccRect.xy) / uOccRect.zw).r * 255.0 - 128.0) / 127.0 * RANGE;
+  float rock = occ(px);
   if (rock < -3.0) { fragColor = base; return; }
   float d = px.y - surf;                                          // profundidad de este píxel
   // Distorsión (como en Terraria): lo de detrás se ve ondulado, en saltos de píxel de juego
@@ -101,8 +87,7 @@ void main() {
   off = floor(off + 0.5);
   vec4 bg = texture(uTexture, vTextureCoord + off * uCam.z * uInputSize.zw);
   // Luz que llega al agua (cielo, sol, cueva), del mapa de luz
-  vec3 lm = texture(uLm, (px - uLmRect.xy) / uLmRect.zw).rgb;
-  vec3 light = uAmbient * lm.g + uCaveLight * (1.0 - lm.g) + uSunColor * max(uSunDir.z, 0.0) * lm.r;
+  vec3 light = skyLight(vec3(0.0, 0.0, 1.0), lmAt(px), true);
   float t = clamp(d / max(depthMax, 1.0), 0.0, 1.0);
   vec3 water = mix(uWaterColor, uDeepColor, t) * light;
   vec3 col = mix(bg.rgb, water, mix(0.45, 0.85, t));
@@ -122,7 +107,7 @@ export class Water {
   private scanned = new Set<string>();
   private time = 0;
 
-  constructor(private world: World, private seed: number, terrainUniforms: UniformGroup, occ: Texture, lm: Texture) {
+  constructor(private world: World, private seed: number) {
     this.uniforms = new UniformGroup({
       uCam: { value: new Float32Array(3), type: 'vec3<f32>' },
       uTime: { value: 0, type: 'f32' },
@@ -138,15 +123,14 @@ export class Water {
       glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: WATER_FRAGMENT }),
       resources: {
         water: this.uniforms,
-        terrainUniforms,
-        uOcc: occ.source, uOccSampler: occ.source.style,
-        uLm: lm.source, uLmSampler: lm.source.style,
+        terrainUniforms: world.shared,
+        ...world.maps.resources(),
       },
       resolution: 1,
     });
   }
 
-  private solid(x: number, y: number) { return this.world.getTile(x + 0.5, y + 0.5) !== Tile.Air; }
+  private solid(x: number, y: number) { return isGround(this.world.getTile(x + 0.5, y + 0.5)); }
 
   /** Altura del suelo real en la columna x, cerca de y0 (null si no hay suelo cerca) */
   private ground(x: number, y0: number): number | null {
@@ -183,8 +167,6 @@ export class Water {
       for (let d = 1; d <= 20; d += 3) if (!this.solid(x, g + d)) return;   // roca maciza debajo (sin cueva)
       deepest = Math.max(deepest, g);
     }
-    const step = Math.max(2, Math.ceil((x1 - x0) / 60));
-    const n = Math.floor((x1 - x0) / step) + 2;
     this.add('s' + c, x0, x1, level, deepest - level);
   }
 

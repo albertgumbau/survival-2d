@@ -1,3 +1,4 @@
+import { isGround } from '../world/tiles';
 // Solo en desarrollo: mide la animación del personaje simulando un recorrido con teclas pseudoaleatorias (repetible).
 // Uso en la consola: await __animProbe({ seconds: 120, seed: 1 })
 // Cuenta temblores (una pieza va y vuelve 1 px), tirones (aceleración brusca respecto al cuerpo) y roturas.
@@ -95,7 +96,7 @@ export function installAnimProbe(g: any) {
         const cross = (ax - hx) * (ky - hy) - (ay - hy) * (kx - hx);
         if (d < 28 && cross * player.facing > 6) { count.kneeBack++; worst.push({ f, what: 'kneeBack', state }); }
         if (player.onGround) {
-          if (world.getTile(leg.x, leg.y - 2) !== 0 && world.getTile(leg.x, leg.y - 4) !== 0) { count.footInRock++; worst.push({ f, what: 'footInRock', state }); }
+          if (isGround(world.getTile(leg.x, leg.y - 2)) && isGround(world.getTile(leg.x, leg.y - 4))) { count.footInRock++; worst.push({ f, what: 'footInRock', state }); }
           if (!leg.swinging && !(c.running && !leg.stance)) {
             const gy = c.groundAt(leg.x, leg.y - 6);
             if (gy - leg.y > 3) { count.footFloat++; worst.push({ f, what: 'footFloat', gap: +(gy - leg.y).toFixed(1), state }); }

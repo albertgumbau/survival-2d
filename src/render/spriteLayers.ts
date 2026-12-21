@@ -1,0 +1,113 @@
+import { Container, Filter, GlProgram, Rectangle, Renderer, RenderTexture, Sprite, UniformGroup, defaultFilterVert } from 'pixi.js';
+import { SPRITE_LIGHT_FRAGMENT } from './shaders/sprite';
+import { World } from '../world/world';
+import { SPRITE_RELIEF, PLANT_SSS, GLOW_PROP_MIN, CRITTER_DOME } from '../config';
+
+// Capas de sprites. Todo lo que no es terreno (personaje, props, bichos, polvo) va en una capa con su material; cada
+// capa se ilumina con el mismo filtro (shaders/sprite.ts) y la misma luz que el terreno, cambiando solo el material.
+// Los sprites se pintan a resolución baja (un píxel = un píxel de juego) en una imagen que se muestra escalada.
+
+export interface Material {
+  relief: number;          // relieve del dibujo (× SPRITE_RELIEF; 0 = plano)
+  sss?: number;            // luz que atraviesa las partes finas (plantas)
+  emissive?: number;       // brillo propio mínimo
+  highlightOnly?: boolean; // las normales solo suman brillos (el personaje: así no parece de plástico)
+  dome?: number;           // relieve de cúpula (bichos con caparazón)
+  domeR?: number;
+}
+
+export const MATERIALS = {
+  player: { relief: 1, highlightOnly: true },
+  rock: { relief: 1 },
+  plant: { relief: 1, sss: PLANT_SSS },
+  matte: { relief: 0.35 },                     // hierba seca y demás cosas secas y finas: ni brillan ni dejan pasar la luz
+  glow: { relief: 1, emissive: GLOW_PROP_MIN },
+  critter: { relief: 1, dome: CRITTER_DOME, domeR: 2 },
+} satisfies Record<string, Material>;
+
+interface Layer {
+  content: Container;           // lo que se dibuja, en coordenadas del mundo
+  uniforms: UniformGroup;
+  hideOnMap: boolean;
+  // Las capas con mallas que se doblan se pintan primero sin filtro en su propia imagen y el filtro se aplica a un
+  // sprite quieto de esa imagen: pintadas directamente dentro del filtro, el redondeo de los bordes de las mallas
+  // cambiaba según dónde cayera la vista y temblaban al moverse
+  pre?: { holder: Container; rt: RenderTexture; sprite: Sprite };
+  area: Rectangle;
+}
+
+export class SpriteLayers {
+  /** Todas las capas, en orden (la primera, al fondo). Se dibuja en la imagen de sprites */
+  readonly root = new Container();
+  private layers: Layer[] = [];
+
+  constructor(private world: World) {}
+
+  private makeFilter(u: UniformGroup) {
+    return new Filter({
+      glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SPRITE_LIGHT_FRAGMENT }),
+      resources: {
+        spriteLight: u,
+        terrainUniforms: this.world.shared,
+        ...this.world.maps.resources(),
+        uNormal: this.world.normal.source, uNormalSampler: this.world.normal.source.style,
+        uSandNormal: this.world.sandNormal.source, uSandNormalSampler: this.world.sandNormal.source.style,
+      },
+      resolution: 1,
+    });
+  }
+
+  /** Añade una capa encima de las anteriores. prerender: ver Layer.pre */
+  add(content: Container, m: Material, opts: { prerender?: boolean; hideOnMap?: boolean } = {}): Container {
+    const uniforms = new UniformGroup({
+      uView: { value: new Float32Array(2), type: 'vec2<f32>' },
+      uRelief: { value: SPRITE_RELIEF * m.relief, type: 'f32' },
+      uEmissive: { value: m.emissive ?? 0, type: 'f32' },
+      uSSS: { value: m.sss ?? 0, type: 'f32' },
+      uHighlightOnly: { value: m.highlightOnly ? 1 : 0, type: 'f32' },
+      uDome: { value: m.dome ?? 0, type: 'f32' },
+      uDomeR: { value: m.domeR ?? 2, type: 'f32' },
+    });
+    const filter = this.makeFilter(uniforms);
+    const layer: Layer = { content, uniforms, hideOnMap: !!opts.hideOnMap, area: new Rectangle(0, 0, 1, 1) };
+    if (opts.prerender) {
+      const rt = RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest' });
+      const sprite = new Sprite(rt);
+      sprite.filters = [filter];
+      const holder = new Container();
+      holder.addChild(content);
+      layer.pre = { holder, rt, sprite };
+      this.root.addChild(sprite);
+    } else {
+      content.filters = [filter];
+      this.root.addChild(content);
+    }
+    this.layers.push(layer);
+    return content;
+  }
+
+  /** Cada fotograma, antes de dibujar root: coloca las capas en la vista y pinta las que van aparte */
+  update(renderer: Renderer, viewX: number, viewY: number, zoom: number, w: number, h: number, mapMode: boolean) {
+    for (const L of this.layers) {
+      const visible = !(mapMode && L.hideOnMap);
+      L.content.visible = visible;
+      (L.uniforms.uniforms.uView as Float32Array).set([viewX, viewY]);
+      L.content.position.set(-viewX / zoom, -viewY / zoom);
+      L.content.scale.set(1 / zoom);
+      // El filtro cubre toda la imagen (área fija y entera). Si no, Pixi ajusta el área al contenido, y como los props
+      // están en posiciones con decimales (y el viento los mueve) el filtro se desalinea medio píxel y tiemblan
+      if (L.pre) {
+        const { rt, sprite, holder } = L.pre;
+        if (rt.width !== w || rt.height !== h) rt.resize(w, h);
+        sprite.visible = visible;
+        if (visible) renderer.render({ container: holder, target: rt, clear: true, clearColor: [0, 0, 0, 0] });
+        L.area.x = 0; L.area.y = 0; L.area.width = w; L.area.height = h;
+        sprite.filterArea = L.area;
+      } else {
+        // (en coordenadas de la capa, que son las del mundo: la esquina de la vista)
+        L.area.x = viewX; L.area.y = viewY; L.area.width = w; L.area.height = h;
+        L.content.filterArea = L.area;
+      }
+    }
+  }
+}

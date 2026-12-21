@@ -1,10 +1,10 @@
-import { RotSprite } from './rotsprite';
+import { RotSprite } from '../render/rotsprite';
 import { Container, Sprite, Texture } from 'pixi.js';
-import { World } from './world/world';
-import { Tile } from './world/tiles';
-import { Spring } from './spring';
+import { World } from '../world/world';
+import { isGround } from '../world/tiles';
+import { Spring } from '../core/spring';
 import {
-  RAGDOLL_TIME, RAGDOLL_GETUP, RAGDOLL_GRAVITY, GU_A, GU_B, GU_C, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_FRICTION,
+  RAGDOLL_GRAVITY, GU_A, GU_B, GU_C, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_FRICTION,
   JET_NOZZLE_BACK, JET_NOZZLE_DOWN, PUNCH_TIME, PUNCH_LUNGE, PUNCH_AIM_LIMIT, PUNCH_WINDUP, PUNCH_SNAP, PUNCH_DIP, PUNCH_TWIST,
   HIP_HEIGHT, FOOT_SPACING, STRIDE_LENGTH, STEP_HEIGHT, FOOT_ROLL, WALK_BOB,
   LEG_MIN_BEND, SLOPE_DIP, SLOPE_STRIDE_MIN, SLOPE_HALFLIFE, FOOT_RISE_MAX, FOOT_DROP_MAX, FAR_LIMB_TINT,
@@ -14,7 +14,7 @@ import {
   RUN_MIN_SPEED, RUN_STRIDE, RUN_SWING_FRACTION, RUN_LAND, RUN_TRAIL, RUN_KICK_HEIGHT, RUN_KNEE_HEIGHT, RUN_REACH,
   RUN_LEG_MIN, CROUCH_LEG_MIN, CROUCH_HUNCH, RUN_HIP_DROP, RUN_BOB, RUN_LEAN,
   RUN_ARM_SWING, RUN_ELBOW_FWD, RUN_ELBOW_BACK, RUN_HALFLIFE,
-  AIR_LEG_SPREAD, AIR_LEG_HALFLIFE, JET_TILT, JET_WOBBLE_STIFF, JET_WOBBLE_DAMP, JET_SWAY, JET_TURBULENCE, HEAD_LOOK_UP, HEAD_LOOK_DOWN, HEAD_LOOK_SPEED } from './config';
+  AIR_LEG_SPREAD, AIR_LEG_HALFLIFE, JET_TILT, JET_WOBBLE_STIFF, JET_WOBBLE_DAMP, JET_SWAY, JET_TURBULENCE, HEAD_LOOK_UP, HEAD_LOOK_DOWN, HEAD_LOOK_SPEED } from '../config';
 
 export const CHAR_PARTS = [
   'head', 'upper_body', 'lower_body', 'shoulder', 'upper_arm', 'lower_arm', 'upper_leg', 'lower_leg', 'foot',
@@ -41,7 +41,6 @@ export interface BodyState {
   stumble?: number;                          // tropiezo: 0 = nada, 1 = a tope
   jet?: number;                              // jetpack encendido (0 / 1)
   jetX?: number;                             // hacia qué lado empuja (-1, 0, 1)
-  ledge?: { x: number; y: number; dir: number; climb: number; pull: boolean } | null;
   knock?: { id: number; t: number; vx: number; vy: number } | null;   // tumbado por una caída: ragdoll   // agarrado a un borde: punto de la mano, lado y lo que lleva subido (0..1)
 }
 
@@ -170,18 +169,11 @@ export class Character {
   private tilt = new Spring();                 // giro de la parte de arriba del cuerpo hacia la cuesta (radianes)
   private prevStumble = 0;
   private armFix = [new Spring(), new Spring()];   // giro extra del brazo para no atravesar el suelo
-  private grip = new Spring();                     // 0 = suelto, 1 = la mano de atrás agarrada al borde
-  private gripAt = { x: 0, y: 0 };                 // dónde está (o estaba) agarrada
-  private swing = 0;                               // colgado: el cuerpo se balancea como un péndulo alrededor de la mano (radianes)
-  private swingV = 0;
-  private swingT = 0;
-  private hanging = false;
   // Jetpack: el cuerpo cuelga del motor como un péndulo poco amortiguado (radianes y su velocidad)
   private jetA = 0;
   private jetW = 0;
   private jetT = 0;
   private jetVx = 0;
-  private effort = new Spring();                   // subiendo a un borde con W: 0 = nada, 1 = tirando con todo
 
   private gy = 0;                           // suelo bajo el centro del cuerpo (en cuestas, más abajo que la esquina de la caja)
   private baseOff = new Spring();           // altura del suelo bajo el centro del cuerpo, suavizada
@@ -285,7 +277,7 @@ export class Character {
   }
 
   private solid(x: number, y: number) {
-    return this.world.getTile(x, y) !== Tile.Air;
+    return isGround(this.world.getTile(x, y));
   }
 
   /** Lanza un rayo hacia abajo desde (x, y0) y devuelve la altura del suelo en esa columna */
@@ -309,10 +301,6 @@ export class Character {
   }
 
   /** Lo estirada que está la pierna de este pie: distancia de la cadera al tobillo */
-  private stretch(p: BodyState, leg: Leg) {
-    const hx = p.x + leg.sign * HIP_SIDE * p.facing;
-    return Math.hypot(leg.x - hx, leg.y - FOOT_H - this.pelvis.value - HIP_DY);
-  }
 
   /** Dónde descansa el pie de esta pierna con el cuerpo parado */
   private restX(p: BodyState, leg: Leg) {
@@ -582,7 +570,7 @@ export class Character {
 
   /** La pose de agachado de la animación normal, como puntos del esqueleto del ragdoll */
   private crouchTargets(dt: number, p: BodyState) {
-    this.updatePose(dt, { ...p, facing: this.ragFace, crouch: 1, vx: 0, vy: 0, onGround: true, jet: 0, ledge: null, knock: null, stumble: 0 });
+    this.updatePose(dt, { ...p, facing: this.ragFace, crouch: 1, vx: 0, vy: 0, onGround: true, jet: 0, knock: null, stumble: 0 });
     const pos = (sp: Sprite) => ({ x: sp.position.x, y: sp.position.y });
     // El final de un hueso: su sprite está en la articulación y apunta al siguiente (rotación de seg())
     const end = (sp: Sprite, len: number) => {
@@ -661,10 +649,6 @@ export class Character {
   }
 
   private updatePose(dt: number, p: BodyState) {
-    const lgE = p.ledge;
-    const climbing = !!lgE && lgE.climb >= 0;
-    this.effort.step(dt, climbing ? (lgE!.pull ? 1 : 0.35) * (1 - clamp((lgE!.climb - 0.55) / 0.3, 0, 1)) : 0, 0.07);
-    const eff = clamp(this.effort.value, 0, 1);
     const speed = Math.abs(p.vx);
     const face = p.facing;                                     // el giro es total e instantáneo
     const crouch = p.crouch ?? 0;
@@ -919,11 +903,8 @@ export class Character {
         const tx = leg.sign * FOOT_SPACING * 0.5 + front * mix(2, spread, rising);
         const ty = -mix(AIR_TUCK_DOWN + (front > 0 ? 2 : 0), front > 0 ? this.tuck.value + 3 : 1, rising);
         const trot = front > 0 ? mix(-0.1, 0.2, rising) : mix(0.1, 0.7, rising);
-        // Subiendo a un borde: las piernas patalean contra la pared buscando apoyo
-        const kick = Math.sin(this.swingT * 13 + i * Math.PI);
-        const etx = tx + eff * (3 + kick * 5), ety = ty - eff * (3 + (1 + Math.cos(this.swingT * 13 + i * Math.PI)) * 4);
-        leg.airX.step(dt, etx, eff > 0.05 ? 0.03 : AIR_LEG_HALFLIFE);
-        leg.airY.step(dt, ety, eff > 0.05 ? 0.03 : AIR_LEG_HALFLIFE);
+        leg.airX.step(dt, tx, AIR_LEG_HALFLIFE);
+        leg.airY.step(dt, ty, AIR_LEG_HALFLIFE);
         leg.airRot.step(dt, trot, AIR_LEG_HALFLIFE);
         leg.x = p.x + leg.airX.value * face;
         leg.y = leg.groundY = p.y + leg.airY.value;
@@ -995,7 +976,7 @@ export class Character {
     // Tropezando, el torso se va hacia delante (deprisa) y vuelve
     // Subiendo a un borde: el torso se echa hacia delante, sobre el borde
     // Agachado: encorvado hacia delante (así la cabeza cabe bajo techos bajos)
-    this.tilt.step(dt, tiltGoal + stum * STUMBLE_PITCH * mdir + eff * 0.4 * face + crouch * CROUCH_HUNCH * face + (drive * PUNCH_TWIST - charge * PUNCH_TWIST * 0.6) * face, stum > 0.01 || pW > 0.01 ? 0.05 : 0.12);
+    this.tilt.step(dt, tiltGoal + stum * STUMBLE_PITCH * mdir + crouch * CROUCH_HUNCH * face + (drive * PUNCH_TWIST - charge * PUNCH_TWIST * 0.6) * face, stum > 0.01 || pW > 0.01 ? 0.05 : 0.12);
     const th = this.tilt.value, ct = Math.cos(th), st = Math.sin(th);
     const lean = this.lean.value;
 
@@ -1061,11 +1042,6 @@ export class Character {
       leg.foot.rotation = leg.rot;
     }
 
-    // Agarrado a un borde: la mano de atrás va a él. Al terminar de subir lo suelta poco a poco
-    const lg = p.ledge;
-    if (lg) { this.gripAt.x = lg.x; this.gripAt.y = lg.y; }
-    this.grip.step(dt, lg && lg.climb < 0.75 ? 1 : 0, lg && lg.climb < 0.75 ? 0.04 : 0.1);
-    const gripW = clamp(this.grip.value, 0, 1);
 
     // ── Brazos ───────────────────────────────────────────────
     // Cuelgan rectos del hombro y se balancean como un péndulo, al contrario que las piernas.
@@ -1113,7 +1089,7 @@ export class Character {
       const fx = this.armFix[i];
       const pref = fx.value < 0 ? -1 : 1;
       let need = 0;
-      if (inRock(0) && !(gripW > 0.05 && (i === 0 || eff > 0.05))) {
+      if (inRock(0)) {
         for (let k = 1; k <= 10; k++) {
           const o = k * 0.1;
           if (!inRock(pref * o)) { need = pref * o; break; }
@@ -1122,19 +1098,8 @@ export class Character {
       }
       fx.step(dt, need, 0.07);                                  // siempre con muelle: nada de saltos
       let aUp = u0 + this.armFix[i].value, aLo = l0 + this.armFix[i].value;
-      // La mano de atrás agarra al colgarse; subiendo, la otra también se apoya en el borde y tiran las dos
-      const wArm = i === 0 ? gripW : gripW * eff;
-      if (wArm > 0.001) {
-        // IK hasta el borde (el codo se dobla hacia fuera de la pared). Se mezcla por el camino corto del ángulo
-        const k = ik(ax, ay, this.gripAt.x + (i === 1 ? face * 5 : 0), this.gripAt.y - 1, L_UP_ARM, L_LO_ARM, face);
-        const gUp = Math.atan2(k.kx - ax, k.ky - ay), gLo = Math.atan2(k.ex - k.kx, k.ey - k.ky);
-        const wrap = (v: number) => Math.atan2(Math.sin(v), Math.cos(v));
-        aUp += wrap(gUp - aUp) * wArm;
-        aLo += wrap(gLo - aLo) * wArm;
-      }
-      // Puñetazo: recoge el brazo atrás (codo doblado) y lo lanza hacia el objetivo. Va con un muelle que se pasa un
       // poco y rebota (inercia del brazo). El otro brazo se va atrás para compensar el giro del cuerpo.
-      if (pW > 0.001 && gripW < 0.05) {
+      if (pW > 0.001) {
         const wrap = (v: number) => Math.atan2(Math.sin(v), Math.cos(v));
         if (i === this.punchArm) {
           let aim = face * Math.PI / 2;                         // al frente
@@ -1198,34 +1163,6 @@ export class Character {
       this.armLo[i].rotation = -aLo;
     }
 
-    // ── Colgado: balanceo ────────────────────────────────────
-    // Péndulo alrededor de la mano. Al agarrarse lleva un empujón (el cuerpo sigue un poco hacia donde iba y vuelve),
-    // y luego se queda meciéndose suave. Positivo = el cuerpo se aparta de la pared.
-    const hangNow = !!lg && lg.climb < 0;
-    if (hangNow && !this.hanging) this.swingV += 0.55 + Math.min(0.5, Math.abs(this.vyF) * 0.002);
-    this.hanging = hangNow;
-    this.swingT += dt;
-    const idle = hangNow ? Math.sin(this.swingT * 1.7) * 0.6 : 0;            // un poco de vaivén siempre
-    this.swingV += (-26 * this.swing - (hangNow ? 1.4 : 9) * this.swingV + idle) * dt;
-    this.swing += this.swingV * dt;
-    this.swing = Math.max(-0.04, Math.min(0.22, this.swing));                 // hacia la pared casi nada: chocaría
-    const sw = this.swing * gripW * (lg ? lg.dir : this.dir);
-    // Tirando con fuerza: el cuerpo tiembla un píxel (no las manos, que están agarradas)
-    if (eff > 0.3 && lg && lg.pull) {
-      const shake = Math.round(Math.sin(this.swingT * 47) * 0.9 * eff);
-      if (shake !== 0) for (let j = 0; j < this.container.children.length; j++) {
-        const c = this.container.children[j];
-        if (c !== this.armLo[0] && c !== this.armLo[1]) c.position.x += shake;
-      }
-    }
-    if (Math.abs(sw) > 0.002) {
-      const gx = this.gripAt.x, gy = this.gripAt.y, cs = Math.cos(sw), sn = Math.sin(sw);
-      for (const c of this.container.children) {
-        const dx = c.position.x - gx, dy = c.position.y - gy;
-        c.position.set(Math.round(gx + dx * cs - dy * sn), Math.round(gy + dx * sn + dy * cs));
-        c.rotation += sw;
-      }
-    }
 
     // ── Jetpack: inclinación ─────────────────────────────────
     // Todo el cuerpo se inclina hacia donde empuja, girando alrededor de la pelvis

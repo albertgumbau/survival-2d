@@ -1,0 +1,190 @@
+import { Noise } from '../noise';
+import { Surface } from './surface';
+import { Caves } from './caves';
+import { Badlands } from './badlands';
+import { S, N, PADDING, FIELD_SIZE, FIELD_RANGE, lerp2, blur, cleanup, removeSpecks } from './field';
+import {
+  CHUNK_SIZE, SURFACE_BG_MARGIN, CAVE_SMOOTH_PASSES, CAVE_NOISE_AMPLITUDE, CAVE_NOISE_FREQUENCY, WALL_DETAIL_AMPLITUDE,
+  WALL_DETAIL_FREQUENCY, SMOOTH_PASSES, SAND_FREQUENCY, SAND_AMOUNT, MOSS_FREQUENCY, MOSS_AMOUNT, MOSS_MIN_DEPTH,
+  BADLANDS_FORM_BELOW, BADLANDS_SLAB_SLOPE, BADLANDS_SLAB_MIN,
+} from '../../config';
+
+export { FIELD_SIZE, FIELD_RANGE } from './field';
+export type { PoolSite } from './surface';
+
+const BAD_CRUST = 11;           // grosor de la costra transitable (las losas) bajo las caras de arriba de la formación (px)
+
+// Genera el terreno por chunks. Pasadas:
+//   1. Cuevas (caves.ts) y formaciones de los badlands (badlands.ts) con su costra transitable (las losas)
+//   2. Suavizado (quita picos y túneles demasiado finos)
+//   3. Limpieza: quitar roca flotante y rellenar huecos pequeños (field.ts)
+// Luego la GPU dibuja el borde exacto a la resolución de la pantalla (ver shaders/terrain.ts).
+export class WorldGenerator {
+  private surface: Surface;
+  private caves: Caves;
+  private badlands: Badlands;
+  private sandNoise: Noise;
+  private mossNoise: Noise;
+
+  constructor(seed: number) {
+    this.surface = new Surface(seed);
+    this.caves = new Caves(seed, this.surface);
+    this.badlands = new Badlands(seed, this.surface);
+    this.sandNoise = new Noise(seed + 13);
+    this.mossNoise = new Noise(seed + 29);
+  }
+
+  /** Cantidad de arena en un punto: 0..1, y 0.5 es justo el borde del parche. Sube rápido cerca del borde para que el ruido del shader lo granule. */
+  sandAt(x: number, y: number): number {
+    const n = this.sandNoise.fbm2(x * SAND_FREQUENCY, y * SAND_FREQUENCY, 3);
+    // fbm2 va más o menos de -0.6 a 0.6: se elige el umbral para que haya SAND_AMOUNT de arena
+    const threshold = (0.5 - SAND_AMOUNT) * 0.9;
+    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 3));
+  }
+
+  /** Bioma de musgo en un punto: 0..1, y 0.5 es el borde de la zona. Solo bajo tierra (se desvanece cerca de la superficie). */
+  mossAt(x: number, y: number): number {
+    const depth = y - this.surface.surfaceHeightF(x);
+    if (depth < MOSS_MIN_DEPTH) return 0;
+    const n = this.mossNoise.fbm2(x * MOSS_FREQUENCY, y * MOSS_FREQUENCY, 3);
+    const threshold = (0.5 - MOSS_AMOUNT) * 0.9;
+    const fade = Math.min(1, (depth - MOSS_MIN_DEPTH) / 60);
+    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 3)) * fade;
+  }
+
+  swampAt(x: number) { return this.surface.swampAt(x); }
+  badlandsAt(x: number) { return this.surface.badlandsAt(x); }
+  grassAt(x: number) { return this.surface.grassAt(x); }
+  poolSite(c: number) { return this.surface.poolSite(c); }
+  /** Lo que una cubeta hunde la superficie en x (≈ lo hondo que es el agua ahí; 0 = fuera del agua) */
+  poolDipAt(x: number) { return this.surface.poolDip(x); }
+  /** Altura de la superficie en la columna x (en píxeles) */
+  surfaceHeight(x: number) { return Math.floor(this.surface.surfaceHeightF(x)); }
+
+  /**
+   * Devuelve dos campos de FIELD_SIZE x FIELD_SIZE muestras:
+   *  - field: píxeles hasta el borde del terreno (negativo = roca)
+   *  - under: píxeles por debajo de la superficie (positivo = bajo tierra, para el fondo de cueva)
+   */
+  generateChunk(cx: number, cy: number): { field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array } {
+    const x0 = cx * CHUNK_SIZE - PADDING * S;
+    const y0 = cy * CHUNK_SIZE - PADDING * S;
+    // ── Pasada 1: cuevas ──
+    const A = new Float32Array(N * N).fill(-FIELD_RANGE);
+    this.caves.carve(A, x0, y0);
+
+    // Suavizado extra solo de las cuevas: redondea las uniones entre túneles y salas
+    if (CAVE_SMOOTH_PASSES > 0) { const t2 = new Float32Array(N * N); for (let p = 0; p < CAVE_SMOOTH_PASSES; p++) blur(A, t2, N); }
+
+    // Deformación suave del contorno: cambia despacio, así que se calcula cada 2 muestras y se interpola
+    const Nc = (N >> 1) + 1;
+    const cRN = new Float32Array(Nc * Nc);
+    for (let jc = 0; jc < Nc; jc++) {
+      for (let ic = 0; ic < Nc; ic++) {
+        cRN[jc * Nc + ic] = CAVE_NOISE_AMPLITUDE * this.surface.detailNoise.fbm2(
+          (x0 + ic * 2 * S) * CAVE_NOISE_FREQUENCY + 300, (y0 + jc * 2 * S) * CAVE_NOISE_FREQUENCY, 2);
+      }
+    }
+
+    // Campo final: roca por debajo de la superficie, salvo donde hay cueva
+    const F: Float32Array = new Float32Array(N * N);
+    const BG = new Float32Array(N * N);
+    const hAll = new Float32Array(N);
+    // Badlands, pasada 1: la formación (fondo) y, por columna, dónde empieza cada tramo de roca por arriba (su cara
+    // de arriba). La costra transitable (losa) va debajo de esas caras.
+    const ENT = new Float32Array(N * N).fill(NaN);
+    const badCol = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      const x = x0 + i * S;
+      hAll[i] = this.surface.surfaceHeightF(x);
+      badCol[i] = this.surface.badlandsAt(x) > 0.3 ? 1 : 0;
+      let enter = NaN, open = false, gPrev = -1;
+      for (let j = 0; j < N; j++) {
+        const y = y0 + j * S, k = j * N + i;
+        if (!badCol[i] || y - hAll[i] >= SURFACE_BG_MARGIN + BADLANDS_FORM_BELOW) { BG[k] = -99; continue; }
+        const g = this.badlands.badForm(x, y);
+        BG[k] = g;
+        // (la cara se interpola entre muestras: con saltos de S px una rampa suave parecería una pared)
+        if (g > 0) { if (open) { enter = y - S * g / (g - gPrev); open = false; } ENT[k] = enter; }
+        else { open = true; enter = NaN; }
+        gPrev = g;
+        if (j === 0 && g > 0) {                                 // empieza dentro (el borde del trozo corta la roca): se sube a buscar su cara de arriba
+          let yy = y, gi = g, go = this.badlands.badForm(x, yy - S);
+          for (let t = 0; t < 60 && go > 0; t++) { yy -= S; gi = go; go = this.badlands.badForm(x, yy - S); }
+          enter = yy - S * gi / (gi - go); ENT[k] = enter; open = false;
+        }
+      }
+    }
+    removeSpecks(BG, N);                                        // migas de formación sueltas en el aire: fuera
+    // Pasada 2: la costra solo donde la cara de arriba se puede pisar (no en paredes empinadas) y bien por encima del
+    // suelo (a ras de suelo no sirve de nada)
+    const crust = (i: number, j: number): number => {
+      const k = j * N + i, e = ENT[k];
+      if (Number.isNaN(e)) return NaN;
+      const y = y0 + j * S;
+      if (y > hAll[i] - BADLANDS_SLAB_MIN) return NaN;              // nada de losas a la altura de andar
+      const el = i > 0 ? ENT[k - 1] : NaN, er = i < N - 1 ? ENT[k + 1] : NaN;
+      const sl = Number.isNaN(el) ? 0 : Math.abs(el - e) / S, sr = Number.isNaN(er) ? 0 : Math.abs(er - e) / S;
+      if (Math.max(sl, sr) > BADLANDS_SLAB_SLOPE) return NaN;
+      return y - e + S * 0.5;                                   // profundidad bajo la cara de arriba
+    };
+
+    for (let i = 0; i < N; i++) {
+      const x = x0 + i * S;
+      const h = hAll[i];
+      for (let j = 0; j < N; j++) {
+        const y = y0 + j * S, depth = y - h, k = j * N + i;
+        let slabD = 99;
+        if (badCol[i] && BG[k] > -99) {
+          const g = BG[k];
+          if (g > 0) { const dd = crust(i, j); slabD = Number.isNaN(dd) ? Math.max(4, g) : -Math.min(dd, BAD_CRUST - dd); }
+          else slabD = Math.min(99, -g);                       // en el aire: a qué distancia está la roca (si no, el suavizado se come la losa)
+        }
+        if (depth < -FIELD_RANGE) { F[k] = Math.min(-depth, slabD); continue; }     // muy por encima de la superficie: aire
+        let a = A[k];
+        if (a > -40 && a < 40) {                                    // solo cerca del borde de la cueva hace falta deformar
+          a += lerp2(cRN, Nc, i, j) + WALL_DETAIL_AMPLITUDE * (
+            this.surface.detailNoise.noise2(x * WALL_DETAIL_FREQUENCY, y * WALL_DETAIL_FREQUENCY)
+            + 0.5 * this.surface.detailNoise.noise2(x * WALL_DETAIL_FREQUENCY * 2.3 + 77, y * WALL_DETAIL_FREQUENCY * 2.3));
+        }
+        F[k] = Math.min(Math.max(-depth, a), slabD);
+      }
+    }
+
+    // ── Pasada 2: suavizado ──
+    const tmp = new Float32Array(N * N);
+    for (let p = 0; p < SMOOTH_PASSES; p++) blur(F, tmp, N);
+
+    // ── Pasada 3: limpieza ──
+    cleanup(F, N, hAll, y0);
+
+    // Recortar el centro (más una muestra para encajar con el chunk vecino)
+    const K = FIELD_SIZE;
+    const field = new Float32Array(K * K);
+    const under = new Float32Array(K * K);
+    const sand = new Float32Array(K * K);
+    const moss = new Float32Array(K * K);
+    for (let j = 0; j < K; j++) {
+      const y = y0 + (j + PADDING) * S;
+      for (let i = 0; i < K; i++) {
+        field[j * K + i] = F[(j + PADDING) * N + i + PADDING];
+        // Dentro de una cubeta, detrás del agua hay pared de fondo (no cielo): empieza en la superficie de antes de
+        // excavar, con un borde irregular
+        const xi = cx * CHUNK_SIZE + i * S;
+        const dip = this.surface.poolDip(xi);
+        const ub = dip > 0 ? Math.min(hAll[i + PADDING], this.surface.baseSurface(xi) - SURFACE_BG_MARGIN + 9 + 5 * (this.surface.detailNoise.noise2(xi * 0.06, 3.7) * 0.5 + 0.5)) : hAll[i + PADDING];
+        under[j * K + i] = y - ub - SURFACE_BG_MARGIN;
+        sand[j * K + i] = this.sandAt(cx * CHUNK_SIZE + i * S, y);
+        // Las losas de los badlands son de arenisca (naranja), como en el concepto
+        const kk = (j + PADDING) * N + i + PADDING;
+        // Por encima de la superficie no hay musgo: ese canal guarda las formaciones de fondo de los badlands (0..1,
+        // 0.5 = borde). Así se dibujan como fondo pero no cuentan para la luz (no hacen sombra al terreno de delante)
+        const hx = hAll[i + PADDING];
+        if (y < hx + SURFACE_BG_MARGIN + BADLANDS_FORM_BELOW) {
+          moss[j * K + i] = Math.max(0, Math.min(1, 0.5 + BG[kk] / 12));
+        } else moss[j * K + i] = this.mossAt(cx * CHUNK_SIZE + i * S, y);
+      }
+    }
+    return { field, under, sand, moss };
+  }
+}

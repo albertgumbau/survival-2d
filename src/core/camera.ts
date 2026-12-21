@@ -1,4 +1,4 @@
-import { DEBUG_CAMERA_SPEED } from './config';
+import { DEBUG_CAMERA_SPEED } from '../config';
 
 // Cámara de prueba para mirar el mundo con WASD / flechas.
 // Cuando haya jugador, la cámara le seguirá a él.

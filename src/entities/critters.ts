@@ -1,12 +1,12 @@
 import { Assets, Container, Sprite, Texture } from 'pixi.js';
-import { World } from './world/world';
-import { Tile } from './world/tiles';
-import { RotSprite } from './rotsprite';
+import { World } from '../world/world';
+import { isGround } from '../world/tiles';
+import { RotSprite } from '../render/rotsprite';
 import { BodyState } from './character';
 import {
   CRITTER_CELL, CRITTER_CHANCE, CRITTER_SPEED, CRITTER_FLEE_SPEED, CRITTER_FLEE_DIST, CRITTER_GRAVITY, CRITTER_BOUNCE, CRITTER_SLIDE, CRITTER_HIT_LIFT,
   CRITTER_CEILING_DROP, CRITTER_MAX, CRITTER_CAVE_DEPTH, CRITTER_CEILING_SPAWN, CRITTER_PUSH,
-} from './config';
+} from '../config';
 
 // Cochinillas: tres segmentos (cabeza, cuerpo, culo) unidos como una cadena.
 //   - Andando: la cabeza avanza por la superficie de la roca siguiendo su normal (sube paredes, anda por el techo)
@@ -67,7 +67,7 @@ export class Critters {
     return new Critters(world, seed, tex);
   }
 
-  private solid(x: number, y: number) { return this.world.getTile(x, y) !== Tile.Air; }
+  private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)); }
 
   /** Normal de la superficie cerca de (x, y): apunta hacia el aire. null = no hay roca cerca (está en el aire) */
   private normal(x: number, y: number, reach: number): [number, number] | null {
