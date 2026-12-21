@@ -46,14 +46,14 @@ export const LIGHT_STEPS = 6;                  // tonos de luz como mucho, conta
 export const MAX_LIGHTS = 16;
 // Sombras de las luces dinámicas: cada píxel lanza un rayo hacia cada luz por el campo del terreno, a saltos (sphere tracing)
 export const SHADOW_STEPS = 32;                // saltos máximos por rayo (más = sombras correctas más lejos, pero más caro)
-export const SHADOW_PENUMBRA = 7;              // borde de las sombras: más bajo = penumbra más ancha (se abre con la distancia al obstáculo)
+export const SHADOW_PENUMBRA = 5;              // borde de las sombras: más bajo = penumbra más ancha (se abre con la distancia al obstáculo)
 export const SHADOW_SOFT = 6;                  // píxeles de roca que puede atravesar la luz antes de quedar en sombra total (borde de la sombra)
 export const OCC_TEXEL = 2;                    // resolución del mapa de obstáculos: píxeles de juego por texel (más alto = más barato y menos preciso)
 export const OCC_MARGIN = 256;                 // el mapa cubre también esto fuera de pantalla. Tiene que ser >= que el rayo más largo (si no, la luz se cuela)
 export const TEST_LIGHT_KEY = 'KeyL';          // (pruebas) enciende una luz que sigue al ratón
 // Mapa de luz: los rayos se calculan aquí, a baja resolución, y el terreno solo lo lee (mucho más barato)
 export const LIGHTMAP_TEXEL = 2;               // píxeles de juego por texel del mapa de luz (más alto = más barato y más borroso)
-export const SUN_RAY_LENGTH = 240;             // hasta dónde se busca si algo tapa el sol (píxeles). Da los haces que entran en las cuevas
+export const SUN_RAY_LENGTH = 256;             // hasta dónde se busca si algo tapa el sol (píxeles). Da los haces que entran en las cuevas
 export const SKY_RAYS = 5;                     // rayos hacia el cielo por texel: la luz difusa que se cuela por las entradas
 export const SKY_RAY_LENGTH = 200;             // hasta dónde se busca el cielo (más = la luz entra más hondo en las cuevas)
 export const SKY_RAY_SPREAD = 65;              // abanico de esos rayos, en grados desde la vertical
@@ -101,6 +101,8 @@ export const EDGE_ROUGHNESS = 1;              // cuánto se irregulan los bordes
 export const DIRT_ROUGHNESS = 1;             // borde granulado de la tierra (no la arena): cuánto entra y sale, en píxeles de terreno. Solo visual
 export const DIRT_GRAIN_CLUMP = 1;          // 0 = granos sueltos de 1 píxel, 1 = grumos algo mayores
 export const EDGE_ROUGHNESS_FREQUENCY = 0; // irregularidades por píxel de terreno (0 = bordes lisos, 0.3 = finas)
+export const BG_LUMP_WIDTH = 20;             // borde del fondo de las entradas de cueva: anchura de cada bulto de roca (píxeles)
+export const BG_LUMP_DEPTH = 11;             // y lo que se hunde entre bulto y bulto
 export const SURFACE_BG_MARGIN = 6;           // píxeles bajo la superficie a partir de los que el aire cuenta como cueva
 
 // ── Generación: superficie ───────────────────────────────
@@ -143,6 +145,7 @@ export const SAND_FREQUENCY = 0.006;          // tamaño de los parches: más al
 export const MOSS_FREQUENCY = 0.0035;         // tamaño de las zonas: más alto = zonas más pequeñas y más numerosas
 export const MOSS_AMOUNT = 0.22;              // cuánto terreno bajo tierra es bioma de musgo (0..1)
 export const MOSS_MIN_DEPTH = 60;             // solo por debajo de tantos píxeles bajo la superficie
+export const GLOW_PROP_MIN = 0.45;            // props que brillan (setas): reciben luz como el resto, pero nunca bajan de este brillo
 export const MOSS_GLOW = 0.35;                // brillo propio del musgo (se ve algo aunque no le dé la luz)
 export const MOSS_DEPTH = 5;                  // grosor de la capa de musgo en los suelos (en techos y paredes, algo menos)
 export const SAND_AMOUNT = 0.3;               // cuánta arena hay: 0 = nada, 0.5 = la mitad del terreno, 1 = todo
@@ -175,18 +178,21 @@ export const JUMP_SPEED = 330;                // velocidad inicial del salto (co
 export const JUMP_HORIZONTAL = 130;          // impulso hacia delante al saltar con A o D pulsada (píxeles por segundo). Se conserva en el aire
 export const JUMP_MIN_HEADROOM = 12;         // espacio libre que hace falta sobre la cabeza para poder saltar (píxeles)
 export const MAX_FALL_SPEED = 700;
-export const PLAYER_WIDTH = 14;               // caja de colisión del cuerpo
+export const PLAYER_WIDTH = 12;               // caja de colisión del cuerpo
 export const PLAYER_HEIGHT = 70;
+export const PLAYER_CROUCH_MIN = 48;          // agachado del todo: solo si el techo lo pide (el agachado se adapta al hueco)
 export const PLAYER_CROUCH_HEIGHT = 58;      // altura de la caja agachado: pasa por túneles de ese alto (los de menos de PLAYER_HEIGHT los pasa solo agachado)
 export const RUN_SPEED_MULT = 1.9;            // velocidad al correr (multiplica a PLAYER_SPEED)
 export const PLAYER_CROUCH_SPEED = 0.6;       // velocidad al ir agachado (multiplica a PLAYER_SPEED)
 export const SLOPE_SLOWDOWN = 0.6;            // cuánto frena una cuesta: a pendiente 1.0 (45°) pierde esta fracción de la velocidad
 export const SLOPE_SPEED_MIN = 0.45;          // la velocidad nunca baja de esta fracción por la cuesta
-export const CROUCH_DROP = 13;                // cuánto baja la pelvis al agacharse (píxeles)
-export const CROUCH_HUNCH = 0.45;             // agachado: cuánto se encorva el torso hacia delante (radianes)
-export const CROUCH_LEG_MIN = 6;              // agachado: distancia mínima cadera-tobillo (las rodillas se doblan más que de pie)
+export const CROUCH_DROP = 22;                // cuánto baja la pelvis al agacharse (píxeles)
+export const CROUCH_HUNCH = 0.7;             // agachado: cuánto se encorva el torso hacia delante (radianes)
+export const CROUCH_LEG_MIN = 3;              // agachado: distancia mínima cadera-tobillo (las rodillas se doblan más que de pie)
 export const PLAYER_STEP_UP = 2;              // píxeles que sube por cada píxel que avanza (1 = pendientes de 45°, 2 = 63°)
-export const PLAYER_LEDGE = 6;                // escalones de hasta tantos píxeles los sube de golpe (y sin saltar)
+export const PLAYER_AIR_STEP = 6;             // en el aire, si roza una esquina con los pies, sube por encima hasta tantos píxeles
+export const PLAYER_CORNER_NUDGE = 4;         // saltando, si roza una esquina del techo con la cabeza, se aparta hasta tantos píxeles
+export const PLAYER_LEDGE = 10;               // escalones de hasta tantos píxeles los sube de golpe (y sin saltar)
 // Equilibrio y tropiezos. El equilibrio es un valor oculto (0..1) que sube con lo que desestabiliza y baja solo.
 // Mientras no llega a STUMBLE_AT no se nota nada; al llegar, tropieza.
 export const STUMBLE_AT = 0.6;                // a partir de aquí tropieza
@@ -283,6 +289,7 @@ export const PLANT_SSS = 0.55;                // luz que atraviesa las plantas p
 export const SSS_TINT: [number, number, number] = [1.0, 0.62, 0.32];   // color de esa luz (cálida, como a través de hojas secas)
 export const PROP_SLOT = 36;
 export const PROP_CHANCE = 0.4;
+export const PUMICE_PROP_CHANCE = 0.3;        // probabilidad de un matojo en cada tramo de losa de pumita
 export const PROP_JITTER = 0.8;               // cuánto se mueve dentro de su tramo (0 = en el centro, 1 = en cualquier sitio)
 export const CAVE_PROP_CELL = 40;             // cuevas: tamaño de las celdas de la rejilla (una seta como mucho por celda)
 export const CAVE_PROP_CHANCE = 0.55;         // probabilidad de que una celda tenga prop (si cae cerca de una pared y en su bioma)
@@ -291,11 +298,15 @@ export const PROP_SPAWN_MARGIN = 220;         // se crean un poco antes de entra
 export const PROPS: {
   name: string; weight: number; maxSlope: number; tilt: number; sink: number; far?: boolean; sway: number; bend?: boolean;
   crown?: number; cave?: boolean; plant?: boolean; glow?: { color: number; radius: number; intensity: number };
+  grass?: boolean; small?: boolean; floor?: boolean; wavy?: boolean;   // wavy: se mueve como la hierba   // floor: también en el suelo de cualquier cueva
 }[] = [
   { name: 'dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, plant: true },
   { name: 'crooked_dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, plant: true },
   { name: 'big_dead_bush', weight: 0.8, maxSlope: 0.6, tilt: 0.35, sink: 3, far: true, sway: 4, bend: true, crown: 0.1, plant: true },
-  { name: 'dead_bush', weight: 2.5, maxSlope: 0.9, tilt: 0.6, sink: 2, sway: 2, bend: true, plant: true },
+  { name: 'dead_bush', weight: 2.5, maxSlope: 0.9, tilt: 0.6, sink: 2, sway: 2, bend: true, plant: true, small: true },
+  // Hierba: no sale por tramos como los demás, sino en matas densas por donde el terreno tiene hierba
+  { name: 'short_grass', weight: 0, maxSlope: 0.8, tilt: 0.5, sink: 1, sway: 3, bend: true, plant: true, grass: true },
+  { name: 'dry_grass', weight: 2, maxSlope: 0.8, tilt: 1, sink: 2, sway: 3, bend: true, plant: true, small: true, floor: true, wavy: true },
   { name: 'rock', weight: 2.5, maxSlope: 1.4, tilt: 1, sink: 3, sway: 0 },
   { name: 'tall_rock', weight: 1.5, maxSlope: 1.1, tilt: 1, sink: 3, sway: 0 },
   { name: 'glowing_mushrooms', weight: 1, maxSlope: 99, tilt: 1, sink: 2, sway: 0, bend: true, cave: true, glow: { color: 0xffd860, radius: 48, intensity: 1.1 } },
@@ -317,9 +328,13 @@ export const CAVE_POOL_MIN_DEPTH = 80;        // por debajo de la superficie
 export const CAVE_POOL_MAX_DEPTH = 22;        // profundidad máxima del agua
 export const MUD_WIDTH = 14;                  // grosor del barro alrededor del agua (píxeles)
 export const MUD_TEXTURE = './assets/tiles/mud.png';
+export const PUMICE_TEXTURE = './assets/tiles/coarse_ground.png';   // losas de los badlands (plataformas)
 export const GRASS_TEXTURE = './assets/tiles/grass.png';
 export const GRASS_DEPTH = 6;                 // grosor del musgo de la superficie (píxeles de terreno)
-export const GRASS_AMOUNT = 0.55;             // parte de la superficie con musgo (0 = nada, 1 = todo)
+export const GRASS_TUFT_SPACING = 4;
+export const GRASS_TUFT_COVER = 0.45;         // parte del suelo con hierba que lleva matas (salen a grupos, con claros entre medias)          // hierba (prop): una mata cada tantos píxeles, por donde hay hierba
+export const GRASS_AMOUNT = 0;                // parte de la superficie con hierba lejos del agua (0 = nada, 1 = todo)
+export const GRASS_WATER_REACH = 70;          // la hierba crece hasta tantos píxeles de la orilla (más en los lagos grandes), cada vez más rala
 export const WATER_COLOR = 0x1d333a;          // color del agua cerca de la superficie
 export const WATER_DEEP_COLOR = 0x05090c;     // color en lo hondo (gradiente según la profundidad)
 export const WATER_DISTORT = 1.2;             // distorsión de lo que se ve a través (píxeles de juego)
@@ -350,6 +365,14 @@ export const JET_SIDE_ACCEL = 260;            // empuje de lado (con A / D)
 export const JET_MAX_RISE = 140;              // velocidad máxima subiendo
 export const JET_MAX_SIDE = 100;              // velocidad máxima de lado
 export const JET_SPOOL = 0.15;                // lo que tarda el motor en llegar a tope al encenderlo (segundos)
+export const JET_WOBBLE_STIFF = 55;          // jetpack: fuerza con la que el cuerpo vuelve a su inclinación (más bajo = más flojo)
+export const JET_WOBBLE_DAMP = 3.2;           // amortiguación del bamboleo (más bajo = rebota más)
+export const JET_SWAY = 0.004;                // cuánto se queda atrás el cuerpo al acelerar de lado
+// Cabeza: mira hacia el ratón (sumado a lo que ya hace con el cuerpo), con límites para no romper el cuello
+export const HEAD_LOOK_UP = 0.5;              // lo más que gira hacia arriba (radianes)
+export const HEAD_LOOK_DOWN = 0.45;           // lo más que gira hacia abajo
+export const HEAD_LOOK_SPEED = 6;             // lo rápido que sigue al ratón (más = más rápido)
+export const JET_TURBULENCE = 1.5;              // sacudidas mientras el motor empuja
 export const JET_TILT = 0.4;                  // inclinación del cuerpo hacia donde empuja (radianes)
 
 // ── Criaturas: cochinillas ──
@@ -362,7 +385,119 @@ export const CRITTER_FLEE_SPEED = 26;         // velocidad apartándose del juga
 export const CRITTER_FLEE_DIST = 22;          // a qué distancia del jugador se aparta
 export const CRITTER_CEILING_DROP = 0.35;     // en el techo, probabilidad de soltarse del susto
 export const CRITTER_GRAVITY = 700;           // gravedad en ragdoll
+export const CRITTER_BOUNCE = 0.45;           // lo que rebotan contra la roca (0 = nada, 1 = sin perder nada)
+export const CRITTER_SLIDE = 0.7;             // lo que conservan resbalando a lo largo de la roca al chocar
+export const CRITTER_HIT_LIFT = 180;          // al pegarles, lo que salen hacia arriba (vuelan un poco)
 export const CRITTER_CEILING_SPAWN = 0.6;     // probabilidad de aparecer en el techo (si no, en el suelo)
 export const CRITTER_PUSH = 1.1;              // cuánto de la velocidad del jugador les pasa al chocar (empujones y patadas)
 export const CRITTER_DOME = 2.0;              // relieve de cúpula del caparazón con la luz (0 = plano)
 export const CRITTER_CAVE_DEPTH = 50;         // solo aparecen en cuevas: al menos esto por debajo de la superficie
+
+// ── Bioma de pantano (superficie) ──
+// Zonas llanas y algo hundidas: en cada tramo, un lago grande e irregular o un charco pequeño, y todo cubierto de hierba.
+export const SWAMP_FREQUENCY = 0.0003;        // tamaño de las zonas (más bajo = pantanos más largos)
+export const SWAMP_AMOUNT = 0.22;              // fracción de la superficie que es pantano
+export const SWAMP_FLATTEN = 0.8;             // cuánto se aplana el terreno en el pantano (1 = llano del todo)
+export const SWAMP_DROP = 14;                 // cuánto se hunde el pantano respecto a lo de alrededor (píxeles)
+export const SWAMP_LAKE_CHANCE = 0.45;        // en cada tramo del pantano: probabilidad de lago (si no, charco)
+export const SWAMP_LAKE_WIDTH = [180, 320];
+export const SWAMP_LAKE_DEPTH = [16, 30];
+export const SWAMP_PUDDLE_WIDTH = [26, 56];
+export const SWAMP_PUDDLE_DEPTH = [5, 9];
+export const POOL_BOTTOM_NOISE = 0.4;         // fondo irregular de las cubetas (0 = plano)
+
+// ── Polvo al andar ──
+// Hilos finos de humo que se levantan del suelo en cada pisada, se retuercen al subir y se desvanecen hacia arriba
+export const DUST_MAX = 40;                   // hilos como mucho (se reutilizan)
+export const DUST_PER_STEP = 4;               // cuántos salen por pisada (más al correr)
+export const DUST_LIFE = 0.9;                 // lo que dura cada uno (segundos)
+export const DUST_HEIGHT = 16;                // lo alto que llega (píxeles)
+export const DUST_CURL = 2.8;                 // lo que se retuerce (píxeles a cada lado)
+export const DUST_OPACITY = 0.95;             // opacidad abajo del todo (arriba se desvanece)
+export const DUST_COLOR = 0x8c6a4e;           // polvo de tierra
+export const DUST_SAND_COLOR = 0xc4a47c;      // polvo de arena
+
+// ── Huellas en la arena (solo visual) ──
+export const PRINT_MAX = 16;                  // huellas a la vez
+export const PRINT_RECOVER = 6;               // lo rápido que la arena vuelve a su sitio al levantar el pie
+export const PRINT_DEPTH = 2.2;               // lo que se hunde la arena (píxeles)
+export const PRINT_WIDTH = 4;                 // media anchura de la huella (píxeles)
+
+// ── Puñetazo (clic izquierdo) ──
+export const PUNCH_TIME = 0.6;                // lo que dura el golpe entero (cargar, golpear, volver), en segundos
+export const PUNCH_WINDUP = 0.25;             // parte del golpe que es la carga (0..1)
+export const PUNCH_SNAP = 34;                 // rapidez del brazo al golpear (más = más seco)
+export const PUNCH_LUNGE = 3;                 // lo que el cuerpo se echa hacia el golpe (píxeles)
+export const PUNCH_TWIST = 0.35;              // lo que gira el torso hacia el golpe (radianes)
+export const PUNCH_DIP = 1.5;                 // lo que baja el cuerpo al cargar y golpear (píxeles)
+export const PUNCH_PUSH = 70;                 // empujón real hacia delante al soltar el golpe (velocidad)
+export const PUNCH_AIM_LIMIT = 1.3;           // lo que puede apuntar arriba o abajo (radianes desde la horizontal)
+export const PUNCH_RECOIL = 40;               // al chocar el puño, lo que retrocede el cuerpo (velocidad)
+export const PUNCH_KNOCK = 150;               // lo fuerte que salen despedidas las criaturas
+
+// ── Onda de calor del jetpack ──
+export const JET_NOZZLE_BACK = 5;             // la boquilla, detrás del torso (píxeles)
+export const JET_NOZZLE_DOWN = 2;             // y algo por debajo del centro del pecho
+export const JET_HEAT_ANGLE = 0.22;           // apertura del cono (radianes a cada lado)
+export const JET_HEAT_REACH = 100;            // hasta dónde llega el cono si no encuentra suelo (píxeles)
+export const JET_HEAT_STRENGTH = 1.6;         // lo que deforma (píxeles de juego)
+export const JET_HEAT_WAVE = 7;               // separación entre ondas (píxeles de juego)
+export const JET_HEAT_SPEED = 5;              // ondas por segundo que bajan
+export const JET_WATER_PUSH = 1500;           // lo que el chorro empuja el agua hacia abajo (las ondas salen solas)
+export const JET_SMOKE_RATE = 0.07;           // cada cuánto sale humo donde el chorro toca el suelo (segundos)
+
+// ── Ragdoll del personaje al caer de muy alto ──
+export const RAGDOLL_FALL_VY = 560;            // aterrizar más rápido que esto (px/s) lo tumba (~175 px de caída)
+export const RAGDOLL_TIME = 1.6;               // segundos tirado en el suelo (sin control)
+// Levantarse, por fases (segundos): A recoge manos y rodillas, B empuja a cuatro patas, C pasa el peso a los pies,
+// y luego se estira de agachado a de pie
+export const GU_A = 0.5;
+export const GU_B = 0.55;
+export const GU_C = 0.5;
+export const GU_STAND = 0.6;
+export const GU_BLEND = 0.15;                  // paso de la última pose física a la animación normal
+export const GU_SOFT = 0.12;                   // fuerza con la que cada punto va a su pose (por iteración; bajo = más blando)
+export const GU_DAMP = 0.86;                   // velocidad que conserva cada fotograma al levantarse (bajo = sin rebotes)
+export const RAGDOLL_GETUP = GU_A + GU_B + GU_C + GU_STAND;   // tiempo total sin control mientras se levanta
+export const RAGDOLL_GRAVITY = 900;
+export const RAGDOLL_BOUNCE = 0.25;            // rebote al chocar con la roca
+export const RAGDOLL_FRICTION = 0.75;          // rozamiento con la roca (0 = hielo, 1 = se pega)
+
+// ── Rams (bichos grandes de la superficie) ──
+export const RAMS_ENABLED = false;             // desactivados de momento (en desarrollo)
+export const RAM_CELL = 900;                   // el mundo se parte en franjas de este ancho; cada una puede tener un ram
+export const RAM_CHANCE = 0.45;                // probabilidad de que una franja tenga ram
+export const RAM_MAX = 3;
+export const RAM_SPEED = 16;                   // velocidad andando (px/s)
+export const RAM_STRIDE = 22;                  // lo que avanza el cuerpo por ciclo de paso
+export const RAM_LIFT = 4;                     // cuánto levanta el casco al dar el paso
+export const RAM_FAR_TINT = 0x8c7d78;          // las patas del otro lado, más oscuras
+export const RAM_EDGE_DROP = 18;               // si en 20 px el suelo de delante baja más que esto (barranco, cueva), se da la vuelta
+export const RAM_EDGE_RISE = 16;               // y si sube más que esto (pared)
+export const RAM_ACCEL = 9;                    // lo que gana o pierde de velocidad por segundo (bajo = pesado)
+export const RAM_SAG = 0.8;                    // cuánto cede el cuerpo con una pata en el aire (px)
+export const RAM_STOMP = 9;                    // golpe hacia abajo al plantar un casco
+export const RAM_BODY_K = 70;                  // muelle del cuerpo sobre las patas (más alto = más rígido)
+export const RAM_BODY_DAMP = 9;                // amortiguación (más bajo = se mece más)
+export const RAM_PITCH_FOLLOW = 0.6;           // cuánto se inclina el cuerpo con la cuesta (1 = del todo)
+export const RAM_ROT_STEPS = 384;              // ángulos por vuelta de sus piezas (< 1° cada uno: giran suave)
+export const RAM_DOME = 1.4;                   // relieve de cúpula con la luz (como las cochinillas, pero a su tamaño)
+export const RAM_DOME_RADIUS = 7;              // separación entre los anillos que miden la cúpula (px; más = más redondeado)
+
+// ── Badlands: zonas de formaciones rocosas sobre la superficie ──
+// Detrás, formaciones de fondo (decorado) con arcos y agujeros; delante, losas de roca que se pueden pisar: encima de
+// las formaciones, repisas a media altura y montículos en la base
+export const BADLANDS_FREQUENCY = 0.00045;     // tamaño de las zonas (más bajo = zonas más largas)
+export const BADLANDS_AMOUNT = 0.3;            // parte del mundo que es badlands (0..1)
+export const BADLANDS_HEIGHT = 230;            // altura de las formaciones (px sobre la superficie)
+export const BADLANDS_SLAB = 9;                // media anchura de las losas transitables (px)
+export const BADLANDS_FORM_BELOW = 20;         // la formación sigue tantos px bajo la superficie (se junta con el fondo de cueva)
+export const BADLANDS_DEPTH = 40;             // a cuántos px del aire (hacia el sol) la formación queda ya del todo oscura
+export const BADLANDS_DEEP = 0.6;              // lo oscura que queda por dentro (1 = como está, 0 = negro)
+export const BADLANDS_EDGE = 1.7;              // lo clara que queda junto al aire del lado del sol
+export const BADLANDS_PUMICE_MIN = 45;         // las losas de pumita solo por encima de tantos px sobre el suelo (así no molestan al andar)
+export const BADLANDS_PUMICE_SLOPE = 1.5;      // pendiente máxima de la cara de arriba para llevar pumita (1 = 45°)
+export const PUMICE_ABOVE = 4;                // la roca que queda tantos px por encima de la superficie es pumita (losas)
+export const PLATFORM_DROP_TIME = 0.22;        // al pulsar S sobre una plataforma, cuánto tiempo deja de pisarlas (s)
+export const BADLANDS_SHAFT = 0.24;           // fuerza del haz de sol tenue que entra por los huecos de los arcos (0 = nada)
+export const BADLANDS_ARCH_SHADOW = 0.7;      // cuánto sol quitan los arcos y pilares a lo que tienen debajo (personajes, props, suelo)

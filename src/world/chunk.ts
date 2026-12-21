@@ -1,6 +1,6 @@
 import { BufferImageSource, Geometry, Mesh, Shader, Texture, UniformGroup } from 'pixi.js';
 import { Tile } from './tiles';
-import { CHUNK_SIZE, GEN_STEP } from '../config';
+import { CHUNK_SIZE, GEN_STEP, SURFACE_BG_MARGIN, PUMICE_ABOVE } from '../config';
 import { FIELD_SIZE, FIELD_RANGE } from './generator';
 import { TERRAIN_VERTEX, TERRAIN_FRAGMENT, OCC_FRAGMENT } from './terrainShader';
 
@@ -64,11 +64,12 @@ export class Chunk {
 
   getTile(lx: number, ly: number): number {
     if (this.sample(lx, ly) > 0) return Tile.Air;
+    if (this.lerp(this.under, lx, ly) < -(SURFACE_BG_MARGIN + PUMICE_ABOVE)) return Tile.Pumice;   // losa de los badlands
     return this.lerp(this.sand, lx, ly) > 0.5 ? Tile.Sand : Tile.Rock;
   }
 
   /** Crea el cuadrado que dibuja este chunk. El shader lee el campo y pinta el borde a resolución de pantalla. */
-  buildMesh(shared: UniformGroup, tile: Texture, normal: Texture, sandTile: Texture, sandNormal: Texture, moss: Texture, mud: Texture, grass: Texture, occ: Texture, lm: Texture, lm2: Texture): Mesh<Geometry, Shader> {
+  buildMesh(shared: UniformGroup, tile: Texture, normal: Texture, sandTile: Texture, sandNormal: Texture, moss: Texture, mud: Texture, grass: Texture, pumice: Texture, pumiceNormal: Texture, occ: Texture, lm: Texture, lm2: Texture): Mesh<Geometry, Shader> {
     // El campo viaja a la GPU como una textura pequeña: rojo = borde, verde = bajo tierra, azul = arena
     const data = new Uint8Array(K * K * 4);
     for (let k = 0; k < K * K; k++) {
@@ -113,6 +114,10 @@ export class Chunk {
         uMoss: moss.source,
         uMud: mud.source,
         uGrass: grass.source,
+        uPumice: pumice.source,
+        uPumiceSampler: pumice.source.style,
+        uPumiceNormal: pumiceNormal.source,
+        uPumiceNormalSampler: pumiceNormal.source.style,
         uMossSampler: moss.source.style,
         uMudSampler: mud.source.style,
         uGrassSampler: grass.source.style,

@@ -5,7 +5,7 @@ import { Chunk } from './chunk';
 import { WorldGenerator, FIELD_SIZE } from './generator';
 import { Tile } from './tiles';
 import {
-  CHUNK_SIZE, GEN_STEP, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
+  PRINT_MAX, PRINT_RECOVER, PRINT_WIDTH, PRINT_DEPTH, CHUNK_SIZE, GEN_STEP, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
   ROCK_COLOR, CAVE_BACKGROUND_COLOR, SAND_GRIT, SAND_GRIT_CLUMP, SHADOW_SOFT, OCC_TEXEL, OCC_MARGIN, LIGHTMAP_TEXEL, LIGHT_HAZE, CAVE_WALL_TEXTURE, CAVE_WALL_BRIGHTNESS,
   FLASH_RANGE, FLASH_ANGLE, FLASH_SOFT, FLASH_FRINGE, FLASH_INTENSITY, FLASH_COLOR, FLASH_EDGE_COLOR, FLASH_RINGS, FLASH_STREAKS, FLASH_SPOT_BRIGHTNESS, FLASH_SPOT_ELONGATION, FLASH_BEAM_AIR, FLASH_SPILL, FLASH_SPILL_ANGLE, TERRAIN_PIXEL_SIZE, EDGE_ROUGHNESS, EDGE_ROUGHNESS_FREQUENCY, DIRT_ROUGHNESS, DIRT_GRAIN_CLUMP, MOSS_DEPTH, MOSS_GLOW, GRASS_DEPTH, GRASS_AMOUNT,
   SKY_LIGHT_DEPTH, ROCK_LIGHT_DEPTH, ROCK_DEEP_LIGHT, ROCK_FADE_TAIL, ROCK_FADE_DITHER, ROCK_FADE_STONES, ROCK_FADE_NOTCH, EDGE_STONE_DEPTH, EDGE_STONE_CUT, CAVE_WALL_SHADOW, CAVE_WALL_SHADOW_WIDTH, EDGE_BEVEL, EDGE_BEVEL_STRENGTH, TEXTURE_NORMAL_STRENGTH, LIGHT_STEPS } from '../config';
@@ -50,6 +50,12 @@ export class World {
     uMudWidth: { value: 14, type: 'f32' },
     uGrassDepth: { value: GRASS_DEPTH, type: 'f32' },
     uGrassAmount: { value: GRASS_AMOUNT, type: 'f32' },
+    uZoom: { value: 1, type: 'f32' },             // zoom del mapa (1 = normal): píxeles de mundo por píxel de la imagen de sprites
+    // Pantano a lo largo de la vista (20 muestras, cada uSwampRect.y píxeles desde uSwampRect.x): hierba por todo
+    uSwamp: { value: new Float32Array(20), type: 'vec4<f32>', size: 5 },
+    uPrints: { value: new Float32Array(64), type: 'vec4<f32>', size: 16 },   // huellas en la arena: x, y (suelo), fuerza (0..1), -
+    uPrintCount: { value: 0, type: 'f32' },
+    uSwampRect: { value: new Float32Array(2), type: 'vec2<f32>' },
     uDirtClump: { value: DIRT_GRAIN_CLUMP, type: 'f32' },
     uWorldPerUV: { value: FIELD_SIZE * GEN_STEP, type: 'f32' }, // la textura del campo cubre FIELD_SIZE muestras de GEN_STEP píxeles
     uSkyDepth: { value: Math.min(SKY_LIGHT_DEPTH, 64), type: 'f32' },
@@ -61,6 +67,7 @@ export class World {
     uRockNotch: { value: ROCK_FADE_NOTCH, type: 'f32' },
     uSandGrit: { value: SAND_GRIT, type: 'f32' },
     uOccRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
+    uBad: { value: 0, type: 'f32' },
     uShadowSoft: { value: SHADOW_SOFT, type: 'f32' },
     uLmRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uFlash: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
@@ -85,12 +92,13 @@ export class World {
   private tile: Texture;
   readonly normal: Texture;
   private sandTile: Texture;
+  private pumiceNormal: Texture;
   readonly sandNormal: Texture;
 
-  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, private mossTexture: Texture, private mudTexture: Texture, private grassTexture: Texture) {
+  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, private mossTexture: Texture, private mudTexture: Texture, private grassTexture: Texture, private pumiceTexture: Texture) {
     this.generator = new WorldGenerator(seed);
     // Sin suavizado y repitiéndose. Con mipmaps, para que al alejar la vista se promedie.
-    for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture]) {
+    for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, pumiceTexture]) {
       const src = t.source;
       src.autoGenerateMipmaps = true;
       src.style.addressMode = 'repeat';
@@ -102,6 +110,7 @@ export class World {
     this.normal = buildNormalMap(rockTexture);
     this.sandTile = sandTexture;
     this.sandNormal = buildNormalMap(sandTexture);
+    this.pumiceNormal = buildNormalMap(pumiceTexture);
   }
 
   /** Repinta el mapa de obstáculos para la zona visible. Llamar cada frame antes de dibujar el terreno. */
@@ -116,6 +125,10 @@ export class World {
     // Lo que no está generado cuenta como aire (rojo = 1 → muy lejos del borde)
     renderer.render({ container: this.occContainer, target: this.occ, clear: true, clearColor: [1, 0, 0, 1] });
     (this.shared.uniforms.uOccRect as Float32Array).set([x0, y0, w * OCC_TEXEL, h * OCC_TEXEL]);
+    // ¿Hay badlands en la zona? (sus formaciones tapan el sol: los rayos tienen que mirar también sobre la superficie)
+    let bad = 0;
+    for (let k = 0; k <= 8 && !bad; k++) if (this.generator.badlandsAt(x0 + (w * OCC_TEXEL) * k / 8) > 0.3) bad = 1;
+    this.shared.uniforms.uBad = bad;
   }
 
   /** Calcula el mapa de luz de la zona visible. Llamar cada frame, después de renderOcclusion y applyLighting. */
@@ -186,6 +199,59 @@ export class World {
   /** Cubeta de agua del tramo c de la superficie (o null) */
   poolSite(c: number) { return this.generator.poolSite(c); }
 
+  /** Lo hondo que es el agua de una cubeta en x (0 = sin agua) */
+  poolDipAt(x: number) { return this.generator.poolDipAt(x); }
+  /** Huellas en la arena (solo visual): la arena se hunde mientras el pie está apoyado y vuelve al levantarlo */
+  private prints: { x: number; y: number; s: number; leg: number }[] = [];
+  /** Cada fotograma: los pies (dónde y si están apoyados en la arena) */
+  updateFootprints(dt: number, feet: { x: number; y: number; down: boolean }[]) {
+    feet.forEach((f, i) => {
+      let cur = this.prints.find((p) => p.leg === i);
+      if (cur && (!f.down || Math.abs(cur.x - f.x) > 1.5)) { cur.leg = -1; cur = undefined; }   // levantó el pie: suelta su huella
+      if (!cur && f.down && this.generator.sandAt(f.x, f.y + 2) > 0.5) {
+        if (this.prints.length >= PRINT_MAX) this.prints.shift();
+        this.prints.push({ x: f.x, y: f.y, s: 0, leg: i });
+      }
+    });
+    // Se hunde deprisa al pisar y vuelve más despacio (suave) al levantar
+    for (const p of this.prints) {
+      const goal = p.leg >= 0 ? 1 : 0;
+      p.s += (goal - p.s) * (1 - Math.exp(-dt * (goal > p.s ? 30 : PRINT_RECOVER)));
+    }
+    this.prints = this.prints.filter((p) => p.leg >= 0 || p.s > 0.02);
+    const a = this.shared.uniforms.uPrints as Float32Array;
+    this.prints.forEach((p, i) => a.set([p.x, p.y, p.s, 0], i * 4));
+    this.shared.uniforms.uPrintCount = this.prints.length;
+  }
+  /** Lo que se hunde la arena en x por las huellas (píxeles) */
+  printDentAt(x: number, y: number): number {
+    let d = 0;
+    for (const p of this.prints) {
+      const u = Math.abs(x - p.x) / PRINT_WIDTH;
+      const ay = Math.abs(y - p.y); if (u < 1 && ay < 10) { const k = Math.min(1, Math.max(0, (ay - 4) / 6)); d = Math.max(d, PRINT_DEPTH * (0.5 + 0.5 * Math.cos(Math.PI * u)) * p.s * (1 - k * k * (3 - 2 * k))); }
+    }
+    return d;
+  }
+
+  /** Hierba en la columna x (0..1): cerca del agua */
+  grassAt(x: number) { return this.generator.grassAt(x); }
+  /** Arena en (x, y) (0..1; más de 0.5 = arena) */
+  sandAt(x: number, y: number) { return this.generator.sandAt(x, y); }
+
+  /** Pantano en la columna x (0..1) */
+  swampAt(x: number) { return this.generator.swampAt(x); }
+
+  /** Pasa al shader el pantano de la zona visible. Llamar cada frame */
+  updateSwamp(viewX: number, viewW: number) {
+    // Muestras ancladas al mundo (cada 40 px, o múltiplos si la vista es muy ancha): si se movieran con la vista, el borde
+    // de la hierba se desplazaría al mover la cámara
+    const step = 40 * Math.max(1, Math.ceil((viewW + 200) / 19 / 40)), x0 = Math.floor((viewX - 100) / step) * step;
+    const s = this.shared.uniforms.uSwamp as Float32Array;
+    // (lo que se manda es la hierba: cerca del agua)
+    for (let i = 0; i < 20; i++) s[i] = this.generator.grassAt(x0 + i * step);
+    (this.shared.uniforms.uSwampRect as Float32Array).set([x0, step]);
+  }
+
   /** Bioma de musgo en un punto (0..1; más de 0.5 = bioma). 0 si no está generado. */
   mossAt(x: number, y: number): number {
     const cx = Math.floor(x / CHUNK_SIZE), cy = Math.floor(y / CHUNK_SIZE);
@@ -209,6 +275,7 @@ export class World {
   setPixelsPerUnit(ppu: number, zoom = 1) {
     const u = this.shared.uniforms;
     u.uPPU = ppu;
+    u.uZoom = zoom;
     u.uPixel = TERRAIN_PIXEL_SIZE > 0 ? TERRAIN_PIXEL_SIZE / zoom : ppu;
   }
 
@@ -235,7 +302,8 @@ export class World {
       const [cx, cy] = missing[i];
       const { field, under, sand, moss } = this.generator.generateChunk(cx, cy);
       const chunk = new Chunk(cx, cy, field, under, sand, moss);
-      this.container.addChild(chunk.buildMesh(this.shared, this.tile, this.normal, this.sandTile, this.sandNormal, this.mossTexture, this.mudTexture, this.grassTexture, this.occ, this.lm, this.lm2));
+      this.container.addChild(chunk.buildMesh(this.shared, this.tile, this.normal, this.sandTile, this.sandNormal, this.mossTexture, this.mudTexture, this.grassTexture, this.pumiceTexture, this.pumiceNormal, this.occ, this.lm, this.lm2));
+      chunk.occMesh!.blendMode = 'none';   // el alfa guarda las formaciones de los badlands: se escribe tal cual
       this.occContainer.addChild(chunk.occMesh!);
       this.chunks.set(key(cx, cy), chunk);
     }

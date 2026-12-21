@@ -4,7 +4,7 @@ import { Tile } from './world/tiles';
 import { RotSprite } from './rotsprite';
 import { BodyState } from './character';
 import {
-  CRITTER_CELL, CRITTER_CHANCE, CRITTER_SPEED, CRITTER_FLEE_SPEED, CRITTER_FLEE_DIST, CRITTER_GRAVITY,
+  CRITTER_CELL, CRITTER_CHANCE, CRITTER_SPEED, CRITTER_FLEE_SPEED, CRITTER_FLEE_DIST, CRITTER_GRAVITY, CRITTER_BOUNCE, CRITTER_SLIDE, CRITTER_HIT_LIFT,
   CRITTER_CEILING_DROP, CRITTER_MAX, CRITTER_CAVE_DEPTH, CRITTER_CEILING_SPAWN, CRITTER_PUSH,
 } from './config';
 
@@ -174,6 +174,21 @@ export class Critters {
     }
   }
 
+  /** Un golpe en (x, y): si hay una criatura ahí, sale despedida en la dirección (dx, dy). true = le ha dado */
+  hitAt(x: number, y: number, dx: number, dy: number, force: number): boolean {
+    for (const c of this.list) {
+      if (!c.segs.some((s) => Math.hypot(s.x - x, s.y - y) < s.r + 4)) continue;
+      // Sale despedida en la dirección del golpe y siempre algo hacia arriba (vuela un poco); la cabeza más que la cola,
+      // así gira en el aire
+      const kx = dx * force, ky = dy * force * 0.6 - CRITTER_HIT_LIFT;
+      c.mode = 'ragdoll'; c.still = 0;
+      c.segs.forEach((s, i) => { const f = 1.2 - i * 0.2; s.px = s.x - (kx * f) / 60; s.py = s.y - (ky * f) / 60; });
+      c.flee = 1.5;
+      return true;
+    }
+    return false;
+  }
+
   private toRagdoll(c: Critter, kx = 0, ky = 0) {
     c.mode = 'ragdoll'; c.still = 0;
     for (const s of c.segs) { s.px = s.x - kx / 60; s.py = s.y - ky / 60; }
@@ -208,13 +223,22 @@ export class Critters {
   private ragdoll(c: Critter, dt: number) {
     const g = CRITTER_GRAVITY * dt * dt;
     let moving = 0;
+    // Velocidad del fotograma (con gravedad). Si va rápida, el movimiento se parte en pasos de 1.5 px como mucho y en
+    // cada uno se mira el choque: si no, cayendo de muy alto atravesaría el suelo
+    let maxV = 0;
     for (const s of c.segs) {
-      const vx = (s.x - s.px) * 0.995, vy = (s.y - s.py) * 0.995;
-      s.px = s.x; s.py = s.y;
-      s.x += vx; s.y += vy + g;
+      const vx = (s.x - s.px) * 0.995, vy = (s.y - s.py) * 0.995 + g;
+      s.px = s.x - vx; s.py = s.y - vy;
       moving = Math.max(moving, Math.hypot(vx, vy) / dt);
+      maxV = Math.max(maxV, Math.hypot(vx, vy));
     }
-    for (let it = 0; it < 4; it++) {
+    const sub = Math.min(12, Math.max(1, Math.ceil(maxV / 1.5)));
+    for (let k = 0; k < sub; k++) {
+    for (const s of c.segs) {
+      const mx = (s.x - s.px) / sub, my = (s.y - s.py) / sub;
+      s.x += mx; s.y += my; s.px += mx; s.py += my;
+    }
+    for (let it = 0; it < (sub > 1 ? 2 : 4); it++) {
       // Distancias fijas entre segmentos
       for (let i = 0; i < 2; i++) {
         const a = c.segs[i], b = c.segs[i + 1];
@@ -226,15 +250,28 @@ export class Critters {
         const rr = s.r * 0.75;
         const n = this.normal(s.x, s.y, Math.ceil(rr));
         if (!n) continue;
+        // Velocidad antes de sacarlo de la roca (para el rebote)
+        const vx0 = s.x - s.px, vy0 = s.y - s.py;
+        let pushed = false;
         for (let i = 0; i < 6; i++) {
           let hit = false;
           for (let k = 0; k < 8 && !hit; k++) { const a = (k / 8) * Math.PI * 2; hit = this.solid(s.x + Math.cos(a) * rr, s.y + Math.sin(a) * rr); }
           if (!hit) break;
           s.x += n[0] * 0.5; s.y += n[1] * 0.5;
-          s.px += (s.x - s.px) * 0.6; s.py += (s.y - s.py) * 0.6;
+          pushed = true;
+        }
+        if (pushed) {
+          // Rebota: lo que iba contra la roca sale hacia fuera (con pérdida) y lo que iba a lo largo roza
+          const vn = vx0 * n[0] + vy0 * n[1];
+          let vx = vx0, vy = vy0;
+          if (vn < 0) { vx -= (1 + CRITTER_BOUNCE) * vn * n[0]; vy -= (1 + CRITTER_BOUNCE) * vn * n[1]; }
+          const vt = vx * -n[1] + vy * n[0], vn2 = vx * n[0] + vy * n[1];
+          vx = n[0] * vn2 - n[1] * vt * CRITTER_SLIDE; vy = n[1] * vn2 + n[0] * vt * CRITTER_SLIDE;
+          s.px = s.x - vx; s.py = s.y - vy;
         }
         s.nx = n[0]; s.ny = n[1];
       }
+    }
     }
     // Rozamiento estático: apoyada en la roca y yendo despacio, se queda quieta (si no, resbala sin fin por las cuestas)
     for (const s of c.segs) {

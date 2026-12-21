@@ -1,18 +1,22 @@
 import { Water } from './water';
 import { Critters } from './critters';
+import { Rams } from './rams';
 import { Props } from './props';
 import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphics, RenderTexture, Sprite, Texture, TextureSource, UniformGroup, defaultFilterVert, Rectangle } from 'pixi.js';
-import { SPRITE_LIGHT_FRAGMENT } from './world/terrainShader';
+import { SPRITE_LIGHT_FRAGMENT, SHAFT_FRAGMENT } from './world/terrainShader';
+import { GLOW_PROP_MIN, PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE } from './config';
+import { Heat } from './heat';
 import {
-  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SEED, NEW_SEED_KEY,
+  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, PUMICE_TEXTURE, SEED, NEW_SEED_KEY,
   CHUNKS_PER_FRAME, UNLIT_KEY, PLANT_SSS, TEST_LIGHT_KEY, FLASHLIGHT_KEY,
-  FLASH_RANGE, FLASH_COLOR, FLASH_SOURCE_LIGHT, FLASH_SOURCE_RADIUS, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS, CAMERA_FOLLOW, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR, CRITTER_DOME } from './config';
+  FLASH_RANGE, FLASH_COLOR, FLASH_SOURCE_LIGHT, FLASH_SOURCE_RADIUS, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS, CAMERA_FOLLOW, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR, CRITTER_DOME, RAM_DOME, RAM_DOME_RADIUS, RAMS_ENABLED } from './config';
 import { World } from './world/world';
 import { DebugCamera } from './camera';
 import { measureScreen } from './screen';
 import { Player } from './player';
 import { Character, CHAR_PARTS } from './character';
 import { Lighting } from './lighting';
+import { Dust } from './dust';
 
 // Todo pixelado, sin suavizado
 TextureSource.defaultOptions.scaleMode = 'nearest';
@@ -40,8 +44,8 @@ async function start() {
   const rockTexture = await Assets.load(TERRAIN_TEXTURE);
   const sandTexture = await Assets.load(SAND_TEXTURE);
   const mossTexture = await Assets.load(MOSS_TEXTURE);
-  const [mudTexture, grassTexture] = await Promise.all([Assets.load(MUD_TEXTURE), Assets.load(GRASS_TEXTURE)]);
-  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture);
+  const [mudTexture, grassTexture, pumiceTexture] = await Promise.all([Assets.load(MUD_TEXTURE), Assets.load(GRASS_TEXTURE), Assets.load(PUMICE_TEXTURE)]);
+  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, pumiceTexture);
   // La luz sale del cielo: para cambiar el cielo (día, noche...) basta con lighting.setSky(arriba, abajo)
   const lighting = new Lighting(SKY_TOP_COLOR, SKY_BOTTOM_COLOR);
   window.addEventListener('keydown', (e) => {
@@ -108,12 +112,20 @@ async function start() {
     t.source.scaleMode = 'nearest';
     textures[name] = t;
   }
-  const player = new Player(world, 0, world.surfaceHeight(0));
+  // También se puede empezar en un sitio concreto: ?seed=123&x=-600&y=150
+  const qs = new URLSearchParams(location.search);
+  const startX = Number(qs.get('x')), startY = Number(qs.get('y'));
+  const hasStart = qs.has('x') && Number.isFinite(startX);
+  const player = new Player(world, hasStart ? startX : 0, hasStart && qs.has('y') && Number.isFinite(startY) ? startY : world.surfaceHeight(hasStart ? startX : 0));
   const character = new Character(textures, world);
   // Props: en la capa del personaje pero detrás de él (comparten la luz y la máscara de roca)
   const props = await Props.create(world, seed, lighting);
   const water = new Water(world, seed, world.shared, world.occ, world.lm);
-  scene.filters = [water.filter];
+  // Onda de calor del jetpack (encima de todo, solo mientras se vuela)
+  const heat = new Heat();
+  heat.filter.enabled = false;
+  scene.filters = [water.filter, heat.filter];
+  let jetPow = 0, jetSmokeT = 0;
   // Los que brillan (setas) van en su propia capa, detrás del personaje, con el mismo filtro pero sin recibir luz
   const glowLayer = new Container();
   glowLayer.addChild(props.glowContainer);
@@ -127,11 +139,16 @@ async function start() {
   rockLayer.addChild(props.container);
   // Las criaturas, en la misma capa (relieve y luz como las rocas), por delante de los props
   const critters = await Critters.create(world, seed);
+  const rams = await Rams.create(world, seed);
   root.addChildAt(rockLayer, root.getChildIndex(playerLayer));
   // Las criaturas, en su capa (relieve de cúpula), delante de los props y detrás del personaje
   const critterLayer = new Container();
   critterLayer.addChild(critters.container);
   root.addChildAt(critterLayer, root.getChildIndex(playerLayer));
+  // Los rams, en su propia capa: la misma luz, pero con la cúpula de relieve a su tamaño
+  const ramLayer = new Container();
+  ramLayer.addChild(rams.container);
+  root.addChildAt(ramLayer, root.getChildIndex(critterLayer));
   playerLayer.addChild(character.container);
 
   // ── Mapa alejado con cámara libre (J) ──
@@ -154,9 +171,28 @@ async function start() {
 
   // La página no hace nada con el ratón (menú, selección, arrastrar, zoom, autoscroll): solo lo lee el juego
   for (const ev of ['contextmenu', 'selectstart', 'dragstart', 'auxclick'] as const) window.addEventListener(ev, (e) => e.preventDefault());
-  window.addEventListener('mousedown', (e) => e.preventDefault());
+  window.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    if (e.button === 0 && !mapMode && !player.knocked) {                     // clic izquierdo: puñetazo (si el ratón está detrás, se gira)
+      const dpr = window.devicePixelRatio || 1;
+      const mx = lastView.x + (e.clientX * dpr) / lastView.ppu;
+      if ((mx - player.x) * player.facing < -2 && Math.abs(player.vx) < 30) player.facing = Math.sign(mx - player.x);
+      character.punch();
+    }
+  });
   window.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
   document.body.style.userSelect = 'none';
+
+  // ── Semilla y coordenadas (arriba a la izquierda) ──
+  const hud = document.createElement('div');
+  hud.style.cssText = 'position:fixed;left:8px;top:6px;z-index:10;color:#fff;font:12px monospace;text-shadow:0 1px 2px #000;pointer-events:none;user-select:text';
+  document.body.appendChild(hud);
+  let hudT = 0;
+  app.ticker.add(() => {
+    if ((hudT += app.ticker.deltaMS) < 150) return;
+    hudT = 0;
+    hud.textContent = `seed ${seed}   x ${Math.round(player.x)}   y ${Math.round(player.y)}`;
+  });
 
   // ── Luz de prueba: sigue al ratón (tecla L) ──
   const lastView = { x: 0, y: 0, ppu: 1 };
@@ -181,10 +217,10 @@ async function start() {
   lighting.lights.unshift(flashSource, bounce);
 
   // El personaje lee la luz en cada píxel (sol, cielo, linterna...) con un filtro
-  const spriteLight = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 1, type: 'f32' }, uDome: { value: 0, type: 'f32' } });
-  const spriteGlow = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 1, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: 0, type: 'f32' } });
-  const spritePlant = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: PLANT_SSS, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: 0, type: 'f32' } });
-  const spriteRock = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: 0, type: 'f32' } });
+  const spriteLight = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 1, type: 'f32' }, uDome: { value: 0, type: 'f32' }, uDomeR: { value: 2, type: 'f32' } });
+  const spriteGlow = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: GLOW_PROP_MIN, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: 0, type: 'f32' }, uDomeR: { value: 2, type: 'f32' } });
+  const spritePlant = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: PLANT_SSS, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: 0, type: 'f32' }, uDomeR: { value: 2, type: 'f32' } });
+  const spriteRock = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: 0, type: 'f32' }, uDomeR: { value: 2, type: 'f32' } });
   const lightFilter = new Filter({
     glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SPRITE_LIGHT_FRAGMENT }),
     resources: {
@@ -238,7 +274,37 @@ async function start() {
     resolution: 1,
   });
   rockLayer.filters = [rockFilter];
-  const spriteCritter = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: CRITTER_DOME, type: 'f32' } });
+  // Polvo al andar: en su capa, con la luz de las rocas (la opacidad de cada píxel la pone el propio polvo, sin sumarse)
+  const dust = new Dust(world);
+  const dustLayer = new Container();
+  dustLayer.addChild(dust.container);
+  root.addChildAt(dustLayer, root.getChildIndex(playerLayer));
+  dustLayer.filters = [new Filter({
+    glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SPRITE_LIGHT_FRAGMENT }),
+    resources: {
+      spriteLight: spriteRock,
+      terrainUniforms: world.shared,
+      uLm: world.lm.source, uLmSampler: world.lm.source.style,
+      uOcc: world.occ.source, uOccSampler: world.occ.source.style,
+      uNormal: world.normal.source, uNormalSampler: world.normal.source.style,
+      uSandNormal: world.sandNormal.source, uSandNormalSampler: world.sandNormal.source.style,
+      uLm2: world.lm2.source, uLm2Sampler: world.lm2.source.style,
+    },
+    resolution: 1,
+  })];
+  // Al soltar el puñetazo el cuerpo se lanza un poco hacia delante (solo en el suelo)
+  character.onPunch = (dir) => { if (player.onGround) player.vx += dir * PUNCH_PUSH; };
+  // El puño choca: polvo donde da y el cuerpo retrocede un poco; a las criaturas las lanza
+  character.punchProbe = (x, y, dx, dy) => critters.hitAt(x, y, dx, dy, PUNCH_KNOCK);
+  character.onPunchHit = (x, y, dx) => {
+    player.vx -= dx * PUNCH_RECOIL;
+    dust.step(x, y, (dx >= 0 ? -1 : 1) * 160);
+  };
+  character.onStep = (x, y, vx) => {
+    // En la arena, huella (solo visual); y el polvo
+    dust.step(x, y, vx);
+  };
+  const spriteCritter = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: CRITTER_DOME, type: 'f32' }, uDomeR: { value: 2, type: 'f32' } });
   const critterFilter = new Filter({
     glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SPRITE_LIGHT_FRAGMENT }),
     resources: {
@@ -253,9 +319,64 @@ async function start() {
     resolution: 1,
   });
   critterLayer.filters = [critterFilter];
+  const spriteRam = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' }, uEmissive: { value: 0, type: 'f32' }, uSSS: { value: 0, type: 'f32' }, uHighlightOnly: { value: 0, type: 'f32' }, uDome: { value: RAM_DOME, type: 'f32' }, uDomeR: { value: RAM_DOME_RADIUS, type: 'f32' } });
+  const ramFilter = new Filter({
+    glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SPRITE_LIGHT_FRAGMENT }),
+    resources: {
+      spriteLight: spriteRam,
+      terrainUniforms: world.shared,
+      uLm: world.lm.source, uLmSampler: world.lm.source.style,
+      uOcc: world.occ.source, uOccSampler: world.occ.source.style,
+      uNormal: world.normal.source, uNormalSampler: world.normal.source.style,
+      uSandNormal: world.sandNormal.source, uSandNormalSampler: world.sandNormal.source.style,
+      uLm2: world.lm2.source, uLm2Sampler: world.lm2.source.style,
+    },
+    resolution: 1,
+  });
+  ramLayer.filters = [ramFilter];
   plantLayer.filters = [plantFilter];
   glowLayer.filters = [glowFilter];
+  // Las capas con mallas que se doblan (plantas, setas) se pintan primero sin filtro en su propia textura y el filtro se
+  // aplica a un sprite quieto de esa textura. Pintadas directamente dentro del filtro, el redondeo de los bordes de las
+  // mallas cambiaba según dónde cayera la vista y los props temblaban al moverse
+  // Rams: su capa se pinta en una imagen más grande que la pantalla (con margen) y la luz se calcula ahí. El relieve
+  // mira hasta ~35 px alrededor de cada píxel; Pixi recorta el filtro a la pantalla, así que con un ram en el borde
+  // la parte de fuera "no existía" y su luz cambiaba al mover la cámara
+  const RAM_MARGIN = 48;
+  const ramRT = RenderTexture.create({ width: lowRes.width + RAM_MARGIN * 2, height: lowRes.height + RAM_MARGIN * 2, scaleMode: 'nearest' });
+  const ramLitRT = RenderTexture.create({ width: lowRes.width + RAM_MARGIN * 2, height: lowRes.height + RAM_MARGIN * 2, scaleMode: 'nearest' });
+  const ramOut = new Sprite(ramLitRT);
+  root.addChildAt(ramOut, root.getChildIndex(ramLayer));
+  const ramHolder = new Container();
+  ramHolder.addChild(ramLayer);
+  ramLayer.filters = null;
+  const ramSrc = new Sprite(ramRT);
+  ramSrc.filters = [ramFilter];
+  const ramSrcArea = new Rectangle(0, 0, 1, 1);
+  const ramSrcHolder = new Container();
+  ramSrcHolder.addChild(ramSrc);
+
+  const prerendered = [plantLayer, glowLayer, rockLayer, critterLayer, dustLayer].map((layer) => {
+    const rt = RenderTexture.create({ width: lowRes.width, height: lowRes.height, scaleMode: 'nearest' });
+    const sprite = new Sprite(rt);
+    root.addChildAt(sprite, root.getChildIndex(layer));
+    const holder = new Container();
+    holder.addChild(layer);
+    sprite.filters = [...layer.filters];
+    layer.filters = null;
+    return { layer, holder, rt, sprite, area: new Rectangle(0, 0, 1, 1) };
+  });
   playerLayer.filters = [lightFilter];
+  // Haces de sol por los huecos de los badlands: capa a pantalla completa justo encima del terreno, solo suma luz
+  const shaftU = new UniformGroup({ uView: { value: new Float32Array(2), type: 'vec2<f32>' } });
+  const shaftFilter = new Filter({
+    glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SHAFT_FRAGMENT }),
+    resources: { shaftU, terrainUniforms: world.shared, uOcc: world.occ.source, uOccSampler: world.occ.source.style },
+    resolution: 1,
+  });
+  const shaftSprite = new Sprite(Texture.WHITE);
+  shaftSprite.filters = [shaftFilter];
+  root.addChildAt(shaftSprite, 0);
   window.addEventListener('keydown', (e) => {
     if (e.code === FLASHLIGHT_KEY && !e.repeat) flashOn = !flashOn;
   });
@@ -274,8 +395,9 @@ async function start() {
     const camX0 = camera.x - viewW / 2, camY0 = camera.y - viewH / 2;
     const viewX = zoom === 1 ? Math.floor(camX0) : Math.round(camX0 / zoom) * zoom;
     const viewY = zoom === 1 ? Math.floor(camY0) : Math.round(camY0 / zoom) * zoom;
-    if (!mapMode) props.update(viewX, viewY, viewW, viewH);
+    props.update(viewX, viewY, viewW, viewH);
     if (!mapMode) critters.update(frameDt, viewX, viewY, viewW, viewH, player.view());
+    if (!mapMode && RAMS_ENABLED) rams.update(frameDt, viewX, viewY, viewW, viewH);
 
     // Píxeles de pantalla por píxel de juego (con el zoom del mapa, menos)
     const ppu = size.scale / zoom;
@@ -287,9 +409,9 @@ async function start() {
     scene.filterArea = app.screen;
     world.setPixelsPerUnit(ppu, zoom);
     world.update(viewX, viewY, viewW, viewH, maxNewChunks);
+    world.updateSwamp(viewX, viewW);
     world.renderOcclusion(app.renderer, viewX, viewY, viewW, viewH);
-    if (!mapMode) water.update(frameDt, viewX, viewY, viewW, viewH, viewX + offX / ppu, viewY + offY / ppu, ppu, player.view());
-    else water.filter.enabled = false;
+    water.update(frameDt, viewX, viewY, viewW, viewH, viewX + offX / ppu, viewY + offY / ppu, ppu, player.view());
     lastView.x = viewX; lastView.y = viewY; lastView.ppu = ppu;
     if (testLight.on) {
       testLight.light.x = viewX + mouse.x / ppu;
@@ -322,18 +444,26 @@ async function start() {
     if (flashOn && !mapMode) flashSource.intensity = FLASH_SOURCE_LIGHT;
     world.applyLighting(lighting, viewX, viewY, viewW, viewH);
     (spriteLight.uniforms.uView as Float32Array).set([viewX, viewY]);
+    (shaftU.uniforms.uView as Float32Array).set([viewX, viewY]);
+    shaftSprite.width = lowRes.width; shaftSprite.height = lowRes.height;
+    shaftSprite.visible = !mapMode;
     (spriteGlow.uniforms.uView as Float32Array).set([viewX, viewY]);
-    glowLayer.visible = !mapMode;
-    glowLayer.position.set(-viewX, -viewY);
+    glowLayer.position.set(-viewX / zoom, -viewY / zoom);
+    glowLayer.scale.set(1 / zoom);
     (spritePlant.uniforms.uView as Float32Array).set([viewX, viewY]);
-    plantLayer.visible = !mapMode;
-    plantLayer.position.set(-viewX, -viewY);
+    plantLayer.position.set(-viewX / zoom, -viewY / zoom);
+    plantLayer.scale.set(1 / zoom);
     (spriteRock.uniforms.uView as Float32Array).set([viewX, viewY]);
-    rockLayer.visible = !mapMode;
-    rockLayer.position.set(-viewX, -viewY);
+    rockLayer.position.set(-viewX / zoom, -viewY / zoom);
+    dustLayer.position.set(-viewX / zoom, -viewY / zoom);
+    dustLayer.scale.set(1 / zoom);
+    rockLayer.scale.set(1 / zoom);
     (spriteCritter.uniforms.uView as Float32Array).set([viewX, viewY]);
     critterLayer.visible = !mapMode;
     critterLayer.position.set(-viewX, -viewY);
+    (spriteRam.uniforms.uView as Float32Array).set([viewX - RAM_MARGIN, viewY - RAM_MARGIN]);
+    ramLayer.visible = !mapMode && RAMS_ENABLED;
+    ramLayer.position.set(-viewX + RAM_MARGIN, -viewY + RAM_MARGIN);
     world.renderLightmap(app.renderer, viewX, viewY, viewW, viewH);
     if (lighting.version !== skyVersion) { skyVersion = lighting.version; drawSky(); }
     marker.visible = mapMode;
@@ -344,8 +474,29 @@ async function start() {
     // están en posiciones con decimales (y el viento los mueve) el filtro se desalinea medio píxel: los props tiemblan
     // (va en coordenadas de la capa, que son las del mundo: la esquina de la vista)
     spriteArea.x = lastView.x; spriteArea.y = lastView.y; spriteArea.width = lowRes.width; spriteArea.height = lowRes.height;
-    for (const l of [rockLayer, critterLayer, plantLayer, glowLayer, playerLayer]) l.filterArea = spriteArea;
+    playerLayer.filterArea = spriteArea;
+    for (const pr of prerendered) {
+      if (pr.rt.width !== lowRes.width || pr.rt.height !== lowRes.height) pr.rt.resize(lowRes.width, lowRes.height);
+      pr.sprite.visible = pr.layer.visible;
+      if (pr.layer.visible) app.renderer.render({ container: pr.holder, target: pr.rt, clear: true, clearColor: [0, 0, 0, 0] });
+      pr.area.width = lowRes.width; pr.area.height = lowRes.height;
+      pr.sprite.filterArea = pr.area;
+    }
+    {
+      const W = lowRes.width + RAM_MARGIN * 2, H = lowRes.height + RAM_MARGIN * 2;
+      if (ramRT.width !== W || ramRT.height !== H) { ramRT.resize(W, H); ramLitRT.resize(W, H); }
+      ramOut.visible = ramLayer.visible;
+      ramOut.position.set(-RAM_MARGIN, -RAM_MARGIN);
+      if (ramLayer.visible) {
+        app.renderer.render({ container: ramHolder, target: ramRT, clear: true, clearColor: [0, 0, 0, 0] });
+        ramSrcArea.width = W; ramSrcArea.height = H;
+        ramSrc.filterArea = ramSrcArea;
+        app.renderer.render({ container: ramSrcHolder, target: ramLitRT, clear: true, clearColor: [0, 0, 0, 0] });
+      }
+    }
     app.renderer.render({ container: root, target: lowRes, clear: true, clearColor: [0, 0, 0, 0] });
+    // Onda de calor: la vista (anclada a los píxeles del mundo) y la silueta del personaje (que no se deforma)
+    heat.draw(app.renderer, character.container, viewX + offX / ppu, viewY + offY / ppu, ppu, viewX, viewY, lowRes.width, lowRes.height);
   }
 
   // Carga todo lo que se ve de golpe antes de empezar, para que no salga a trozos
@@ -354,7 +505,31 @@ async function start() {
   function tick(dt: number) {
     frameDt = dt;
     player.update(dt, !mapMode);
+    character.lookAt = mouse.moved && !mapMode ? { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu } : null;
     character.update(dt, player.view());
+    if (character.ragdolling) player.slideTo(character.ragdollX);
+    if (character.standFace !== null) player.facing = character.standFace;
+    // Jetpack: el chorro (cono de calor) va de la boquilla hasta el suelo; donde lo toca, levanta humo a los lados
+    {
+      jetPow += ((player.jetting ? 1 : 0) - jetPow) * (1 - Math.exp(-dt * (player.jetting ? 10 : 5)));
+      const nz = character.nozzle;
+      let len = JET_HEAT_REACH, hit = false;
+      for (let d = 2; d <= JET_HEAT_REACH; d++) {
+        if (world.getTile(nz.x + nz.dx * d, nz.y + nz.dy * d) !== 0) { len = d; hit = true; break; }
+      }
+      heat.update(dt, nz.x, nz.y, nz.dx, nz.dy, len, jetPow);
+      water.jet.x = nz.x; water.jet.y = nz.y; water.jet.dx = nz.dx; water.jet.dy = nz.dy; water.jet.power = jetPow;
+      jetSmokeT -= dt;
+      if (hit && player.jetting && jetSmokeT <= 0) {
+        jetSmokeT = JET_SMOKE_RATE * (0.6 + len / JET_HEAT_REACH);      // más cerca del suelo, más humo
+        const gx = nz.x + nz.dx * len, gy = nz.y + nz.dy * len;
+        const spread = 3 + len * Math.tan(JET_HEAT_ANGLE);
+        const side = Math.random() < 0.5 ? -1 : 1;
+        dust.step(gx + side * spread * Math.random(), gy, -side * 160);   // el humo sale hacia fuera del chorro
+      }
+    }
+    dust.update(dt, player.x, player.y);
+    world.updateFootprints(dt, character.feet(player.onGround && !player.knocked));
     props.animate(dt, player.view());
     // El personaje recibe la misma luz que el terreno donde está
     if (mapMode) {
@@ -383,7 +558,7 @@ async function start() {
 
   // Solo en desarrollo: acceso desde la consola para depurar (no va en el juego final)
   if (import.meta.env.DEV) {
-    const g = { app, world, player, character, tick, water, props, critters };
+    const g = { app, world, player, character, tick, water, props, critters, rams, camera, draw, lowRes, dust };
     (window as any).__game = g;
     import('./dev/animProbe').then((m) => m.installAnimProbe(g));
   }

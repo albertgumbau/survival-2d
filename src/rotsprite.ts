@@ -5,7 +5,7 @@ import { Sprite, Texture } from 'pixi.js';
 // número fijo de ángulos; en el juego solo se elige la imagen del ángulo más cercano (con histéresis, así no
 // parpadea entre dos ángulos vecinos cuando el giro cambia muy poco).
 
-const STEPS = 96;                                  // ángulos por vuelta (3.75° cada uno)
+const STEPS_DEFAULT = 96;                          // ángulos por vuelta (3.75° cada uno); las piezas grandes pueden pedir más
 
 /** Scale2x (EPX): duplica el tamaño conservando bordes nítidos */
 function scale2x(src: Uint32Array, w: number, h: number): Uint32Array {
@@ -23,14 +23,14 @@ function scale2x(src: Uint32Array, w: number, h: number): Uint32Array {
   return out;
 }
 
-interface RotSet { tex: (Texture | undefined)[]; anchorX: number; anchorY: number; get(i: number): Texture }
+interface RotSet { tex: (Texture | undefined)[]; anchorX: number; anchorY: number; steps: number; get(i: number): Texture }
 const cache = new Map<string, RotSet>();
 
 /**
  * Las imágenes giradas de una textura, girando alrededor de su punto de anclaje (ax, ay en 0..1).
  * La ampliación se hace una vez; cada ángulo se gira la primera vez que se pide (así los sprites grandes no tardan al cargar).
  */
-function build(key: string, texture: Texture, ax: number, ay: number): RotSet {
+function build(key: string, texture: Texture, ax: number, ay: number, STEPS = STEPS_DEFAULT): RotSet {
   const hit = cache.get(key);
   if (hit) return hit;
   const f = texture.frame, w = Math.round(f.width), h = Math.round(f.height);
@@ -69,14 +69,15 @@ function build(key: string, texture: Texture, ax: number, ay: number): RotSet {
     return t;
   };
   const tex: (Texture | undefined)[] = new Array(STEPS);
-  const set: RotSet = { tex, anchorX: cx / N, anchorY: cy / N, get: (i) => tex[i] ?? (tex[i] = make(i)) };
+  const set: RotSet = { tex, anchorX: cx / N, anchorY: cy / N, steps: STEPS, get: (i) => tex[i] ?? (tex[i] = make(i)) };
   cache.set(key, set);
   return set;
 }
 
 /** Textura girada con RotSprite (el ángulo se redondea al paso más cercano) y su anclaje */
-export function rotated(key: string, texture: Texture, ax: number, ay: number, angle: number) {
-  const set = build(key, texture, ax, ay);
+export function rotated(key: string, texture: Texture, ax: number, ay: number, angle: number, steps = STEPS_DEFAULT) {
+  const set = build(key, texture, ax, ay, steps);
+  const STEPS = set.steps;
   const i = ((Math.round(angle / (Math.PI * 2) * STEPS) % STEPS) + STEPS) % STEPS;
   return { texture: set.get(i), anchorX: set.anchorX, anchorY: set.anchorY };
 }
@@ -85,8 +86,8 @@ export function rotated(key: string, texture: Texture, ax: number, ay: number, a
 export class RotSprite {
   private set: RotSet;
   private idx = 0;
-  constructor(readonly sprite: Sprite, key: string, texture: Texture, ax: number, ay: number) {
-    this.set = build(key, texture, ax, ay);
+  constructor(readonly sprite: Sprite, key: string, texture: Texture, ax: number, ay: number, steps = STEPS_DEFAULT) {
+    this.set = build(key, texture, ax, ay, steps);
   }
 
   /** Cambia la rotación del sprite por la imagen ya girada más cercana (con histéresis) */
@@ -94,6 +95,7 @@ export class RotSprite {
     const s = this.sprite;
     // Con el sprite reflejado (scale.x < 0), girar la imagen al revés equivale a lo que hacía la rotación
     const a = s.rotation * (s.scale.x < 0 ? -1 : 1);
+    const STEPS = this.set.steps;
     const step = (Math.PI * 2) / STEPS;
     const cur = this.idx * step;
     let d = a - cur;

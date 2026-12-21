@@ -3,6 +3,7 @@ import { World } from './world/world';
 import { Tile } from './world/tiles';
 import { FIELD_RANGE } from './world/generator';
 import { BodyState } from './character';
+import { JET_HEAT_REACH, JET_HEAT_ANGLE, JET_WATER_PUSH } from './config';
 import {
   POOL_CELL, POOL_SCAN_MARGIN, WATER_COLOR, WATER_DEEP_COLOR, CAVE_POOL_CELL, CAVE_POOL_CHANCE, CAVE_POOL_MIN_DEPTH,
   CAVE_POOL_MAX_DEPTH, MUD_WIDTH,
@@ -275,6 +276,9 @@ export class Water {
       .sort((a, b) => a[4] - b[4]).slice(0, max);
   }
 
+  /** El chorro del jetpack: boquilla, dirección y fuerza (0 = apagado). Lo pone el juego cada fotograma */
+  jet = { x: 0, y: 0, dx: 0, dy: 1, power: 0 };
+
   update(dt: number, viewX: number, viewY: number, viewW: number, viewH: number, camX: number, camY: number, ppu: number, p: BodyState) {
     dt = Math.min(dt, 1 / 30);
     this.time += dt;
@@ -329,6 +333,22 @@ export class Water {
           // delante del personaje el agua se levanta y detrás se hunde (la ola que empuja)
           const side = Math.sign((i - c) * Math.sign(p.vx || 0));
           v[i] -= side * Math.abs(p.vx) * WATER_SPLASH * fall * dt * 0.6;
+        }
+      }
+      // Jetpack: si el chorro llega a la superficie, la empuja hacia abajo bajo el cono (con temblor); las ondas salen solas
+      const J = this.jet;
+      if (J.power > 0.01 && J.dy > 0.2 && J.y < pool.level) {
+        const dist = (pool.level - J.y) / J.dy;
+        const cx = J.x + J.dx * dist;
+        if (dist < JET_HEAT_REACH && cx > pool.x0 - 10 && cx < pool.x1 + 10) {
+          const rad = 3 + dist * Math.tan(JET_HEAT_ANGLE);
+          const str = J.power * Math.min(1, (JET_HEAT_REACH - dist) / 30) * JET_WATER_PUSH;   // fuerte hasta casi el final del alcance
+          for (let i = 1; i < n - 1; i++) {
+            const e = Math.abs(pool.x0 + i * pool.step - cx) / rad;
+            if (e >= 1) continue;
+            const fall = (1 - e * e) * (1 - e * e);
+            v[i] -= str * fall * (0.6 + 0.4 * Math.sin(this.time * 23 + i * 1.7)) * dt;
+          }
         }
       }
       // Viento: un temblor suave siempre

@@ -1,20 +1,36 @@
 import { FIELD_RANGE } from './generator';
 import {
+  BADLANDS_SHAFT, BG_LUMP_WIDTH, BG_LUMP_DEPTH, BADLANDS_FORM_BELOW, BADLANDS_ARCH_SHADOW, BADLANDS_DEPTH, BADLANDS_DEEP, BADLANDS_EDGE, PUMICE_ABOVE, SURFACE_BG_MARGIN,
+  PRINT_DEPTH, PRINT_WIDTH,
   SPRITE_RELIEF, SSS_TINT,
   MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_SPOT_MIN, SUN_RAY_LENGTH, SKY_RAYS, SKY_RAY_LENGTH, SKY_RAY_SPREAD,
 } from '../config';
 
 // Mapa de obstáculos y rayos de sombra: lo usan el terreno (luces puntuales) y el mapa de luz
-const SHADOW_GLSL = `float occ(vec2 p) { return (texture(uOcc, (p - uOccRect.xy) / uOccRect.zw).r * 255.0 - 128.0) / 127.0 * RANGE; }
+const SHADOW_GLSL = `uniform float uBad;   // hay badlands en la zona (1) o no (0)
+float occ(vec2 p) { return (texture(uOcc, (p - uOccRect.xy) / uOccRect.zw).r * 255.0 - 128.0) / 127.0 * RANGE; }
 
 // Cuánta luz llega desde lp hasta p (0..1). El rayo avanza a saltos del tamaño de la distancia al borde más cercano
 // (en ese círculo no hay nada que cambie), así que basta con pocos pasos. Cuenta los píxeles de roca que cruza,
 // sin contar la roca en la que ya está metido el punto (esa la oscurece el fundido a negro de la roca).
 float occUnder(vec2 p) { return (texture(uOcc, (p - uOccRect.xy) / uOccRect.zw).g * 255.0 - 128.0) / 127.0 * RANGE; }
+// Formaciones de los badlands (0..1): roca de fondo que también tapa el sol, así entra por sus arcos y ventanas
+float occForm(vec2 p) { return 1.0 - texture(uOcc, (p - uOccRect.xy) / uOccRect.zw).a; }
 
 // Igual que shadowTo, pero para el sol y el cielo: la luz solo cuenta si el rayo llega a salir por encima de la
 // superficie. Si se queda dentro (aunque sea en el aire de una caverna enorme), no llega luz.
 float skyRay(vec2 p, vec2 dir, float L, float f0);
+
+// ¿Hay roca de verdad a esa distancia? El campo suavizado deja "valles" donde casi hay roca pero no la hay (restos de
+// rocas finas que se borraron): sin esto, harían sombras en el aire, donde no hay nada
+bool realRockNear(vec2 q, float f) {
+  float r = f + 1.5;
+  for (int k = 0; k < 8; k++) {
+    float a = float(k) * 0.785398;
+    if (occ(q + vec2(cos(a), sin(a)) * r) < 0.0) return true;
+  }
+  return false;
+}
 
 float shadowTo(vec2 p, vec2 lp, float f0) {
   // Dentro de la roca, el rayo sale desde el punto más cercano de su superficie (el fundido de la roca ya oscurece por dentro)
@@ -34,7 +50,7 @@ float shadowTo(vec2 p, vec2 lp, float f0) {
     float s = max(abs(f), 1.0);
     if (f < 0.0) rock += min(s, L - t);
     // Penumbra: si el rayo pasa cerca de un obstáculo (lejos del punto), la sombra empieza a difuminarse
-    else if (t > 6.0) pen = min(pen, ${SHADOW_PENUMBRA.toFixed(1)} * f / t);
+    else if (t > 6.0 && f < RANGE * 0.9 && ${SHADOW_PENUMBRA.toFixed(1)} * f / t < pen && realRockNear(p + dir * t, f)) pen = ${SHADOW_PENUMBRA.toFixed(1)} * f / t;
     t += s;
   }
   if (t < L) return 0.0;   // se acabaron los saltos sin llegar (rozando una pared): mejor sombra que luz colándose
@@ -56,11 +72,25 @@ float skyRay(vec2 p, vec2 dir, float L, float f0) {
     float f = occ(s_);
     float s = max(abs(f), 1.0);
     if (f < 0.0) rock += s;
-    else if (t > 6.0) pen = min(pen, ${SHADOW_PENUMBRA.toFixed(1)} * f / t);
+    else if (t > 6.0 && f < RANGE * 0.9 && ${SHADOW_PENUMBRA.toFixed(1)} * f / t < pen && realRockNear(p + dir * t, f)) pen = ${SHADOW_PENUMBRA.toFixed(1)} * f / t;
     t += s;
   }
   if (!out_) return 0.0;
-  return clamp(1.0 - rock / uShadowSoft, 0.0, 1.0) * smoothstep(0.0, 1.0, clamp(pen, 0.0, 1.0));
+  // Cuanto más largo el camino hasta el cielo, menos luz (se apaga poco a poco hacia el fondo, sin corte)
+  float reach = 1.0 - smoothstep(L * 0.35, L, t);
+  return clamp(1.0 - rock / uShadowSoft, 0.0, 1.0) * smoothstep(0.0, 1.0, clamp(pen, 0.0, 1.0)) * reach;
+}
+// Sombra de las formaciones de los badlands (arcos, pilares) sobre lo de delante: personajes, props y el suelo.
+// Se mira hacia el sol; la roca de fondo que el punto ya tiene detrás no cuenta (está detrás, no encima).
+float archShadow(vec2 p) {
+  if (uBad < 0.5) return 1.0;
+  vec2 sd = normalize(uSunDir.xy + vec2(0.0, -0.0001));
+  if (sd.y > -0.03) return 1.0;
+  // La formación es una pared al fondo: el sol la atraviesa por sus huecos y proyecta hacia delante su silueta,
+  // desplazada en el ángulo del sol. Sombra = roca de esa pared un poco hacia el sol (igual que los haces de luz).
+  float blk = 0.0;
+  for (int i = 1; i <= 6; i++) blk += occForm(p + sd * float(i) * 8.0);
+  return 1.0 - ${BADLANDS_ARCH_SHADOW.toFixed(2)} * smoothstep(0.15, 0.85, blk / 6.0);
 }
 `;
 
@@ -70,13 +100,30 @@ const MUD_GLSL = `
 uniform vec4 uMudPools[8];
 uniform float uMudCount;
 uniform float uMudWidth;
+float mudNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5), b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5);
+  float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5), d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+// El barro abraza la cubeta: distancia a media elipse bajo el nivel del agua (de orilla a orilla y hasta el fondo),
+// y por encima del nivel solo se extiende un poco por los lados. El borde se deshilacha con ruido (nada de cajas).
 float mudAmount(vec2 q) {
   float m = 0.0;
   for (int k = 0; k < 8; k++) {
     if (float(k) >= uMudCount) break;
     vec4 P = uMudPools[k];
-    vec2 d = max(vec2(P.x - q.x, P.z - 2.0 - q.y), vec2(q.x - P.y, q.y - P.w));
-    m = max(m, 1.0 - length(max(d, 0.0)) / uMudWidth);
+    float cx = (P.x + P.y) * 0.5, hw = max((P.y - P.x) * 0.5, 1.0), top = P.z - 2.0, D = max(P.w - top, 1.0);
+    float dx = q.x - cx, dy = q.y - top, dist;
+    if (dy < 0.0) dist = length(vec2(max(abs(dx) - hw, 0.0), -dy));
+    else {
+      float e = length(vec2(dx / hw, dy / D));
+      vec2 g = vec2(dx / (hw * hw), dy / (D * D)) / max(e, 1e-3);
+      dist = max(e - 1.0, 0.0) / max(length(g), 1e-4);
+    }
+    float n = mudNoise(q * 0.09) * 0.65 + mudNoise(q * 0.23 + 5.0) * 0.35 - 0.5;
+    m = max(m, 1.0 - (dist + n * uMudWidth * 0.9) / uMudWidth);
   }
   return m;
 }
@@ -87,7 +134,8 @@ precision highp float;
 in vec2 vUV;
 uniform sampler2D uField;
 out vec4 fragColor;
-void main() { vec4 t = texture(uField, vUV); fragColor = vec4(t.r, t.g, t.b, 1.0); }   // rojo = borde, verde = bajo la superficie, azul = arena
+// alfa = 1 - formación de badlands (solo sobre la superficie; lo que no está generado queda en 1 = nada)
+void main() { vec4 t = texture(uField, vUV); float form = (t.g * 255.0 - 128.0) / 127.0 * ${FIELD_RANGE.toFixed(1)} < ${BADLANDS_FORM_BELOW.toFixed(1)} ? smoothstep(0.45, 0.55, t.a) : 0.0; fragColor = vec4(t.r, t.g, t.b, 1.0 - form); }   // rojo = borde, verde = bajo la superficie, azul = arena
 `;
 
 // Dibuja el terreno en la GPU. Para cada punto de la pantalla:
@@ -156,9 +204,21 @@ uniform sampler2D uMoss;     // musgo del bioma de setas (alfa del campo = bioma
 uniform float uMossDepth;    // grosor de la capa de musgo en los suelos (píxeles de terreno)
 uniform float uMossGlow;
 uniform sampler2D uMud;      // barro (bordes del agua)
+uniform sampler2D uPumice;   // pumita (losas de los badlands)
+uniform sampler2D uPumiceNormal;
 uniform sampler2D uGrass;    // musgo de la superficie
 uniform float uGrassDepth;
 uniform float uGrassAmount;     // brillo propio del musgo
+uniform vec4 uPrints[16];     // huellas en la arena: x, y (suelo), fuerza
+uniform float uPrintCount;
+uniform vec4 uSwamp[5];
+uniform vec2 uSwampRect;
+float swampAt(float x) {
+  float t = (x - uSwampRect.x) / max(uSwampRect.y, 1.0);
+  int i = clamp(int(floor(t)), 0, 18);
+  float a = uSwamp[i / 4][i % 4], b = uSwamp[(i + 1) / 4][(i + 1) % 4];
+  return mix(a, b, clamp(t - float(i), 0.0, 1.0));
+}
 uniform vec4 uLmRect;
 uniform vec4 uFlash;         // linterna: x, y, ángulo, encendida
 uniform vec4 uFlashTarget;   // a dónde apunta (el ratón): x, y, distancia, alargamiento de la mancha
@@ -298,20 +358,48 @@ vec3 flashBeam(vec2 q) {
   return col * cone * rings * streak * fall * uFlashFx.x;
 }
 
-// Borde del fondo (la pared lejana que asoma sobre la superficie): tan rugoso como el del terreno. Ruido grande,
-// granos de tierra y, en los primeros píxeles, las juntas entre piedras borradas (se ve el cielo por ellas).
+// Borde del fondo (la pared lejana que asoma en las entradas de cueva): una fila de bultos de roca redondeados, de
+// anchura y altura variadas (anclados al mundo). Las cimas llegan a la línea del fondo y entre bulto y bulto se hunde.
+float lumpRow(float x, float W, int seed) {
+  float k0 = floor(x / W);
+  float best = 0.0;
+  for (int o = -1; o <= 1; o++) {
+    float k = k0 + float(o);
+    float c = (k + 0.5) * W + (hash(ivec2(int(k), 977 + seed)) - 0.5) * W * 0.35;
+    float r = W * (0.42 + 0.2 * hash(ivec2(int(k), 311 + seed)));   // separados: entre bulto y bulto hay un hueco
+    float h = 0.45 + 0.55 * hash(ivec2(int(k), 53 + seed));
+    float e = (x - c) / r;
+    if (abs(e) < 1.0) best = max(best, h * sqrt(1.0 - e * e));
+  }
+  return best;
+}
+float bgLumps(float x) {
+  // Bultos grandes y, encima, otros más pequeños (piedras): el borde no es una fila de semicírculos iguales
+  float big = lumpRow(x, ${BG_LUMP_WIDTH.toFixed(1)}, 0);
+  float small = lumpRow(x + 7.0, ${(BG_LUMP_WIDTH * 0.45).toFixed(2)}, 101);
+  return max(big, big * 0.55 + small * 0.5);   // 0..1: 1 = cima de un bulto
+}
 bool bgEdgeCut(float under, vec2 cell, float stone, float unit) {
-  if (under > 3.0 * unit + uChipDepth + 2.0 * uRough * unit) return false;
-  float u = under;
-  if (uRough > 0.0 && uRoughFreq > 0.0) {
-    vec2 p = cell * uRoughFreq + 53.0;
-    u += (vnoise(p) * 0.65 + vnoise(p * 2.3 + 17.0) * 0.35 - 0.5) * 2.0 * uRough * unit;
+  if (under > ${BG_LUMP_DEPTH.toFixed(1)} + 1.0) return false;
+  float x = (cell.x + 0.5) * unit;
+  return under < ${BG_LUMP_DEPTH.toFixed(1)} * (1.0 - bgLumps(x));
+}
+
+// ── Badlands: luz de las formaciones ──
+// Cuanto más roca hay entre el punto y el aire en la dirección del sol, más oscuro; junto al aire, claro.
+// Se miran tres direcciones (la del sol y dos a los lados) para que no salgan rayas.
+float badDepth(vec2 q) {
+  vec2 sd = normalize(uSunDir.xy + vec2(0.0, -0.0001));
+  float best = ${BADLANDS_DEPTH.toFixed(1)};
+  for (int k = -1; k <= 1; k++) {
+    float an = float(k) * 0.6;
+    vec2 d = vec2(sd.x * cos(an) - sd.y * sin(an), sd.x * sin(an) + sd.y * cos(an));
+    for (int i = 1; i <= 14; i++) {
+      float t = float(i) * ${(BADLANDS_DEPTH / 14).toFixed(2)};
+      if (occForm(q + d * t) < 0.5) { best = min(best, t * (k == 0 ? 1.0 : 1.3)); break; }
+    }
   }
-  if (uDirtRough > 0.0 && u < 3.0 * unit) {
-    u += (mix(hash(ivec2(cell) + ivec2(71, 13)), vnoise(cell * 0.45 + 41.0), uDirtClump) - 0.5) * 2.0 * uDirtRough * unit;
-  }
-  if (u <= 0.0) return true;
-  return uChipDepth > 0.0 && u < uChipDepth && stone < uChipCut * (1.0 - u / uChipDepth);
+  return best;
 }
 
 void main() {
@@ -335,10 +423,25 @@ void main() {
     float g0 = mix(hash(ivec2(cell)), vnoise(cell * 0.5 + 11.0), uDirtClump) - 0.5;
     if (t.b + g0 * uSandGrit <= 0.5 && mudA + g0 * uSandGrit <= 0.5) f += (mix(hash(ivec2(cell) + ivec2(23, 61)), vnoise(cell * 0.45 + 3.0), uDirtClump) - 0.5) * 2.0 * uDirtRough * unit;
   }
+  // Huellas en la arena (solo visual): bajo el pie apoyado la arena se hunde, con forma suave
+  if (uPrintCount > 0.0 && t.b > 0.35 && f > -10.0 && f < 6.0) {
+    float wf = 1.0 - smoothstep(2.0, 9.0, -f);   // se apaga suave hacia dentro (sin cortes)
+    for (int k = 0; k < 16; k++) {
+      if (float(k) >= uPrintCount) break;
+      vec4 P = uPrints[k];
+      float dx = abs(q.x - P.x), dy = q.y - P.y;
+      if (dx > ${PRINT_WIDTH.toFixed(1)} || abs(dy) > 10.0) continue;
+      float wy = 1.0 - smoothstep(4.0, 10.0, abs(dy));   // y se apaga suave arriba y abajo
+      float u = dx / ${PRINT_WIDTH.toFixed(1)};
+      float dent = u < 1.0 ? ${PRINT_DEPTH.toFixed(2)} * (0.5 + 0.5 * cos(3.14159 * u)) : 0.0;
+      f += dent * P.z * wf * wy;
+    }
+  }
 
   // Luz del cielo: entra por arriba y se apaga con la profundidad bajo la superficie
   // Luz del sol, del cielo y de la linterna que llega aquí, ya con sombras (del mapa de luz)
   vec3 lm = texture(uLm, (q - uLmRect.xy) / uLmRect.zw).rgb;
+  if (f <= 0.0) lm.r *= archShadow(q);   // suelo y losas a la sombra de los arcos
   vec3 flash = uFlash.w > 0.5 && lm.b > 0.001 ? lm.b * flashBeam(q) : vec3(0.0);
   vec3 spill = uFlash.w > 0.5 && lm.b > 0.001 ? lm.b * flashSpill(q) : vec3(0.0);
   float lod = clamp(log2(max(unit, 1.0)), 0.0, 6.0);
@@ -351,8 +454,11 @@ void main() {
   // Barro (junto al agua): como la arena, con el mismo borde granulado. Es liso: no se le borran píxeles del borde
   bool mud = mudA + grit * uSandGrit > 0.5;
   bool sand = !mud && t.b + grit * uSandGrit > 0.5;
-  vec2 tuv = q / (sand || mud ? vec2(textureSize(uSand, 0)) : vec2(textureSize(uTile, 0)));
-  vec3 nm = sand || mud ? textureLod(uSandNormal, tuv, lod).rgb : textureLod(uNormal, tuv, lod).rgb;
+  bool pumice = f <= 0.0 && under < -${(SURFACE_BG_MARGIN + PUMICE_ABOVE).toFixed(1)};   // losas de los badlands (solo la roca: el fondo es fondo)
+  if (pumice) { mud = false; sand = false; }
+  // La pumita tiene su propio relieve (sus poros quedan hundidos y en sombra, no planos)
+  vec2 tuv = q / (pumice ? vec2(textureSize(uPumice, 0)) : sand || mud ? vec2(textureSize(uSand, 0)) : vec2(textureSize(uTile, 0)));
+  vec3 nm = pumice ? textureLod(uPumiceNormal, tuv, lod).rgb : sand || mud ? textureLod(uSandNormal, tuv, lod).rgb : textureLod(uNormal, tuv, lod).rgb;
   float stone = nm.b;                           // altura en la textura: 1 = centro de piedra, 0 = junta
   bool chipped = !mud && f <= 0.0 && uChipDepth > 0.0 && stone < uChipCut * (1.0 - (-f) / uChipDepth);
 
@@ -377,22 +483,26 @@ void main() {
     float tail = 1.0 - smoothstep(uRockDepth * 0.5, uRockDepth * uRockTail, -f);
     float depth = mix(uRockDeep * tail, 1.0, lit);
     // Tramado solo dentro de la roca (no en la cara iluminada del borde)
-    vec3 albedo = mud ? textureLod(uMud, q / vec2(textureSize(uMud, 0)), lod).rgb
+    vec3 albedo = pumice ? textureLod(uPumice, tuv, lod).rgb
+                : mud ? textureLod(uMud, q / vec2(textureSize(uMud, 0)), lod).rgb
                 : sand ? textureLod(uSand, tuv, lod).rgb : textureLod(uTile, tuv, lod).rgb;
+    if (pumice) depth = max(depth, 0.85);   // la losa es fina: no se apaga hacia dentro como la roca
     // Bioma de musgo: una capa de musgo por todo el borde, con el fondo irregular (más gruesa en los suelos)
     float mossy = 0.0;
-    if (!sand && !mud && t.a > 0.3) {
+    if (!sand && !mud && under > ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.3) {
       float bio = t.a + (hash(ivec2(cell) + ivec2(7, 91)) - 0.5) * 0.3;
       float up = 0.75 + 0.25 * smoothstep(-0.2, 0.6, -edgeN.y);
       float ragged = 0.5 + vnoise(cell * 0.6 + 5.0) * 0.9 + (hash(ivec2(cell) + ivec2(3, 17)) - 0.5) * 0.4;
       if (bio > 0.5 && -f < uMossDepth * unit * up * ragged) { albedo = textureLod(uMoss, q / vec2(textureSize(uMoss, 0)), lod).rgb; mossy = 1.0; }
     }
     // Musgo de la superficie: a manchas, en los suelos a cielo abierto (donde llega la luz del cielo)
-    if (!sand && !mud && mossy < 0.5 && lm.g > 0.3 && uGrassAmount > 0.0) {
+    if (!sand && !mud && mossy < 0.5 && lm.g > 0.3) {
       float patchy = vnoise(q * 0.012 + 41.0) * 0.7 + vnoise(q * 0.05 + 3.0) * 0.3 + (hash(ivec2(cell) + ivec2(11, 5)) - 0.5) * 0.12;
       float up = smoothstep(0.15, 0.6, -edgeN.y);
       float ragged = 0.5 + vnoise(cell * 0.6 + 9.0) * 0.9 + (hash(ivec2(cell) + ivec2(5, 29)) - 0.5) * 0.4;
-      if (patchy > 1.0 - uGrassAmount && -f < uGrassDepth * unit * up * ragged)
+      // En el pantano la hierba lo cubre todo y es más gruesa
+      float sw = smoothstep(0.35, 0.65, swampAt(q.x));
+      if (patchy > 1.0 - mix(uGrassAmount, 1.2, sw) && -f < uGrassDepth * (1.0 + 0.7 * sw) * unit * up * ragged)
         albedo = textureLod(uGrass, q / vec2(textureSize(uGrass, 0)), lod).rgb;
     }
     // El tramado sigue la textura (lo claro de cada piedra aguanta más que las juntas) con algo de azar por píxel
@@ -406,7 +516,9 @@ void main() {
     fragColor.rgb += albedo * uMossGlow * mossy;      // el musgo brilla un poco por sí mismo
     if (uUnlit > 0.5) fragColor = vec4(albedo, 1.0);
   }
-  else if (under > 0.0 && !bgEdgeCut(under, cell, stone, unit)) {
+  // Fondo: el de las cuevas y, sobre la superficie, las formaciones de los badlands (van en el canal del musgo)
+  // (la formación sigue un poco por debajo de la superficie: así se junta con el fondo de las cuevas, sin corte)
+  else if ((under > 0.0 && !bgEdgeCut(under, cell, stone, unit)) || (under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5)) {
     // El fondo de la cueva se oscurece junto a las paredes (sombra de contacto), así tiene profundidad
     float ao = mix(uCaveShadow, 1.0, smoothstep(0.0, uCaveShadowWidth, f));
     // El fondo es una pared de roca lejana: su textura, más oscura y con poco relieve. Así la linterna ilumina una
@@ -421,9 +533,15 @@ void main() {
     vec3 flashBg = uFlash.w > 0.5 && lm.b > 0.001 ? lm.b * flashSpot(q) : vec3(0.0);
     flashBg += flash * uFlashSpot.y * (1.0 - smoothstep(uFlashTarget.z * 0.85, uFlashTarget.z, length(fd))) + spill;
     fragColor = vec4(alb * steps(shade(Nb, q, lm, f) * ao + flashBg * fndl * 1.4 * ao) + haze * uCave, 1.0);
+    if (uBad > 0.5 && under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5) {
+      float l = 1.0 - badDepth(q) / ${BADLANDS_DEPTH.toFixed(1)};
+      fragColor.rgb *= mix(${BADLANDS_DEEP.toFixed(2)}, ${BADLANDS_EDGE.toFixed(2)}, floor(l * 4.0 + 0.5) / 4.0);   // por bandas (pixel art)
+    }
     if (uUnlit > 0.5) fragColor = vec4(alb * 0.6, 1.0);   // el fondo de cueva algo más oscuro, para distinguirlo de la roca
   }
-  else fragColor = vec4(0.0);
+  else {
+    fragColor = vec4(0.0);
+  }
 }
 `;
 
@@ -482,6 +600,7 @@ uniform float uShadowSoft;
 uniform vec4 uLmRect;
 uniform float uLightCount;
 uniform vec4 uLights[MAX_LIGHTS];
+uniform vec3 uSunDir;
 out vec4 fragColor;
 const float RANGE = ${FIELD_RANGE.toFixed(1)};
 ${SHADOW_GLSL}
@@ -506,12 +625,15 @@ const float RANGE = ${FIELD_RANGE.toFixed(1)};
 in vec2 vTextureCoord;
 uniform sampler2D uTexture;
 uniform sampler2D uOcc;
+uniform vec4 uPrints[16];
+uniform float uPrintCount;
 uniform vec4 uOccRect;
 uniform float uUnlit;
-uniform float uEmissive;        // 1 = brilla: no recibe luz (setas...)
+uniform float uEmissive;        // brillo propio mínimo (setas...): reciben luz como todo, pero nunca bajan de esto
 uniform float uSSS;             // subsurface scattering (plantas): cuánta luz las atraviesa
 uniform float uHighlightOnly;   // 1 = las normales solo añaden brillos (el personaje)
 uniform float uDome;            // > 0 = relieve de cúpula (criaturas): la altura es la opacidad media en un radio
+uniform float uDomeR;           // separación entre anillos de esa media (2 = cochinillas; más para bichos grandes)
 const float SPRITE_RELIEF = ${SPRITE_RELIEF.toFixed(2)};
 const vec3 SSS_TINT = vec3(${SSS_TINT.map((v) => v.toFixed(3)).join(', ')});
 uniform sampler2D uNormal;      // relieve de la roca (azul = altura de la piedra), para las muescas del borde
@@ -530,6 +652,7 @@ uniform vec4 uOutputFrame;
 uniform sampler2D uLm;
 uniform sampler2D uLm2;
 uniform vec2 uView;
+uniform float uZoom;
 uniform vec4 uLmRect;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
@@ -612,10 +735,26 @@ void spriteLight(vec3 N, bool plain, vec2 w, vec3 lm, vec3 lm2, out vec3 light, 
     }
   }
 }
+uniform float uBad;
+float occForm(vec2 p) { return 1.0 - texture(uOcc, (p - uOccRect.xy) / uOccRect.zw).a; }
+// Sombra de las formaciones de los badlands (arcos, pilares) sobre lo de delante: personajes, props y el suelo.
+// Se mira hacia el sol; la roca de fondo que el punto ya tiene detrás no cuenta (está detrás, no encima).
+float archShadow(vec2 p) {
+  if (uBad < 0.5) return 1.0;
+  vec2 sd = normalize(uSunDir.xy + vec2(0.0, -0.0001));
+  if (sd.y > -0.03) return 1.0;
+  // La formación es una pared al fondo: el sol la atraviesa por sus huecos y proyecta hacia delante su silueta,
+  // desplazada en el ángulo del sol. Sombra = roca de esa pared un poco hacia el sol (igual que los haces de luz).
+  float blk = 0.0;
+  for (int i = 1; i <= 6; i++) blk += occForm(p + sd * float(i) * 8.0);
+  return 1.0 - ${BADLANDS_ARCH_SHADOW.toFixed(2)} * smoothstep(0.15, 0.85, blk / 6.0);
+}
+
 void main() {
-  vec4 c = texture(uTexture, vTextureCoord);
+  // El píxel exacto de la capa (sin interpolar): si cae justo entre dos, no depende del redondeo de cada fotograma
+  vec4 c = texelFetch(uTexture, ivec2(floor(vTextureCoord * uInputSize.xy + 0.25)), 0);
   if (c.a <= 0.0) { fragColor = c; return; }
-  vec2 w = vTextureCoord * uInputSize.xy + uOutputFrame.xy + uView;
+  vec2 w = (vTextureCoord * uInputSize.xy + uOutputFrame.xy) * uZoom + uView;
   // Los sprites van detrás del terreno: lo que cae dentro de la roca no se dibuja (el fondo de cueva sí queda detrás).
   // Se mira el mismo píxel de terreno que pinta el terreno, con su borde granulado y sus muescas (donde el terreno
   // borra las juntas de las piedras y deja ver lo de detrás, el sprite también se ve).
@@ -624,7 +763,22 @@ void main() {
   vec2 q = (cell + 0.5) * unit;
   vec4 oc = texture(uOcc, (q - uOccRect.xy) / uOccRect.zw);
   float rock = (oc.r * 255.0 - 128.0) / 127.0 * RANGE;
-  if (rock < 3.0 * unit) {
+  // (las huellas de la arena, igual que en el terreno: lo que cae en el hoyo se ve)
+  if (uPrintCount > 0.0 && oc.b > 0.35 && rock > -10.0 && rock < 6.0) {
+    float wf = 1.0 - smoothstep(2.0, 9.0, -rock);
+    for (int k = 0; k < 16; k++) {
+      if (float(k) >= uPrintCount) break;
+      vec4 P = uPrints[k];
+      float dx = abs(q.x - P.x), dy = q.y - P.y;
+      if (dx > ${PRINT_WIDTH.toFixed(1)} || abs(dy) > 10.0) continue;
+      float wy = 1.0 - smoothstep(4.0, 10.0, abs(dy));   // y se apaga suave arriba y abajo
+      float u = dx / ${PRINT_WIDTH.toFixed(1)};
+      rock += (u < 1.0 ? ${PRINT_DEPTH.toFixed(2)} * (0.5 + 0.5 * cos(3.14159 * u)) : 0.0) * P.z * wf * wy;
+    }
+  }
+  // La pumita es una plataforma que se atraviesa: el jugador y lo demás quedan por delante de ella
+  bool pumiceHere = (oc.g * 255.0 - 128.0) / 127.0 * RANGE < -${(SURFACE_BG_MARGIN + PUMICE_ABOVE).toFixed(1)};
+  if (rock < 3.0 * unit && !pumiceHere) {
     float grit = mix(hash(ivec2(cell)), vnoise(cell * 0.35 + 31.0), uSandClump) - 0.5;
     float mudA = uMudCount > 0.0 ? mudAmount(q) : 0.0;
     bool mud = mudA + grit * uSandGrit > 0.5;
@@ -644,7 +798,7 @@ void main() {
       if (!chipped) { fragColor = vec4(0.0); return; }
     }
   }
-  if (uUnlit > 0.5 || uEmissive > 0.5) { fragColor = c; return; }
+  if (uUnlit > 0.5) { fragColor = c; return; }
   // Normal simulada, como el mapa de normales del terreno: la altura sale de la forma del sprite (el borde baja, como un
   // bisel) y del brillo del dibujo (lo claro sobresale). Se mide en la imagen ya dibujada, así vale para todo:
   // girados, reflejados o doblados por el viento.
@@ -662,12 +816,23 @@ void main() {
     for (int k = 0; k < 12; k++) {
       float an = float(k) * 0.5236;
       vec2 d = vec2(cos(an), sin(an));
-      for (int r = 1; r <= 3; r++) dg += d * texture(uTexture, vTextureCoord + d * tx * float(r) * 2.0).a / float(r);
+      // (los bichos grandes miden con más anillos y más separados: la cúpula es de su tamaño, no solo del borde)
+      int rings = uDomeR > 3.0 ? 5 : 3;
+      for (int r = 1; r <= rings; r++) {
+        vec2 sc = vTextureCoord + d * tx * float(r) * uDomeR;
+        // Fuera de la imagen (más allá del borde de la pantalla) no se sabe qué hay: se supone que el bicho sigue igual.
+        // Si contase como vacío, la luz cambiaría al acercarse al borde
+        vec2 sp = sc * uInputSize.xy;
+        bool inside = sp.x >= 0.5 && sp.y >= 0.5 && sp.x <= uOutputFrame.z - 0.5 && sp.y <= uOutputFrame.w - 0.5;
+        float a = inside ? texture(uTexture, sc).a : c.a;
+        dg += d * a / (uDomeR > 3.0 ? 2.2 : float(r));
+      }
     }
     N = normalize(vec3(-dg * uDome * 0.35 - grad * SPRITE_RELIEF * 0.6, 1.0));
   }
   vec2 uv = (w - uLmRect.xy) / uLmRect.zw;
   vec3 lm = texture(uLm, uv).rgb;
+  lm.r *= archShadow(w);   // a la sombra de los arcos de los badlands
   vec3 lm2 = texture(uLm2, uv).rgb;
   // Personaje: las normales solo suman brillos (nada de sombras: así no parece de plástico)
   vec3 light, through;
@@ -688,6 +853,104 @@ void main() {
     float thin = 1.0 - around / 8.0;
     light += through * SSS_TINT * (0.25 + thin) * uSSS;
   }
+  if (uEmissive > 0.0) light = max(light, vec3(uEmissive));
   fragColor = vec4(c.rgb * steps(light), c.a);
+}
+`;
+
+// Haces de sol de los badlands: una capa propia entre el terreno y los sprites, que aclara hacia el color de la luz
+// (mezcla normal premultiplicada: con alfa 0 la cadena de después descarta el color). Sale donde el sol entra por un hueco de una formación (ver badShaft), sobre el aire y la roca
+// de fondo; no sobre el terreno de delante ni en las cuevas.
+export const SHAFT_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 vTextureCoord;
+out vec4 fragColor;
+uniform sampler2D uOcc;
+uniform vec4 uOccRect;
+uniform vec4 uInputSize;
+uniform vec4 uOutputFrame;
+uniform vec2 uView;
+uniform float uZoom;
+uniform float uBad;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+float occForm(vec2 p) { return 1.0 - texture(uOcc, (p - uOccRect.xy) / uOccRect.zw).a; }
+// ¿En sombra de una formación? (1 = sí). Más barato que archShadow: pasos más largos (solo para los haces)
+float archDark(vec2 p, vec2 sd) {
+  float blk = 0.0;                                 // (la misma regla que archShadow, con pasos algo más largos)
+  for (int i = 0; i < 60; i++) blk += step(0.5, occForm(p + sd * float(i) * 4.0));
+  return smoothstep(0.0, 2.0, blk);
+}
+// Haz de sol por un hueco: el punto está al sol pero a los dos lados (de través al sol) hay sombra de la formación.
+// Así solo brilla la luz que entra por arcos y ventanas, no el borde de cualquier sombra. 0..1
+float badShaft(vec2 p) {
+  if (uBad < 0.5) return 0.0;
+  vec2 sd = normalize(uSunDir.xy + vec2(0.0, -0.0001));
+  if (sd.y > -0.03) return 0.0;
+  vec2 pr = vec2(-sd.y, sd.x);
+  // Al sol, con el borde suave (se mira también un poco a cada lado: el haz se apaga en escalones, no de golpe)
+  float lit = 1.0 - (archDark(p, sd) + archDark(p + pr * 10.0, sd) + archDark(p - pr * 10.0, sd)
+    + archDark(p + pr * 22.0, sd) + archDark(p - pr * 22.0, sd)) / 5.0;
+  if (lit <= 0.0) return 0.0;
+  float a = 0.0, b = 0.0;
+  for (int k = 1; k <= 3; k++) {
+    float d = float(k * k) * 22.0;                 // 22, 88, 198 px a cada lado
+    a = max(a, archDark(p + pr * d, sd));
+    b = max(b, archDark(p - pr * d, sd));
+  }
+  return lit * a * b;
+}
+// ¿Este punto de aire está en un hueco de la formación? (roca a los dos lados, de través al sol)
+float aperture(vec2 p, vec2 pr) {
+  if (occForm(p) > 0.5) return 0.0;
+  float l = 0.0, r = 0.0;
+  for (int k = 1; k <= 8; k++) {
+    float d = float(k) * 22.0;                     // hasta 176 px a cada lado: huecos de arco de hasta ~350 px
+    l = max(l, step(0.5, occForm(p + pr * d)));
+    r = max(r, step(0.5, occForm(p - pr * d)));
+  }
+  return l * r;
+}
+// Godrays (como GPU Gems 3, cap. 13, pero con el sol en el infinito: líneas paralelas en su ángulo, no un abanico).
+// Desde el punto se avanza hacia el sol sumando, con atenuación, la luz de los huecos por los que pasa el rayo. Solo
+// si el rayo llega al sol sin cruzar roca (sí o no). Así el haz nace en el boquete y se apaga al alejarse de él.
+float godRay(vec2 p) {
+  vec2 sd = normalize(uSunDir.xy + vec2(0.0, -0.0001));
+  if (sd.y > -0.03) return 0.0;
+  for (int i = 0; i < 60; i++) if (occForm(p + sd * float(i) * 4.0) > 0.5) return 0.0;   // tapado: sombra
+  vec2 pr = vec2(-sd.y, sd.x);
+  float sum = 0.0, wsum = 0.0, dec = 1.0;
+  for (int i = 0; i < 20; i++) {
+    sum += dec * aperture(p + sd * float(i) * 12.0, pr);
+    wsum += dec;
+    dec *= 0.92;
+  }
+  return sum / wsum;
+}
+void main() {
+  fragColor = vec4(0.0);
+  if (uBad < 0.5) return;
+  vec2 w = floor((vTextureCoord * uInputSize.xy + uOutputFrame.xy) * uZoom + uView) + 0.5;
+  vec4 oc = texture(uOcc, (w - uOccRect.xy) / uOccRect.zw);
+  if ((oc.r * 255.0 - 128.0) / 127.0 * ${FIELD_RANGE.toFixed(1)} <= 0.0) return;                         // terreno de delante
+  if ((oc.g * 255.0 - 128.0) / 127.0 * ${FIELD_RANGE.toFixed(1)} > ${BADLANDS_FORM_BELOW.toFixed(1)}) return;   // cuevas
+  // Haz: los huecos de la pared proyectados hacia delante en el ángulo del sol (la misma proyección que la sombra),
+  // más fuerte junto al boquete y apagándose al alejarse de él
+  vec2 sd = normalize(uSunDir.xy + vec2(0.0, -0.0001));
+  if (sd.y > -0.03) return;
+  vec2 pr = vec2(-sd.y, sd.x);
+  float sum = 0.0, wsum = 0.0, dec = 1.0;
+  for (int i = 1; i <= 12; i++) {
+    sum += dec * aperture(w + sd * float(i) * 8.0, pr);
+    wsum += dec; dec *= 0.9;
+  }
+  float s = smoothstep(0.1, 0.7, sum / wsum);
+  vec3 c = uSunColor / max(max(uSunColor.r, uSunColor.g), max(uSunColor.b, 1e-3));
+  // Cielo dinámico: el color sale de la luz de ese momento. De día, sol: cálido y más fuerte. De noche, luna (la luz
+  // tenue del cielo nocturno): fría y más floja, pero el haz sigue ahí
+  float sun = max(max(uSunColor.r, uSunColor.g), uSunColor.b);
+  float day = smoothstep(0.2, 0.8, sun);
+  float a = ${BADLANDS_SHAFT.toFixed(2)} * s * mix(0.45, 1.0, day);   // (premultiplicado: aclara hacia el color de la luz)
+  fragColor = vec4(mix(c, vec3(1.0), 0.25) * mix(vec3(0.85, 0.92, 1.0), vec3(1.0, 0.95, 0.75), day) * a, a);
 }
 `;

@@ -2,12 +2,11 @@ import { World } from './world/world';
 import { Tile } from './world/tiles';
 import {
   PLAYER_SPEED, RUN_SPEED_MULT, RUN_MAX_SLOPE, PLAYER_ACCEL, PLAYER_AIR_ACCEL, PLAYER_FRICTION, GRAVITY, JUMP_SPEED, JUMP_HORIZONTAL, MAX_FALL_SPEED,
-  PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_CROUCH_HEIGHT, PLAYER_CROUCH_SPEED, SLOPE_SLOWDOWN, SLOPE_SPEED_MIN, PLAYER_STEP_UP,
+  PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_CROUCH_HEIGHT, PLAYER_CROUCH_MIN, PLAYER_CROUCH_SPEED, SLOPE_SLOWDOWN, SLOPE_SPEED_MIN, PLAYER_STEP_UP, PLATFORM_DROP_TIME, PLAYER_AIR_STEP, PLAYER_CORNER_NUDGE,
   PLAYER_LEDGE, PLAYER_STEP_DOWN, JUMP_MIN_HEADROOM,
   STUMBLE_AT, BALANCE_RECOVER, STUMBLE_SLOPE, STUMBLE_SLOPE_RATE, STUMBLE_LAND_VY, STUMBLE_LAND_RANGE,
   STUMBLE_HIT_SPEED, STUMBLE_HIT_RANGE, STUMBLE_STEP, STUMBLE_TIME, STUMBLE_SPEED_LOSS,
-  LEDGE_REACH_UP, LEDGE_REACH_DOWN, LEDGE_HANG_DROP, LEDGE_MIN_DROP, LEDGE_CLIMB_TIME, LEDGE_SLIP_TIME, LEDGE_COMMIT, LEDGE_ENABLED, JET_ACCEL, JET_BRAKE, JET_SIDE_ACCEL, JET_MAX_RISE, JET_MAX_SIDE, JET_SPOOL, LEDGE_REGRAB,
-} from './config';
+  LEDGE_REACH_UP, LEDGE_REACH_DOWN, LEDGE_HANG_DROP, LEDGE_MIN_DROP, LEDGE_CLIMB_TIME, LEDGE_SLIP_TIME, LEDGE_COMMIT, LEDGE_ENABLED, JET_ACCEL, JET_BRAKE, JET_SIDE_ACCEL, JET_MAX_RISE, JET_MAX_SIDE, JET_SPOOL, LEDGE_REGRAB, RAGDOLL_FALL_VY, RAGDOLL_TIME, RAGDOLL_GETUP } from './config';
 import { BodyState } from './character';
 
 // El cuerpo físico: una caja que anda y salta por el terreno. No sabe nada del dibujo (eso es character.ts).
@@ -30,6 +29,7 @@ export class Player implements BodyState {
   height = PLAYER_HEIGHT;
   /** 0 = de pie, 1 = agachado del todo */
   crouch = 0;
+  private dropT = 0;           // atravesando una plataforma hacia abajo (s que quedan)
   /** ¿quiere correr? (shift + dirección, en el suelo; en el aire se mantiene) */
   running = false;
   /** pendiente del suelo bajo los pies (suavizada): 0 = llano, 1 = 45°. Positiva = baja hacia la derecha */
@@ -66,12 +66,16 @@ export class Player implements BodyState {
    * Lo que ve el dibujo: la misma caja, pero con la parte de píxel que aún no se ha movido. Así el personaje se
    * desliza suave aunque la caja salte de píxel en píxel. La colisión no usa esto nunca.
    */
+  knockT = 0; knockVx = 0; knockVy = 0; knockId = 0;   // tumbado (ragdoll): tiempo que le queda y golpe con el que cayó
+  get knocked() { return this.knockT > 0; }
+
   view(): BodyState {
     const v = this.visual;
     v.x = this.x + this.remX; v.y = this.y; v.vx = this.vx; v.vy = this.vy;
     v.onGround = this.onGround; v.facing = this.facing; v.crouch = this.crouch; v.run = this.running;
     v.stumble = this.stumbleWeight();
     v.jet = this.jetting ? 1 : 0; v.jetX = this.jetX;
+    v.knock = this.knockT > RAGDOLL_GETUP ? { id: this.knockId, t: this.knockT, vx: this.knockVx, vy: this.knockVy } : null;
     const L = this.grab;
     if (L && L.climb >= LEDGE_COMMIT) { v.onGround = true; v.vx = this.climbVx; }   // ya pisa el borde: el dibujo anda
     v.ledge = L ? { x: L.dir > 0 ? L.wx : L.wx + 1, y: L.top, dir: L.dir, climb: L.climb, pull: this.pulling } : null;
@@ -86,9 +90,20 @@ export class Player implements BodyState {
     window.addEventListener('blur', () => this.keys.clear());
   }
 
-  /** ¿El píxel (px, py) es roca? Se mira su centro. */
+  /** ¿El píxel (px, py) es roca? Se mira su centro. La pumita no cuenta: es plataforma (ver platform). */
   private solid(px: number, py: number) {
-    return this.world.getTile(px + 0.5, py + 0.5) !== Tile.Air;
+    const t = this.world.getTile(px + 0.5, py + 0.5);
+    return t !== Tile.Air && t !== Tile.Pumice;
+  }
+
+  /**
+   * ¿El píxel (px, py) es la cara de arriba de una losa de pumita? Plataforma como en Terraria, pero solo su superficie:
+   * frena los pies y nada más (ni cabeza ni costados). Como el interior de la losa no cuenta, nunca se puede quedar
+   * metido dentro ni engancharse con su borde: se atraviesa desde abajo y de lado, y con S se baja a través de ella.
+   */
+  private platform(px: number, py: number) {
+    if (this.dropT > 0) return false;
+    return this.world.getTile(px + 0.5, py + 0.5) === Tile.Pumice && this.world.getTile(px + 0.5, py - 0.5) !== Tile.Pumice;
   }
 
   /**
@@ -96,9 +111,14 @@ export class Player implements BodyState {
    * Basta con el contorno porque la caja solo se mueve de 1 en 1 píxel desde un sitio libre:
    * nada puede llegar a su interior sin cruzar antes el borde.
    */
-  private collides(x: number, y: number, h = this.height): boolean {
+  /** plat: cuántas filas de abajo de la caja frenan en la pumita (0 = la atraviesa; 1 = solo los pies, para caer y
+   *  aterrizar; más = andando, para subir sus cuestas aunque suban más de un píxel por columna) */
+  private collides(x: number, y: number, h = this.height, plat = 0): boolean {
     const l = x - PLAYER_WIDTH / 2, r = l + PLAYER_WIDTH - 1, t = y - h, b = y - 1;
-    for (let px = l; px <= r; px++) if (this.solid(px, t) || this.solid(px, b)) return true;
+    for (let px = l; px <= r; px++) {
+      if (this.solid(px, t) || this.solid(px, b)) return true;
+      for (let d = 0; d < plat; d++) if (this.platform(px, b - d)) return true;
+    }
     for (let py = t + 1; py < b; py++) if (this.solid(l, py) || this.solid(r, py)) return true;
     return false;
   }
@@ -130,25 +150,34 @@ export class Player implements BodyState {
   /** Altura del suelo en la columna x (solo para medir la pendiente, no mueve nada) */
   private groundY(x: number): number {
     let y = this.y - 14, n = 0;
-    while (this.solid(x, y) && n < 30) { y -= 1; n++; }
-    for (let m = 0; m < 60 && !this.solid(x, y); m++) y += 1;
+    const g = (py: number) => this.solid(x, py) || this.platform(x, py);
+    while (g(y) && n < 30) { y -= 1; n++; }
+    for (let m = 0; m < 60 && !g(y); m++) y += 1;
     return y;
   }
 
   /** Mueve en horizontal píxel a píxel. Si choca, intenta subir (cuesta o escalón); si no puede, se para. */
+  /** Tumbado: la caja sigue al cuerpo del ragdoll (así la cámara lo sigue y se levanta donde quedó) */
+  slideTo(x: number) {
+    const dx = x - (this.x + this.remX);
+    if (Math.abs(dx) > 0.5) this.moveX(Math.max(-6, Math.min(6, dx)));
+  }
+
   private moveX(amount: number) {
     this.remX += amount;
     let n = Math.trunc(this.remX);
     this.remX -= n;
     const dir = Math.sign(n);
-    const maxUp = this.onGround ? Math.max(PLAYER_STEP_UP, PLAYER_LEDGE) : PLAYER_STEP_UP;
+    // En el aire también se perdona rozar una esquina con los pies: se sube por encima en vez de quedarse enganchado
+    const maxUp = this.onGround ? Math.max(PLAYER_STEP_UP, PLAYER_LEDGE) : Math.max(PLAYER_STEP_UP, PLAYER_AIR_STEP);
+    const plat = this.vy < 0 ? 0 : this.onGround ? PLAYER_STEP_UP + 1 : 1;   // subiendo (saltando a través de una losa) no se pisa
     while (n !== 0) {
-      if (!this.collides(this.x + dir, this.y)) { this.x += dir; n -= dir; continue; }
+      if (!this.collides(this.x + dir, this.y, this.height, plat)) { this.x += dir; n -= dir; continue; }
       // Subir: se sube 1 píxel cada vez (comprobando que cabe) y desde ahí se prueba el paso de lado
       let moved = false, climbed = 0;
       for (let up = 1; up <= maxUp; up++) {
         if (this.collides(this.x, this.y - up)) break;              // techo: no se puede subir más
-        if (!this.collides(this.x + dir, this.y - up)) { this.x += dir; this.y -= up; moved = true; climbed = up; break; }
+        if (!this.collides(this.x + dir, this.y - up, this.height, plat)) { this.x += dir; this.y -= up; moved = true; climbed = up; break; }
       }
       if (!moved) {
         // Chocar contra la roca yendo rápido desequilibra
@@ -168,7 +197,18 @@ export class Player implements BodyState {
     this.remY -= n;
     const dir = Math.sign(n);
     while (n !== 0) {
-      if (this.collides(this.x, this.y + dir)) { this.vy = 0; this.remY = 0; return; }
+      if (this.collides(this.x, this.y + dir, this.height, dir > 0 ? 1 : 0)) {
+        // Subiendo, si solo roza la esquina de un techo con la cabeza, se aparta un poco a un lado y sigue
+        let slid = false;
+        if (dir < 0) {
+          for (let s = 1; s <= PLAYER_CORNER_NUDGE && !slid; s++) {
+            for (const side of [1, -1]) {
+              if (!this.collides(this.x + side * s, this.y) && !this.collides(this.x + side * s, this.y + dir)) { this.x += side * s; slid = true; break; }
+            }
+          }
+        }
+        if (!slid) { this.vy = 0; this.remY = 0; return; }
+      }
       this.y += dir;
       n -= dir;
     }
@@ -330,7 +370,7 @@ export class Player implements BodyState {
     this.vx = this.vy = 0;
     if (u >= 1) {
       this.x = L.x1; this.y = L.y1; this.height = L.h1;
-      this.crouch = (PLAYER_HEIGHT - this.height) / (PLAYER_HEIGHT - PLAYER_CROUCH_HEIGHT);
+      this.crouch = (PLAYER_HEIGHT - this.height) / (PLAYER_HEIGHT - PLAYER_CROUCH_MIN);
       this.onGround = true;
       this.grab = null;
       return false;
@@ -349,10 +389,13 @@ export class Player implements BodyState {
   update(dt: number, controlled: boolean) {
     if (!this.spawned) { this.spawned = this.spawn(); if (!this.spawned) return; }
     dt = Math.min(dt, 1 / 30);
+    // Tumbado por una caída fuerte: sin control hasta que se levanta
+    if (this.knockT > 0) { this.knockT = Math.max(0, this.knockT - dt); controlled = false; this.vx *= Math.exp(-dt * 5); }
     const k = this.keys;
     const dirIn = controlled ? ((k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0)) : 0;
     const jumpIn = controlled && (k.has('Space') || k.has('KeyW') || k.has('ArrowUp'));
     this.regrab = Math.max(0, this.regrab - dt);
+    this.dropT = Math.max(0, this.dropT - dt);
     if (this.grab) {
       const downIn = controlled && (k.has('KeyS') || k.has('ArrowDown'));
       if (this.updateLedge(dt, dirIn, jumpIn, downIn)) { this.onGround = false; return; }
@@ -363,14 +406,34 @@ export class Player implements BodyState {
     // Agacharse con S (mientras se mantiene). Al soltarla se levanta solo hasta donde quepa: bajo un techo bajo se
     // queda tan agachado como haga falta. Encoger nunca choca; crecer va píxel a píxel y solo si la fila de arriba está libre.
     const wantCrouch = controlled && (k.has('KeyS') || k.has('ArrowDown'));
-    const goal = wantCrouch ? PLAYER_CROUCH_HEIGHT : PLAYER_HEIGHT;
+    // De pie sobre una plataforma de pumita, S la atraviesa hacia abajo
+    if (wantCrouch && this.onGround && this.dropT <= 0) {
+      const hw = PLAYER_WIDTH / 2;
+      let plat = false, rock = false;
+      for (let px = this.x - hw; px < this.x + hw; px++) {
+        const t = this.world.getTile(px + 0.5, this.y + 0.5);
+        if (t === Tile.Pumice) plat = true; else if (t !== Tile.Air) rock = true;
+      }
+      if (plat && !rock) { this.dropT = PLATFORM_DROP_TIME; this.onGround = false; }
+    }
+    // Sin S, se levanta solo si cabe de pie del todo: bajo un techo bajo sigue agachado (y lento) hasta salir de él
+    const fitsStanding = this.height >= PLAYER_HEIGHT || !this.collides(this.x, this.y, PLAYER_HEIGHT);
+    // Agachado adaptativo: lo normal (PLAYER_CROUCH_HEIGHT) en espacio abierto; si el techo de aquí o el de justo
+    // delante es más bajo, baja lo que haga falta (hasta PLAYER_CROUCH_MIN)
+    let goal = PLAYER_HEIGHT;
+    if (wantCrouch || !fitsStanding) {
+      const hw = PLAYER_WIDTH / 2, fwd = dirIn !== 0 ? dirIn : this.facing;
+      const room = Math.min(this.headroom(this.x - hw), this.headroom(this.x), this.headroom(this.x + hw - 1),
+        this.headroom(this.x + fwd * (hw + 3)), this.headroom(this.x + fwd * (hw + 9)));
+      goal = Math.max(PLAYER_CROUCH_MIN, Math.min(PLAYER_CROUCH_HEIGHT, Math.floor(room) - 2));
+    }
     const rate = Math.max(1, Math.round(220 * dt));
     for (let i = 0; i < rate; i++) {
       if (this.height > goal) this.height--;
       else if (this.height < goal && !this.collides(this.x, this.y, this.height + 1)) this.height++;
       else break;
     }
-    this.crouch = (PLAYER_HEIGHT - this.height) / (PLAYER_HEIGHT - PLAYER_CROUCH_HEIGHT);
+    this.crouch = (PLAYER_HEIGHT - this.height) / (PLAYER_HEIGHT - PLAYER_CROUCH_MIN);
 
     // En cuestas se anda más despacio
     if (this.onGround) {
@@ -418,9 +481,9 @@ export class Player implements BodyState {
     }
 
     // Bajadas: se queda pegado al suelo bajando píxel a píxel (si en STEP_DOWN no hay suelo, empieza a caer)
-    if (wasGround && !jumped && this.vy >= 0 && !this.collides(this.x, this.y + 1)) {
+    if (wasGround && !jumped && this.vy >= 0 && !this.collides(this.x, this.y + 1, this.height, 1)) {
       let d = 1;
-      while (d <= PLAYER_STEP_DOWN && !this.collides(this.x, this.y + d)) d++;
+      while (d <= PLAYER_STEP_DOWN && !this.collides(this.x, this.y + d, this.height, 1)) d++;
       if (d <= PLAYER_STEP_DOWN) {
         this.y += d - 1;
         if (this.running && d - 1 > STUMBLE_STEP) this.balance += (d - 1 - STUMBLE_STEP) * 0.08;
@@ -448,7 +511,7 @@ export class Player implements BodyState {
     this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
     const fallSpeed = this.vy;
     this.moveY(this.vy * dt);
-    this.onGround = this.vy >= 0 && this.collides(this.x, this.y + 1);
+    this.onGround = this.vy >= 0 && this.collides(this.x, this.y + 1, this.height, 1);
     if (this.onGround) { this.vy = 0; this.remY = 0; }
 
     // Caerse andando por un borde: se agarra a él (corriendo no: así se puede saltar al vacío a propósito)
@@ -466,6 +529,7 @@ export class Player implements BodyState {
 
     // Aterrizar fuerte desequilibra (corriendo, más)
     if (!wasGround && this.onGround) {
+      if (fallSpeed >= RAGDOLL_FALL_VY && !this.grab) { this.knockT = RAGDOLL_TIME + RAGDOLL_GETUP; this.knockVy = fallSpeed; this.knockVx = this.vx; this.knockId++; }
       this.balance += Math.max(0, fallSpeed - STUMBLE_LAND_VY) / STUMBLE_LAND_RANGE * (this.running ? 1.6 : 1);
     }
     // Se recupera solo; si pasa del límite, tropieza: pierde velocidad y se queda medio equilibrado
