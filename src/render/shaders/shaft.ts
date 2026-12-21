@@ -1,9 +1,9 @@
-import { HEADER, MAPS, LIGHT_UNIFORMS, SHAFT } from './common';
+import { HEADER, MAPS, LIGHT_UNIFORMS } from './common';
 import { BADLANDS_SHAFT } from '../../config';
 
-// Haces de luz (godrays) en el aire: el polvo iluminado sobre el cielo. Una capa entre el terreno y los sprites, con
-// mezcla premultiplicada (con alfa 0 la cadena de filtros de después descarta el color). Donde hay fondo detrás (pared
-// de los badlands, fondo de cueva) no se pinta aquí: esa luz la pone el shader del terreno, con el relieve de la pared.
+// Haces de luz (godrays): el polvo del aire iluminado por el haz, a lo largo de todo el haz (sobre el cielo y sobre la
+// pared). Una capa entre el terreno y los sprites, con mezcla premultiplicada (con alfa 0 la cadena de filtros de
+// después descarta el color). La luz que el haz echa sobre la pared, con su relieve, la pone el shader del terreno.
 export const SHAFT_FRAGMENT = HEADER + `
 in vec2 vTextureCoord;
 out vec4 fragColor;
@@ -11,17 +11,14 @@ uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
 uniform vec2 uView;
 uniform float uZoom;
-${MAPS}${LIGHT_UNIFORMS}${SHAFT}
+${MAPS}${LIGHT_UNIFORMS}
 void main() {
   fragColor = vec4(0.0);
   vec2 w = floor((vTextureCoord * uInputSize.xy + uOutputFrame.xy) * uZoom + uView) + 0.5;
-  vec4 oc = occAt(w);
-  float under = decodeField(oc.g);
-  if (decodeField(oc.r) <= 0.0 || under > 0.0 || occForm(w) > 0.5) return;   // terreno de delante o fondo detrás
-  float s = shaftAt(w, under);
-  if (s <= 0.0) return;
+  if (occ(w) <= 0.0) return;                     // terreno de delante
+  float s = shaftAt(w);
   // Por tonos (pixel art, como el resto de la luz) en vez de un degradado liso
-  s = floor(s * 4.0 + 0.5) / 4.0;
+  s = floor(s * 5.0 + 0.5) / 5.0;
   if (s <= 0.0) return;
   // Color de la luz principal, saturado (cálido de día, frío de noche con la luna), sin mezclar con blanco
   vec3 c = uSunColor / max(max(uSunColor.r, uSunColor.g), max(uSunColor.b, 1e-3));

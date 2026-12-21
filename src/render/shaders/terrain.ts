@@ -1,5 +1,5 @@
 import { FIELD_RANGE } from '../../world/gen/generator';
-import { HEADER, LIB, EDGE, FLASH, LIGHT, SHAFT } from './common';
+import { HEADER, LIB, EDGE, FLASH, LIGHT } from './common';
 import { SHAFT_LIGHT, BG_LUMP_WIDTH, BG_LUMP_DEPTH, BADLANDS_FORM_BELOW, BADLANDS_DEEP, BADLANDS_EDGE, SURFACE_BG_MARGIN, SLAB_ABOVE } from '../../config';
 
 // Terreno: cada chunk es un cuadrado con su campo en una textura pequeña (r = borde, g = bajo la superficie, b = arena,
@@ -85,7 +85,6 @@ ${LIB}
 ${EDGE}
 ${FLASH}
 ${LIGHT}
-${SHAFT}
 float field(vec2 uv) { return decodeField(texture(uField, uv).r); }
 float swampAt(float x) {
   float t = (x - uSwampRect.x) / max(uSwampRect.y, 1.0);
@@ -214,7 +213,13 @@ void main() {
     vec3 Nb = normalize(vec3((nm.rg * 2.0 - 1.0) * 0.6, 1.0));
     vec2 fd = uFlash.xy - q;
     float fndl = max(dot(Nb, normalize(vec3(fd, length(fd) * 0.6 + 8.0))), 0.0);
-    vec3 haze = uFlashFx.w * uSunColor * lm.r * (1.0 - lm.g);
+    // El fondo es una pared lejana: su sombra es suave. La luz principal se promedia en un círculo pequeño, así el
+    // corte entre tonos sigue una curva y no la rejilla del mapa de luz (escalones cuadrados)
+    vec3 lmB = lm;
+    float sr = lm.r;
+    for (int k = 0; k < 8; k++) { float an = float(k) * 0.785398; sr += lmAt(q + vec2(cos(an), sin(an)) * 5.0).r; }
+    lmB.r = sr / 9.0;
+    vec3 haze = uFlashFx.w * uSunColor * lmB.r * (1.0 - lm.g);
     // Sobre la pared del fondo: la mancha en el ratón y, antes de ella, el cono tenue
     vec3 flashBg = lm.b > 0.001 ? lm.b * flashSpot(q) : vec3(0.0);
     flashBg += flash * uFlashSpot.y * (1.0 - smoothstep(uFlashTarget.z * 0.85, uFlashTarget.z, length(fd))) + spill;
@@ -223,9 +228,9 @@ void main() {
       ? mix(${BADLANDS_DEEP.toFixed(2)}, ${BADLANDS_EDGE.toFixed(2)}, floor(fmAt(q).g * 4.0 + 0.5) / 4.0) : 1.0;
     // Haces de luz de los arcos: luz de sol que da en la pared, con el relieve de su textura (cuenta entera aunque la
     // pared esté en la parte oscura de las bandas)
-    float sh = shaftAt(q, under);
+    float sh = shaftAt(q);
     vec3 shaftL = sh > 0.0 ? uSunColor * sh * ${SHAFT_LIGHT.toFixed(2)} * max(dot(Nb, uSunDir), 0.0) / band : vec3(0.0);
-    fragColor = vec4(alb * steps(shade(Nb, q, lm) * ao + shaftL * ao + flashBg * fndl * 1.4 * ao) * band + haze * uCave, 1.0);
+    fragColor = vec4(alb * steps(shade(Nb, q, lmB) * ao + shaftL * ao + flashBg * fndl * 1.4 * ao) * band + haze * uCave, 1.0);
     if (uUnlit > 0.5) fragColor = vec4(alb * 0.6, 1.0);   // el fondo de cueva algo más oscuro, para distinguirlo de la roca
   }
   else {

@@ -39,12 +39,15 @@ fotograma en `LightMaps`, en este orden:
 | lm  | r = llega la luz principal, g = llega el cielo, b = llega la linterna | LIGHTMAP_FRAGMENT |
 | lm2, lm3 | sombra de las luces puntuales 0-3 y 4-7 | POINT_SHADOW_FRAGMENT |
 | fm  | r = hueco de la pared de fondo, g = luz dentro de esa roca, b = sombra que echa | FORMATION_FRAGMENT (solo con badlands) |
+| sh  | r = haz de luz (arcos de los badlands y bocas de cueva) | SHAFT_MAP_FRAGMENT |
 
 - **Losas (Tile.Slab)**: híbrido. Se pisan por arriba, pero para la luz y el dibujo son fondo: en `occ` cuentan como
   aire, así no cortan la linterna, el sol ni los haces, y los sprites y los haces se dibujan por delante.
-- **Haces**: los huecos de la pared (`fm.r`) proyectados en el ángulo de la luz; en las bocas de cueva se apagan poco a
-  poco con la profundidad. El color sale de la luz principal (de noche, la luna). (Pintar velo donde `lm.r` > 0 se
-  probó y se quitó: aclaraba toda la zona al sol bajo la superficie, con bordes duros, también tras el agua.)
+- **Haces** (`sh`): los huecos de la pared (`fm.r`, cerrados por arriba) proyectados en el ángulo de la luz, con
+  muestras finas; polvo cálido en el aire (capa shaft) y luz con relieve sobre la pared (terreno); en las bocas de cueva se apagan poco a
+  poco con la profundidad. Bocas de cueva: la franja de sol bajo la superficie con sombra a los dos lados (no toda la
+  zona al sol: eso pintaba un velo con bordes duros, también tras el agua). El color sale de la luz principal (de
+  noche, la luna).
 - **Sprites**: un material por capa (`MATERIALS`). La hierba seca es `matte` (sin SSS, poco relieve).
 
 ## Comprobaciones

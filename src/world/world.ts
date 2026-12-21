@@ -22,6 +22,10 @@ export class World {
   readonly container = new Container();
   private chunks = new Map<string, Chunk>();
   private generator: WorldGenerator;
+  // Al moverse, los chunks se generan en otro hilo (gen/worker.ts): pedidos y ya generados, a falta de montar
+  private worker: Worker;
+  private pending = new Set<string>();
+  private ready: { cx: number; cy: number; field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array }[] = [];
   /** Valores que comparten todos los chunks en el shader */
   readonly shared = new UniformGroup({
     uRock: { value: rgb(ROCK_COLOR), type: 'vec3<f32>' },
@@ -61,6 +65,7 @@ export class World {
     uShadowSoft: { value: SHADOW_SOFT, type: 'f32' },
     uLmRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uFmRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
+    uShRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uFlash: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
     uFlashTarget: { value: new Float32Array([0, 0, 0, FLASH_SPOT_ELONGATION]), type: 'vec4<f32>' },
     uFlashSpot: { value: new Float32Array([FLASH_SPOT_BRIGHTNESS, FLASH_BEAM_AIR, FLASH_SPILL, rad(FLASH_SPILL_ANGLE)]), type: 'vec4<f32>' },
@@ -90,6 +95,9 @@ export class World {
 
   constructor(seed: number, rockTexture: Texture, sandTexture: Texture, private mossTexture: Texture, private mudTexture: Texture, private grassTexture: Texture, private slabTexture: Texture) {
     this.generator = new WorldGenerator(seed);
+    this.worker = new Worker(new URL('./gen/worker.ts', import.meta.url), { type: 'module' });
+    this.worker.postMessage({ seed });
+    this.worker.onmessage = (e) => { this.pending.delete(key(e.data.cx, e.data.cy)); this.ready.push(e.data); };
     // Sin suavizado y repitiéndose. Con mipmaps, para que al alejar la vista se promedie.
     for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture]) {
       const src = t.source;
@@ -259,14 +267,22 @@ export class World {
     missing.sort((a, b) =>
       Math.hypot(a[0] - centerX, a[1] - centerY) - Math.hypot(b[0] - centerX, b[1] - centerY));
 
-    for (let i = 0; i < Math.min(maxNew, missing.length); i++) {
-      const [cx, cy] = missing[i];
-      const { field, under, sand, moss } = this.generator.generateChunk(cx, cy);
-      const chunk = new Chunk(cx, cy, field, under, sand, moss);
-      this.container.addChild(chunk.buildMesh(this.shared, this.maps, { uTile: this.tile, uNormal: this.normal, uSand: this.sandTile, uSandNormal: this.sandNormal, uMoss: this.mossTexture, uMud: this.mudTexture, uGrass: this.grassTexture, uSlab: this.slabTexture, uSlabNormal: this.slabNormal }));
-      chunk.occMesh!.blendMode = 'none';   // el alfa guarda las formaciones de los badlands: se escribe tal cual
-      this.maps.occContainer.addChild(chunk.occMesh!);
-      this.chunks.set(key(cx, cy), chunk);
+    const inView = (cx: number, cy: number) => cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy;
+    if (maxNew === Infinity) {
+      // Carga inicial: todo de golpe aquí mismo, para que no salga a trozos
+      for (const [cx, cy] of missing) this.addChunk(cx, cy, this.generator.generateChunk(cx, cy));
+    } else {
+      // Lo que ya llegó del otro hilo se monta (si aún hace falta), y se piden los que faltan, los más cercanos antes
+      for (const d of this.ready.splice(0)) if (inView(d.cx, d.cy) && !this.chunks.has(key(d.cx, d.cy))) this.addChunk(d.cx, d.cy, d);
+      let asked = this.pending.size;
+      for (const [cx, cy] of missing) {
+        if (asked >= maxNew + 2) break;
+        const k = key(cx, cy);
+        if (this.pending.has(k) || this.chunks.has(k)) continue;
+        this.pending.add(k);
+        this.worker.postMessage({ cx, cy });
+        asked++;
+      }
     }
 
     // Descargar los que quedan lejos
@@ -276,5 +292,13 @@ export class World {
         this.chunks.delete(k);
       }
     }
+  }
+
+  private addChunk(cx: number, cy: number, d: { field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array }) {
+    const chunk = new Chunk(cx, cy, d.field, d.under, d.sand, d.moss);
+    this.container.addChild(chunk.buildMesh(this.shared, this.maps, { uTile: this.tile, uNormal: this.normal, uSand: this.sandTile, uSandNormal: this.sandNormal, uMoss: this.mossTexture, uMud: this.mudTexture, uGrass: this.grassTexture, uSlab: this.slabTexture, uSlabNormal: this.slabNormal }));
+    chunk.occMesh!.blendMode = 'none';   // el alfa guarda las formaciones de los badlands: se escribe tal cual
+    this.maps.occContainer.addChild(chunk.occMesh!);
+    this.chunks.set(key(cx, cy), chunk);
   }
 }

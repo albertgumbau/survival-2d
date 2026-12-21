@@ -48,7 +48,7 @@ export const SHADOW_STEPS = 32;                // saltos máximos por rayo (más
 export const SHADOW_PENUMBRA = 5;              // borde de las sombras: más bajo = penumbra más ancha (se abre con la distancia al obstáculo)
 export const SHADOW_SOFT = 6;                  // píxeles de roca que puede atravesar la luz antes de quedar en sombra total (borde de la sombra)
 export const OCC_TEXEL = 2;                    // resolución del mapa de obstáculos: píxeles de juego por texel (más alto = más barato y menos preciso)
-export const OCC_MARGIN = 352;                 // el mapa cubre también esto fuera de pantalla. Tiene que ser >= que el rayo más largo (si no, la luz se cuela) y que lo que miran los huecos de la pared de los badlands (100 + 240)
+export const OCC_MARGIN = 528;                 // el mapa cubre también esto fuera de pantalla. Tiene que ser >= que el rayo más largo (si no, la luz se cuela) y que lo que miran los haces y los huecos de la pared de los badlands (SHAFT_SAMPLES × SHAFT_STEP + 16 + 24 + 288)
 // Mapa de luz: los rayos se calculan aquí, a baja resolución, y el terreno solo lo lee (mucho más barato)
 export const LIGHTMAP_TEXEL = 2;               // píxeles de juego por texel del mapa de luz (más alto = más barato y más borroso)
 export const SUN_RAY_LENGTH = 256;             // hasta dónde se busca si algo tapa el sol (píxeles). Da los haces que entran en las cuevas
@@ -465,7 +465,11 @@ export const BADLANDS_SLAB_MIN = 45;         // las losas solo por encima de tan
 export const BADLANDS_SLAB_SLOPE = 1.5;      // pendiente máxima de la cara de arriba para llevar losa (1 = 45°)
 export const SLAB_ABOVE = 4;                // la roca que queda tantos px por encima de la superficie es losa (losas)
 export const PLATFORM_DROP_TIME = 0.22;        // al pulsar S sobre una plataforma, cuánto tiempo deja de pisarlas (s)
+export const SHAFT_SAMPLES = 48;              // haces: muestras hacia la luz (más = más largos y suaves)
+export const SHAFT_STEP = 4;                  // separación entre muestras (px): SAMPLES × STEP = largo máximo del haz
+export const SHAFT_DECAY = 0.965;            // cuánto pesa cada muestra respecto a la anterior (el haz se apaga al alejarse del hueco)
+export const SHAFT_CAVE_DEPTH = 220;          // en las bocas de cueva, el haz se apaga tras recorrer tanto desde la boca (px)
 export const SHAFT_CAVE_FADE = 90;            // los haces se apagan en tantos px al entrar bajo la superficie (boca de cueva)
-export const BADLANDS_SHAFT = 0.24;           // fuerza del polvo iluminado de los haces en el aire, sobre el cielo (0 = nada)
+export const BADLANDS_SHAFT = 0.4;            // fuerza del polvo iluminado de los haces en el aire, sobre el cielo (0 = nada)
 export const SHAFT_LIGHT = 1.6;               // luz que los haces echan sobre la pared y el fondo de cueva (× luz del sol; con su relieve)
 export const BADLANDS_ARCH_SHADOW = 0.7;      // cuánto sol quitan los arcos y pilares a lo que tienen debajo (personajes, props, suelo)

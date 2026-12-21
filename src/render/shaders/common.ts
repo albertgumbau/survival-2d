@@ -1,6 +1,6 @@
 import { FIELD_RANGE } from '../../world/gen/generator';
 import {
-  SHAFT_CAVE_FADE,
+  SHAFT_CAVE_FADE, SHAFT_CAVE_DEPTH, SHAFT_SAMPLES, SHAFT_STEP, SHAFT_DECAY,
   MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
 } from '../../config';
 
@@ -13,6 +13,7 @@ import {
 //   uLm   (luz)         r = llega la luz principal (sol o luna), g = llega el cielo, b = llega la linterna
 //   uLm2, uLm3          sombra de las luces puntuales 0-3 y 4-7
 //   uFm   (formación)   r = hueco de la pared de fondo, g = luz dentro de la roca de fondo, b = sombra de la pared
+//   uSh   (haces)       r = haz de luz (arcos de los badlands y bocas de cueva), 0..1
 
 export const SHADOWED_LIGHTS = 8;
 
@@ -46,6 +47,10 @@ float occForm(vec2 p) { return 1.0 - occAt(p).a; }
 vec3 lmAt(vec2 p) { return texture(uLm, (p - uLmRect.xy) / uLmRect.zw).rgb; }
 vec4 lm2At(vec2 p) { return texture(uLm2, (p - uLmRect.xy) / uLmRect.zw); }
 vec4 lm3At(vec2 p) { return texture(uLm3, (p - uLmRect.xy) / uLmRect.zw); }
+uniform sampler2D uSh;      // mapa de haces (r)
+uniform vec4 uShRect;
+/** Haces de luz de los arcos en p (0..1) */
+float shaftAt(vec2 p) { return texture(uSh, (p - uShRect.xy) / uShRect.zw).r; }
 vec3 fmAt(vec2 p) { return uBad > 0.5 ? texture(uFm, (p - uFmRect.xy) / uFmRect.zw).rgb : vec3(0.0, 1.0, 1.0); }
 /** Sombra de la pared de fondo de los badlands (1 = al sol) */
 float wallShadow(vec2 p) { return fmAt(p).b; }
@@ -246,7 +251,13 @@ float shadowTo(vec2 p, vec2 lp, float f0) {
 }
 // Igual, para el sol y el cielo: la luz solo cuenta si el rayo llega a salir por encima de la superficie. Si se queda
 // dentro (aunque sea en el aire de una caverna enorme), no llega.
-float skyRay(vec2 p, vec2 dir, float L, float f0) {
+// Largo de cada rayo de sol, según dónde está de través del haz (0.65..1.15): bajo tierra la luz no acaba en un arco
+// con la forma de la superficie, sino en vetas en la dirección de la luz, como los rayos de un godray
+float rayLen(vec2 p, vec2 dir) {
+  float u = dot(p, vec2(-dir.y, dir.x));
+  return 0.65 + 0.35 * vnoise(vec2(u / 22.0, 3.7)) + 0.15 * vnoise(vec2(u / 7.0, 9.1));
+}
+float skyRay(vec2 p, vec2 dir, float L, float f0, float len) {
   p = leaveRock(p, f0);
   float t = 0.0, rock = 0.0, pen = 1.0;
   bool out_ = false;
@@ -262,7 +273,7 @@ float skyRay(vec2 p, vec2 dir, float L, float f0) {
   }
   if (!out_) return 0.0;
   // Cuanto más largo el camino hasta el cielo, menos luz (se apaga poco a poco hacia el fondo, sin corte)
-  float reach = 1.0 - smoothstep(L * 0.35, L, t);
+  float reach = 1.0 - smoothstep(L * 0.35 * len, L * len, t);
   return clamp(1.0 - rock / uShadowSoft, 0.0, 1.0) * smoothstep(0.0, 1.0, clamp(pen, 0.0, 1.0)) * reach;
 }
 `;
@@ -353,22 +364,61 @@ vec3 pointLights(vec3 N, vec2 q, vec4 s0, vec4 s1, float flatK, inout vec3 throu
 
 /** Todo lo de arriba junto (para los shaders que lo usan casi todo) */
 /**
- * Haces de luz (godrays) en p, 0..1: los huecos de la pared de fondo de los badlands (mapa de formación, r)
- * proyectados hacia delante en el ángulo de la luz, más fuertes junto al boquete y apagándose al alejarse (GPU Gems 3,
- * cap. 13, con la luz en el infinito). Se apagan poco a poco al entrar en las bocas de cueva y solo hay donde llega de
- * verdad la luz (no atraviesan el terreno de delante). under = píxeles bajo la superficie. Necesita MAPS y LIGHT_UNIFORMS
+ * Cálculo de los haces de luz (godrays), 0..1, para el mapa de haces (lo hace una vez por fotograma la pasada de
+ * lightmaps.ts). Un haz es luz encerrada entre sombras, que nace en un hueco y se apaga poco a poco al alejarse de él:
+ *  - Badlands: los huecos de la pared de fondo (mapa de formación, r). Cada punto toma el hueco más cercano hacia la
+ *    luz, atenuado por la distancia: todo el hueco queda lleno de luz y de él sale la estela hacia delante (GPU Gems 3,
+ *    cap. 13, con la luz en el infinito). Muestras finas y algo de difuminado de lado: sin escalones de copias.
+ *    Solo donde llega de verdad la luz (no atraviesan el terreno de delante).
+ *  - Bocas de cueva: la luz que entra bajo la superficie, según lo que lleva recorrido desde la boca: se forma poco a
+ *    poco al entrar y se apaga al alejarse. Difuminada de lado: se esparce poco a poco más allá de sus bordes.
+ * Necesita MAPS y LIGHT_UNIFORMS
  */
-export const SHAFT = `
-float shaftAt(vec2 p, float under) {
+export const SHAFT_CALC = `
+float shaftCalc(vec2 p) {
   vec2 sd = sunDir2();
-  if (uBad < 0.5 || sd.y > -0.03) return 0.0;
-  float sum = 0.0, wsum = 0.0, dec = 1.0;
-  for (int i = 1; i <= 12; i++) {
-    sum += dec * fmAt(p + sd * float(i) * 8.0).r;
-    wsum += dec; dec *= 0.9;
+  if (sd.y > -0.03) return 0.0;
+  vec2 pr = vec2(-sd.y, sd.x);
+  float under = occUnder(p);
+  float s = 0.0;
+  if (uBad > 0.5) {
+    float lit = smoothstep(0.0, 0.6, lmAt(p).r);
+    if (lit > 0.0) {
+      float dec = 1.0;
+      for (int i = 0; i < ${SHAFT_SAMPLES}; i++) {
+        vec2 q = p + sd * float(i) * ${SHAFT_STEP.toFixed(1)};
+        float ap = fmAt(q).r * 0.3 + (fmAt(q + pr * 3.0).r + fmAt(q - pr * 3.0).r) * 0.2 + (fmAt(q + pr * 6.0).r + fmAt(q - pr * 6.0).r) * 0.15;
+        s = max(s, dec * ap);
+        dec *= ${SHAFT_DECAY.toFixed(3)};
+      }
+      s *= lit * (1.0 - smoothstep(0.0, ${SHAFT_CAVE_FADE.toFixed(1)}, under));
+    }
   }
-  float s = smoothstep(0.1, 0.7, sum / wsum) * (1.0 - smoothstep(0.0, ${SHAFT_CAVE_FADE.toFixed(1)}, under));
-  return s <= 0.0 ? 0.0 : s * smoothstep(0.0, 0.6, lmAt(p).r);
+  if (under > 0.0) {
+    // Recorrido de la luz desde la boca: hacia la luz hasta salir por encima de la superficie, interpolado entre
+    // muestras (sin saltos de 8 px)
+    float t = 256.0, pu = under, pt = 0.0;
+    for (int i = 1; i <= 32; i++) {
+      float ti = float(i) * 8.0, u = occUnder(p + sd * ti);
+      if (u < 0.0) { t = pt + (ti - pt) * pu / max(pu - u, 1e-3); break; }
+      pu = u; pt = ti;
+    }
+    // Se forma poco a poco al entrar (sin línea en la superficie; tras el agua, a pocos píxeles de ella, casi nada) y
+    // se apaga al alejarse de la boca
+    float k = smoothstep(12.0, 56.0, t) * (1.0 - smoothstep(56.0, ${SHAFT_CAVE_DEPTH.toFixed(1)} * rayLen(p, sd), t));
+    if (k > 0.0) {
+      // La luz difuminada de lado: se esparce poco a poco más allá de sus bordes (como la luz dispersa de la
+      // linterna), sin la forma exacta de la sombra
+      float lb = 0.0, wb = 0.0;
+      for (int j = -6; j <= 6; j++) {
+        float wk = exp(-float(j * j) / 14.0);
+        lb += wk * lmAt(p + pr * float(j) * 6.0).r;
+        wb += wk;
+      }
+      s = max(s, k * smoothstep(0.03, 0.8, lb / wb));
+    }
+  }
+  return s;
 }
 `;
 

@@ -1,6 +1,7 @@
 import { Container, Geometry, Mesh, Renderer, RenderTexture, Shader, UniformGroup } from 'pixi.js';
 import { TERRAIN_VERTEX } from './shaders/terrain';
-import { LIGHTMAP_FRAGMENT, POINT_SHADOW_FRAGMENT, FORMATION_FRAGMENT } from './shaders/lightmaps';
+import { LIGHTMAP_FRAGMENT, POINT_SHADOW_FRAGMENT, FORMATION_FRAGMENT, SHAFT_MAP_FRAGMENT } from './shaders/lightmaps';
+import { SHAFT_SAMPLES, SHAFT_STEP } from '../config';
 import { OCC_TEXEL, OCC_MARGIN, LIGHTMAP_TEXEL } from '../config';
 
 // Los mapas que describen la luz de la zona visible. Se pintan una vez por fotograma, en este orden:
@@ -8,10 +9,14 @@ import { OCC_TEXEL, OCC_MARGIN, LIGHTMAP_TEXEL } from '../config';
 //   lm   luz principal, cielo y linterna con sus sombras
 //   lm2, lm3  sombras de las luces puntuales 0-3 y 4-7
 //   fm   pared de fondo de los badlands (huecos, luz de la roca de fondo y su sombra) — solo si hay badlands
+//   sh   haces de luz: arcos de los badlands (lee fm) y bocas de cueva
 // Todos los shaders los leen con las mismas funciones (shaders/common.ts, MAPS) y los reciben con resources().
 
 const FM_TEXEL = 2;
-const FM_MARGIN = 100;          // los haces miran hasta ~96 px hacia la luz
+// El mapa de luz cubre también esto fuera de la vista: los haces de las bocas de cueva lo miran de lado (36 px de
+// difuminado). Sin margen leerían el borde de la textura repetido (rayas). No más: el coste crece con el área
+const LM_MARGIN = 40;
+const FM_MARGIN = SHAFT_SAMPLES * SHAFT_STEP + 16;   // los haces miran hasta tan lejos hacia la luz
 
 interface View { x: number; y: number; w: number; h: number }
 
@@ -21,6 +26,7 @@ export class LightMaps {
   readonly lm2 = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
   readonly lm3 = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
   readonly fm = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  readonly sh = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
   /** Aquí cada chunk añade su occMesh */
   readonly occContainer = new Container();
   private passes: { mesh: Mesh<Geometry, Shader>; holder: Container; target: RenderTexture }[] = [];
@@ -30,7 +36,7 @@ export class LightMaps {
   /** Texturas para los shaders: todas, con los nombres que usa MAPS */
   resources() {
     const r: Record<string, unknown> = {};
-    for (const [name, t] of [['uOcc', this.occ], ['uLm', this.lm], ['uLm2', this.lm2], ['uLm3', this.lm3], ['uFm', this.fm]] as const) {
+    for (const [name, t] of [['uOcc', this.occ], ['uLm', this.lm], ['uLm2', this.lm2], ['uLm3', this.lm3], ['uFm', this.fm], ['uSh', this.sh]] as const) {
       r[name] = t.source; r[name + 'Sampler'] = t.source.style;
     }
     return r;
@@ -74,17 +80,23 @@ export class LightMaps {
       add(POINT_SHADOW_FRAGMENT, this.lm2, { pointU: new UniformGroup({ uLightOffset: { value: 0, type: 'f32' } }) });
       add(POINT_SHADOW_FRAGMENT, this.lm3, { pointU: new UniformGroup({ uLightOffset: { value: 4, type: 'f32' } }) });
       add(FORMATION_FRAGMENT, this.fm);
+      add(SHAFT_MAP_FRAGMENT, this.sh, { uFm: this.fm.source, uFmSampler: this.fm.source.style, uLm: this.lm.source, uLmSampler: this.lm.source.style });
+      // Todas se dibujan una vez ya: así se compilan al empezar y no la primera vez que hacen falta (al entrar en una
+      // cueva con luces el juego se congelaba casi medio segundo)
+      for (const p of this.passes) renderer.render({ container: p.holder, target: p.target, clear: true, clearColor: [0, 0, 0, 0] });
     }
-    const lr = this.rect(v, LIGHTMAP_TEXEL, 8);
+    const lr = this.rect(v, LIGHTMAP_TEXEL, LM_MARGIN);
     (this.shared.uniforms.uLmRect as Float32Array).set(lr.rect);
+    const sr = this.rect(v, LIGHTMAP_TEXEL, 8);
+    (this.shared.uniforms.uShRect as Float32Array).set(sr.rect);
     const fr = this.rect(v, FM_TEXEL, FM_MARGIN);
     (this.shared.uniforms.uFmRect as Float32Array).set(fr.rect);
     const count = this.shared.uniforms.uLightCount as number;
     for (const p of this.passes) {
       const fm = p.target === this.fm;
-      if (fm && !badlands) continue;                          // sin badlands no hace falta (los shaders no lo leen)
+      if (fm && !badlands) continue;                          // sin badlands no hace falta (los haces no lo leen)
       if ((p.target === this.lm2 && count === 0) || (p.target === this.lm3 && count <= 4)) continue;   // sin luces que sombrear
-      const r = fm ? fr : lr;
+      const r = fm ? fr : p.target === this.sh ? sr : lr;
       if (p.target.width !== r.w || p.target.height !== r.h) p.target.resize(r.w, r.h);
       p.mesh.scale.set(r.w, r.h);
       renderer.render({ container: p.holder, target: p.target, clear: true, clearColor: [0, 0, 0, 0] });
