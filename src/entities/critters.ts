@@ -67,6 +67,8 @@ export class Critters {
     return new Critters(world, seed, tex);
   }
 
+  get textures(): Texture[] { return Object.values(this.tex); }
+
   private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)); }
 
   /** Normal de la superficie cerca de (x, y): apunta hacia el aire. null = no hay roca cerca (está en el aire) */

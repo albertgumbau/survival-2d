@@ -3,12 +3,13 @@ import { World } from '../world/world';
 import { isGround } from '../world/tiles';
 import { hash01 as hash } from '../util/random';
 import { HEADER, MAPS, LIGHT_UNIFORMS, LIGHT } from '../render/shaders/common';
+import { Palette, TO_PALETTE } from './palette';
 import { BodyState } from '../entities/character';
 import { JET_HEAT_REACH, JET_HEAT_ANGLE, JET_WATER_PUSH } from '../config';
 import {
   POOL_CELL, POOL_SCAN_MARGIN, WATER_COLOR, WATER_DEEP_COLOR, CAVE_POOL_CELL, CAVE_POOL_CHANCE, CAVE_POOL_MIN_DEPTH,
   CAVE_POOL_MAX_DEPTH, MUD_WIDTH,
-  WATER_DISTORT, WATER_SPRING, WATER_DAMPING, WATER_SPREAD, WATER_SPLASH,
+  WATER_TINT, WATER_TINT_DEPTH, WATER_TINT_MAX, WATER_BAND, WATER_BED_LIGHT, WATER_BED_WIDTH, WATER_DISTORT, WATER_SPRING, WATER_DAMPING, WATER_SPREAD, WATER_SPLASH,
 } from '../config';
 
 // Charcos de agua en la superficie. El generador excava cubetas en zonas planas (siempre las mismas para una semilla) y
@@ -32,12 +33,13 @@ interface Pool {
 
 const rgb = (c: number) => [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255];
 
-const WATER_FRAGMENT = HEADER + `
+const waterFragment = (palette: boolean) => HEADER + `
 in vec2 vTextureCoord;
 uniform sampler2D uTexture;
 uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
 ${MAPS}${LIGHT_UNIFORMS}${LIGHT}
+${palette ? TO_PALETTE : 'vec3 toPalette(vec3 c) { return c; }'}   // (el agua, también en los tonos de la paleta)
 uniform vec3 uCam;                  // esquina de la vista en el mundo (x, y) y píxeles de pantalla por píxel de mundo
 uniform float uTime;
 uniform float uPoolCount;
@@ -56,30 +58,64 @@ float waveAt(int i) {
 }
 float hash1(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
+// Lo que queda de una luz tras atravesar d píxeles de agua: el agua se come lo cálido (queda gris azulada) y algo de brillo
+vec3 throughWater(vec3 c, float d) {
+  const vec3 TINT = vec3(${rgb(WATER_TINT).map((v) => v.toFixed(3)).join(', ')});
+  float a = ${WATER_TINT_MAX.toFixed(2)} * (1.0 - exp(-max(d, 0.0) / ${WATER_TINT_DEPTH.toFixed(1)}));
+  return mix(c, dot(c, vec3(0.299, 0.587, 0.114)) * TINT, a);
+}
+
 void main() {
   vec2 sp = vTextureCoord * uInputSize.xy + uOutputFrame.xy;      // píxel de pantalla
   vec2 w = uCam.xy + sp / uCam.z;                                 // punto del mundo
   vec2 px = floor(w) + 0.5;                                       // centro de su píxel de juego (bordes en pixel art)
   vec4 base = texture(uTexture, vTextureCoord);
-  float surf = 0.0, depthMax = 1.0;
+  // La roca recibe la luz por el punto más cercano de su superficie: si ese punto está bajo el agua, le llega teñida
+  float rock = occ(px);
+  vec2 lit = px;
+  if (rock < -3.0) {
+    vec2 g = vec2(occ(px + vec2(2.0, 0.0)) - occ(px - vec2(2.0, 0.0)), occ(px + vec2(0.0, 2.0)) - occ(px - vec2(0.0, 2.0)));
+    if (rock < -60.0 || dot(g, g) < 1e-6) { fragColor = base; return; }
+    lit = px - normalize(g) * rock;
+  }
+  float surf = 0.0, depthMax = 1.0, shore = 0.0;   // shore = distancia de lado a la orilla
   bool inside = false;
   for (int k = 0; k < ${MAX_POOLS}; k++) {
     if (float(k) >= uPoolCount) break;
     vec4 P = uPools[k], B = uPoolsB[k];
-    if (px.x < P.x || px.x > P.y) continue;
-    float c = (px.x - P.x) / B.x;
+    if (lit.x < P.x || lit.x > P.y) continue;
+    float c = (lit.x - P.x) / B.x;
     int i0 = int(floor(c));
     int n = int(B.z);
     float a = waveAt(int(P.w) + min(i0, n - 1)), b = waveAt(int(P.w) + min(i0 + 1, n - 1));
     surf = floor(P.z + mix(a, b, fract(c)) + 0.5);
     depthMax = B.y;
-    if (px.y >= surf && px.y < P.z + B.y + 6.0) { inside = true; break; }
+    shore = max(min(px.x - P.x, P.y - px.x), 0.0);
+    if (lit.y >= surf && lit.y < P.z + B.y + 6.0) { inside = true; break; }
   }
   if (!inside) { fragColor = base; return; }
   // Solo donde hay aire (el agua no tapa la roca). Entra unos píxeles en el borde (que es barro liso): así llena los
   // huecos del borde del terreno y no queda ninguna rendija con el cielo detrás
-  float rock = occ(px);
-  if (rock < -3.0) { fragColor = base; return; }
+  // Filo de luz del lecho: los primeros píxeles de roca bajo el agua, con la luz que llega ahí, ya fría, y el temblor de
+  // los reflejos de la superficie. Deja ver la textura de debajo
+  float bed = rock < 0.0 ? 1.0 - smoothstep(${(WATER_BED_WIDTH - 1).toFixed(1)}, ${(WATER_BED_WIDTH + 1).toFixed(1)}, -rock) : 0.0;
+  if (bed > 0.0 || rock < -3.0) {
+    // Bajo el agua llega menos luz, y hacia dentro de la roca se apaga antes. Cerca de la orilla cuenta menos agua de la
+    // que hay, tanto más cuanto más adentro de la roca: lo gris y lo cálido se juntan poco a poco, sin un corte vertical
+    float dw = min(lit.y - surf, mix(99.0, shore * 0.5, smoothstep(2.0, 14.0, -rock)));
+    float under = smoothstep(0.0, 14.0, dw);
+    // En tonos planos (como el resto de la roca): lo claro de cada piedra aguanta un tono más que lo oscuro
+    float keep = clamp(dot(base.rgb, vec3(0.299, 0.587, 0.114)) * 3.0, 0.0, 0.99);
+    float dark = floor(under * (0.2 + 0.6 * smoothstep(3.0, 26.0, -rock)) * 5.0 + 1.0 - keep) / 5.0;
+    vec3 c = throughWater(base.rgb, floor(dw / 5.0 + 1.0 - keep) * 5.0) * (1.0 - dark);
+    if (bed > 0.0) {
+      float L = dot(skyLight(vec3(0.0, 0.0, 1.0), lmAt(px), true), vec3(0.299, 0.587, 0.114));
+      float shimmer = 0.85 + 0.15 * sin(px.x * 0.33 + uTime * 1.3) * sin(px.x * 0.13 - uTime * 0.9 + 2.0);
+      c = mix(c, throughWater(vec3(1.0), 99.0) * min(L, 1.0) * shimmer, bed * ${WATER_BED_LIGHT.toFixed(2)} * smoothstep(0.0, 7.0, lit.y - surf));   // casi sin agua encima, casi nada
+    }
+    fragColor = vec4(toPalette(c), base.a);
+    return;
+  }
   float d = px.y - surf;                                          // profundidad de este píxel
   // Distorsión (como en Terraria): lo de detrás se ve ondulado, en saltos de píxel de juego
   vec2 off = vec2(sin(px.y * 0.55 + uTime * 2.3) + 0.6 * sin(px.x * 0.21 - uTime * 1.6),
@@ -88,15 +124,17 @@ void main() {
   vec4 bg = texture(uTexture, vTextureCoord + off * uCam.z * uInputSize.zw);
   // Luz que llega al agua (cielo, sol, cueva), del mapa de luz
   vec3 light = skyLight(vec3(0.0, 0.0, 1.0), lmAt(px), true);
-  float t = clamp(d / max(depthMax, 1.0), 0.0, 1.0);
-  vec3 water = mix(uWaterColor, uDeepColor, t) * light;
-  vec3 col = mix(bg.rgb, water, mix(0.45, 0.85, t));
+  // La profundidad, por escalones: fila a fila, la paleta saltaría de un tono a otro y vuelta, en rayas de un píxel
+  float ds = (floor(d / ${WATER_BAND.toFixed(1)}) + 0.5) * ${WATER_BAND.toFixed(1)};
+  float t = clamp(ds / max(depthMax, 1.0), 0.0, 1.0);
+  vec3 water = mix(uWaterColor, uDeepColor, t) * throughWater(light, ds + 6.0);   // su luz también ha pasado por ella
+  vec3 col = mix(throughWater(bg.rgb, ds), water, mix(0.45, 0.85, t));
   // La superficie: una línea clara (refleja el cielo), con algún brillo suelto que se mueve
   if (d < 1.0) {
     float glint = step(0.93, hash1(vec2(floor(px.x / 3.0), floor(uTime * 3.0))));
     col = mix(col, light * mix(uWaterColor * 2.2, vec3(1.0), 0.35), 0.6 + 0.4 * glint);
   }
-  fragColor = vec4(col, 1.0);
+  fragColor = vec4(toPalette(col), 1.0);
 }
 `;
 
@@ -107,7 +145,7 @@ export class Water {
   private scanned = new Set<string>();
   private time = 0;
 
-  constructor(private world: World, private seed: number) {
+  constructor(private world: World, private seed: number, palette: Palette | null) {
     this.uniforms = new UniformGroup({
       uCam: { value: new Float32Array(3), type: 'vec3<f32>' },
       uTime: { value: 0, type: 'f32' },
@@ -120,11 +158,12 @@ export class Water {
       uDistort: { value: WATER_DISTORT, type: 'f32' },
     });
     this.filter = new Filter({
-      glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: WATER_FRAGMENT }),
+      glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: waterFragment(!!palette) }),
       resources: {
         water: this.uniforms,
         terrainUniforms: world.shared,
         ...world.maps.resources(),
+        ...palette?.resources,
       },
       resolution: 1,
     });

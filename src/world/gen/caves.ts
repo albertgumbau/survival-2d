@@ -21,7 +21,8 @@ interface Cave { x0: number; x1: number; y0: number; y1: number; nodes: Float32A
 export class Caves {
   private regions = new Map<number, Cave[]>();
 
-  constructor(private seed: number, private s: Surface) {}
+  /** taken: ¿hay algo construido cerca de la columna x? (ahí no se abren bocas) */
+  constructor(private seed: number, private s: Surface, private taken: (x: number) => boolean) {}
 
   /** Vacía en A (rejilla N x N desde x0, y0) las cuevas que la tocan: guarda lo lejos que está cada muestra de la cueva */
   carve(A: Float32Array, x0: number, y0: number) {
@@ -87,7 +88,7 @@ export class Caves {
         let D = 400;
         for (let i = 0; i < 4; i++) D = Math.max(400, (n.y - this.s.surfaceHeightF(n.x + dir * D)) / ENTRANCE_SLOPE);
         const px = n.x + dir * D;
-        this.link(nodes, n.x, n.y, px, this.s.surfaceHeightF(px) - 10, rng, TUNNEL_RADIUS_MAX * 1.15);
+        if (!this.taken(px)) this.link(nodes, n.x, n.y, px, this.s.surfaceHeightF(px) - 10, rng, TUNNEL_RADIUS_MAX * 1.15);
       }
       // Pozos: hacia la sala de abajo (para ella es una salida por el techo) y hacia la superficie. Nunca rectos
       const below = this.nodePos(rx, ry + 1);
@@ -97,7 +98,7 @@ export class Caves {
       }
       if (n.y - sh < ENTRANCE_MAX_DEPTH && rng() < SHAFT_SURFACE_CHANCE) {
         const px = n.x + (rng() - 0.5) * 400;
-        this.link(nodes, n.x, n.y, px, this.s.surfaceHeightF(px) - 10, rng, SHAFT_RADIUS * (0.9 + rng() * 0.3), SHAFT_WOBBLE);
+        if (!this.taken(px)) this.link(nodes, n.x, n.y, px, this.s.surfaceHeightF(px) - 10, rng, SHAFT_RADIUS * (0.9 + rng() * 0.3), SHAFT_WOBBLE);
       }
       caves.push(makeCave(nodes));
     }

@@ -19,6 +19,7 @@ uniform float uEmissive;        // brillo propio mínimo (setas): reciben luz co
 uniform float uSSS;             // subsurface scattering (plantas): cuánta luz las atraviesa
 uniform float uHighlightOnly;   // 1 = las normales solo añaden brillos (el personaje)
 uniform float uDome;            // > 0 = relieve de cúpula (criaturas): la altura es la opacidad media en un radio
+uniform float uBury;            // 1 = prop: lo tapa el terreno con un corte limpio
 uniform float uDomeR;           // separación entre anillos de esa media
 const vec3 SSS_TINT = vec3(${SSS_TINT.map((v) => v.toFixed(3)).join(', ')});
 out vec4 fragColor;
@@ -34,7 +35,7 @@ float sprH(vec2 uv) {
 }
 // La luz que llega a un píxel de sprite con la normal N (isFlat = como de cara a la cámara, sin normal).
 // through = la luz que llega sin mirar la normal (la que atraviesa las plantas).
-vec3 spriteLight(vec3 N, bool isFlat, vec2 w, vec3 lm, vec4 s0, vec4 s1, out vec3 through) {
+vec3 spriteLight(vec3 N, bool isFlat, vec2 w, vec4 lm, vec4 s0, vec4 s1, out vec3 through) {
   through = uSunColor * lm.r;
   vec3 light = skyLight(N, lm, isFlat) + pointLights(N, w, s0, s1, isFlat ? 0.7 : 0.0, through);
   // Linterna: haz y luz dispersa con su sombra del mapa de luz (pegado a la linterna siempre llega), según la normal
@@ -50,30 +51,34 @@ vec3 spriteLight(vec3 N, bool isFlat, vec2 w, vec3 lm, vec4 s0, vec4 s1, out vec
   return light;
 }
 
+// ¿Pinta el terreno en este punto? La misma cuenta que en shaders/terrain.ts: donde borra las juntas de las piedras se ve
+// lo de detrás, así que el sprite también. Las losas y el fondo no tapan
+bool covered(vec2 w) {
+  float unit = terrainUnit();
+  vec2 cell = floor(w / unit), q = (cell + 0.5) * unit;
+  vec4 oc = occAt(q);
+  float rock = decodeField(oc.r);
+  if (rock >= 3.0 * unit || isSlab(decodeField(oc.g))) return false;
+  if (uBury > 0.5 && rock >= 0.0) return false;       // props: el grano suelto por encima del borde no les muerde píxeles
+  Edge E = terrainEdge(cell, q, rock, oc.b);
+  if (E.f > -0.5) return false;                      // (este mapa redondea un poco: en la duda, se ve el sprite)
+  if (E.mud || uChipDepth <= 0.0 || -E.f >= uChipDepth) return true;
+  float lod = clamp(log2(max(unit, 1.0)), 0.0, 6.0);
+  vec2 tuv = q / (E.sand ? vec2(textureSize(uSandNormal, 0)) : vec2(textureSize(uNormal, 0)));
+  return !chippedAt(E, (E.sand ? textureLod(uSandNormal, tuv, lod).b : textureLod(uNormal, tuv, lod).b) - 0.1);
+}
 void main() {
   // El píxel exacto de la capa (sin interpolar): si cae justo entre dos, no depende del redondeo de cada fotograma
   vec4 c = texelFetch(uTexture, ivec2(floor(vTextureCoord * uInputSize.xy + 0.25)), 0);
   if (c.a <= 0.0) { fragColor = c; return; }
   vec2 w = (vTextureCoord * uInputSize.xy + uOutputFrame.xy) * uZoom + uView;
-  // Los sprites van detrás del terreno de delante: se esconden tras el mismo borde que pinta el terreno, píxel a píxel
-  // (donde el terreno borra las juntas de las piedras y deja ver lo de detrás, el sprite también se ve). Las losas y
-  // el fondo no tapan: los sprites quedan por delante.
-  float unit = terrainUnit();
-  vec2 cell = floor(w / unit);
-  vec2 q = (cell + 0.5) * unit;
-  vec4 oc = occAt(q);
-  float rock = decodeField(oc.r);
-  if (rock < 3.0 * unit && !isSlab(decodeField(oc.g))) {
-    Edge E = terrainEdge(cell, q, rock, oc.b);
-    if (E.f <= 0.0) {
-      bool chipped = false;
-      if (!E.mud && uChipDepth > 0.0 && -E.f < uChipDepth) {
-        float lod = clamp(log2(max(unit, 1.0)), 0.0, 6.0);
-        vec2 tuv = q / (E.sand ? vec2(textureSize(uSandNormal, 0)) : vec2(textureSize(uNormal, 0)));
-        chipped = chippedAt(E, E.sand ? textureLod(uSandNormal, tuv, lod).b : textureLod(uNormal, tuv, lod).b);
-      }
-      if (!chipped) { fragColor = vec4(0.0); return; }
-    }
+  // Los sprites van detrás del terreno de delante: se esconden donde él pinta, con su mismo borde. Un píxel de sprite solo
+  // se quita si el terreno lo cubre entero (se miran su centro y sus esquinas: según el tamaño de la ventana caben varios
+  // píxeles de terreno en él); si no, quedaría un agujero por el que se ve el cielo
+  if (covered(w)) {
+    bool all = true;
+    for (int k = 0; k < 4 && all; k++) all = covered(w + (vec2(k & 1, k >> 1) - 0.5) * 0.8 * uZoom);
+    if (all) { fragColor = vec4(0.0); return; }
   }
   if (uUnlit > 0.5) { fragColor = c; return; }
   // Normal simulada, como el mapa de normales del terreno: la altura sale de la forma del sprite (el borde baja, como un
@@ -105,7 +110,7 @@ void main() {
     }
     N = normalize(vec3(-dg * uDome * 0.35 - grad * uRelief * 0.6, 1.0));
   }
-  vec3 lm = lmAt(w);
+  vec4 lm = lmAt(w);
   lm.r *= wallShadow(w);   // a la sombra de la pared de fondo de los badlands
   vec4 s0 = lm2At(w), s1 = lm3At(w);
   vec3 through;
@@ -127,6 +132,6 @@ void main() {
     light += through * SSS_TINT * (0.25 + 1.0 - around / 8.0) * uSSS;
   }
   if (uEmissive > 0.0) light = max(light, vec3(uEmissive));
-  fragColor = vec4(c.rgb * steps(light), c.a);
+  fragColor = vec4(expose(c.rgb * steps(light)), c.a);
 }
 `;

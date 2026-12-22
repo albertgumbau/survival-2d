@@ -2,6 +2,7 @@ import { Noise } from '../noise';
 import { Surface } from './surface';
 import { Caves } from './caves';
 import { Badlands } from './badlands';
+import { Buildings, type Building } from './buildings';
 import { S, N, PADDING, FIELD_SIZE, FIELD_RANGE, lerp2, blur, cleanup, removeSpecks } from './field';
 import {
   CHUNK_SIZE, SURFACE_BG_MARGIN, CAVE_SMOOTH_PASSES, CAVE_NOISE_AMPLITUDE, CAVE_NOISE_FREQUENCY, WALL_DETAIL_AMPLITUDE,
@@ -19,16 +20,22 @@ const BAD_CRUST = 11;           // grosor de la costra transitable (las losas) b
 //   2. Suavizado (quita picos y túneles demasiado finos)
 //   3. Limpieza: quitar roca flotante y rellenar huecos pequeños (field.ts)
 // Luego la GPU dibuja el borde exacto a la resolución de la pantalla (ver shaders/terrain.ts).
+/** Lo que sale de generar un chunk. build: material de los edificios (null si no hay ninguno; ver buildings.ts) */
+export interface ChunkData { field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array; build: Uint8Array | null }
+
 export class WorldGenerator {
   private surface: Surface;
   private caves: Caves;
   private badlands: Badlands;
   private sandNoise: Noise;
   private mossNoise: Noise;
+  readonly buildings: Buildings;
 
   constructor(seed: number) {
     this.surface = new Surface(seed);
-    this.caves = new Caves(seed, this.surface);
+    this.buildings = new Buildings(seed, this.surface);
+    this.surface.grade = (x, h) => this.buildings.grade(x, h);
+    this.caves = new Caves(seed, this.surface, (x) => this.buildings.at(x, 160) !== null);
     this.badlands = new Badlands(seed, this.surface);
     this.sandNoise = new Noise(seed + 13);
     this.mossNoise = new Noise(seed + 29);
@@ -54,6 +61,8 @@ export class WorldGenerator {
 
   swampAt(x: number) { return this.surface.swampAt(x); }
   badlandsAt(x: number) { return this.surface.badlandsAt(x); }
+  buildingsNear(x0: number, x1: number): Building[] { return this.buildings.near(x0, x1); }
+  buildingAt(x: number, margin = 0): Building | null { return this.buildings.at(x, margin); }
   grassAt(x: number) { return this.surface.grassAt(x); }
   poolSite(c: number) { return this.surface.poolSite(c); }
   /** Lo que una cubeta hunde la superficie en x (≈ lo hondo que es el agua ahí; 0 = fuera del agua) */
@@ -66,7 +75,7 @@ export class WorldGenerator {
    *  - field: píxeles hasta el borde del terreno (negativo = roca)
    *  - under: píxeles por debajo de la superficie (positivo = bajo tierra, para el fondo de cueva)
    */
-  generateChunk(cx: number, cy: number): { field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array } {
+  generateChunk(cx: number, cy: number): ChunkData {
     const x0 = cx * CHUNK_SIZE - PADDING * S;
     const y0 = cy * CHUNK_SIZE - PADDING * S;
     // ── Pasada 1: cuevas ──
@@ -185,6 +194,18 @@ export class WorldGenerator {
         } else moss[j * K + i] = this.mossAt(cx * CHUNK_SIZE + i * S, y);
       }
     }
-    return { field, under, sand, moss };
+    // ── Edificios: al final (la limpieza se comería sus suelos y escaleras, que van sueltos en el aire) ──
+    const build = this.buildings.stamp(cx * CHUNK_SIZE, cy * CHUNK_SIZE, K, S, field, under);
+    return { field, under, sand, moss, build: build ?? this.holes(cx, cy, badCol) };
+  }
+
+  /** Huecos de la pared de los badlands (de ahí nacen los haces): van en el alfa del material de los edificios, que ahí
+   *  nunca hay, con lo demás a 0 */
+  private holes(cx: number, cy: number, badCol: Uint8Array): Uint8Array | null {
+    if (!badCol.includes(1)) return null;
+    const K = FIELD_SIZE, i0 = cx * CHUNK_SIZE / S, j0 = cy * CHUNK_SIZE / S, isHole = this.badlands.holesFor(cx);
+    let out: Uint8Array | null = null;
+    for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) if (isHole(i0 + i, j0 + j)) (out ??= new Uint8Array(K * K * 4))[(j * K + i) * 4 + 3] = 255;
+    return out;
   }
 }

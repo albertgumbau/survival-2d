@@ -1,6 +1,7 @@
 import { FIELD_RANGE } from '../../world/gen/generator';
-import { HEADER, LIB, EDGE, FLASH, LIGHT } from './common';
-import { SHAFT_LIGHT, BG_LUMP_WIDTH, BG_LUMP_DEPTH, BADLANDS_FORM_BELOW, BADLANDS_DEEP, BADLANDS_EDGE, SURFACE_BG_MARGIN, SLAB_ABOVE } from '../../config';
+import { HEADER, LIB, EDGE, FLASH, LIGHT, SHAFT_COLOR } from './common';
+import {
+  WET_DARK, BACK_SHADOW, BACK_SHADOW_WIDTH, EDGE_RIM, BACK_TINT, BACK_RELIEF, BACK_BASE, ROCK_VARIATION, SAND_DUST, CONCRETE_BRIGHTNESS, CONCRETE_GRAIN, CONCRETE_BACK, BUILDING_STEP, SHAFT_LIGHT, SHAFT_WALL_AIR, BG_LUMP_WIDTH, BG_LUMP_DEPTH, BADLANDS_FORM_BELOW, BADLANDS_EDGE, SURFACE_BG_MARGIN, SLAB_ABOVE } from '../../config';
 
 // Terreno: cada chunk es un cuadrado con su campo en una textura pequeña (r = borde, g = bajo la superficie, b = arena,
 // a = musgo bajo tierra / formación de los badlands sobre la superficie). La GPU interpola el campo, así que el borde
@@ -33,15 +34,22 @@ export const OCC_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 vUV;
 uniform sampler2D uField;
+uniform sampler2D uBuild;   // material de los edificios: r = metal (escaleras: como las losas, no tapan la luz)
 out vec4 fragColor;
 void main() {
   vec4 t = texture(uField, vUV);
+  vec4 bm = texture(uBuild, vUV);
+  bool metal = bm.r > 0.5;
   float f = (t.r * 255.0 - 128.0) / 127.0 * ${FIELD_RANGE.toFixed(1)};
   float under = (t.g * 255.0 - 128.0) / 127.0 * ${FIELD_RANGE.toFixed(1)};
   float r = t.r;
   if (f <= 0.0 && under < -${(SURFACE_BG_MARGIN + SLAB_ABOVE).toFixed(1)}) r = ${enc(`max(1.0, (-under - ${SURFACE_BG_MARGIN.toFixed(1)}) * 0.5)`)};
+  if (metal) r = bm.b;       // junto al metal, la distancia sin él: la luz no lo ve (ni se frena a su lado)
   float form = under < ${BADLANDS_FORM_BELOW.toFixed(1)} ? smoothstep(0.45, 0.55, t.a) : 0.0;
-  fragColor = vec4(r, t.g, t.b, 1.0 - form);
+  // Edificio (su concreto y su aire de dentro): alfa = 0.75 (nunca hay edificios en los badlands)
+  // Alfa: formación de 0 (dentro) a 0.5 (fuera), hueco de la formación 0.55, aire 1
+  bool hole = bm.a > 0.5 && bm.b < 0.01;
+  fragColor = vec4(r, t.g, t.b, bm.g > 0.5 ? 0.75 : form > 0.0 ? 0.5 * (1.0 - form) : hole ? 0.55 : 1.0);
 }
 `;
 
@@ -53,11 +61,11 @@ uniform sampler2D uTile;     // textura de la roca
 uniform sampler2D uNormal;   // su mapa de normales (calculado de sus luces y sombras)
 uniform sampler2D uSand;     // textura de la arena
 uniform sampler2D uSandNormal;
-uniform sampler2D uMoss;     // musgo del bioma de setas
-uniform sampler2D uMud;      // barro (bordes del agua)
-uniform sampler2D uSlab;     // losas de los badlands
-uniform sampler2D uSlabNormal;
-uniform sampler2D uGrass;    // musgo de la superficie
+// Materiales secundarios, en tiras de 32×32 (solo caben 16 texturas): color = losa, concreto, metal, musgo, barro,
+// hierba; relieve = losa, concreto, metal
+uniform sampler2D uMatA;
+uniform sampler2D uMatN;
+uniform sampler2D uBuild;    // material de los edificios: r = metal, g = concreto, b = distancia sin el metal, a = rejilla (ver gen/buildings.ts)
 uniform float uMossDepth;    // grosor de la capa de musgo en los suelos (píxeles de terreno)
 uniform float uMossGlow;
 uniform float uGrassDepth;
@@ -86,6 +94,12 @@ ${EDGE}
 ${FLASH}
 ${LIGHT}
 float field(vec2 uv) { return decodeField(texture(uField, uv).r); }
+const float SLAB = 0.0, CONCRETE = 1.0, METAL = 2.0, MOSS = 3.0, MUD = 4.0, GRASS = 5.0;
+vec2 matUV(sampler2D A, float i, vec2 q) { vec2 f = mod(q, 32.0); return vec2((i * 32.0 + f.x) / float(textureSize(A, 0).x), f.y / 32.0); }
+vec3 matA(float i, vec2 q, float lod) { return textureLod(uMatA, matUV(uMatA, i, q), lod).rgb; }
+vec3 matN(float i, vec2 q, float lod) { return textureLod(uMatN, matUV(uMatN, i, q), lod).rgb; }
+// El concreto, con sus motas suavizadas: en paredes tan finas parecían muescas
+vec3 concreteAlb(vec2 q, float lod) { return mix(matA(CONCRETE, q, 5.0), matA(CONCRETE, q, lod), ${CONCRETE_GRAIN.toFixed(2)}) * ${CONCRETE_BRIGHTNESS.toFixed(2)}; }
 float swampAt(float x) {
   float t = (x - uSwampRect.x) / max(uSwampRect.y, 1.0);
   int i = clamp(int(floor(t)), 0, 18);
@@ -94,9 +108,59 @@ float swampAt(float x) {
 }
 
 // Luz de un punto del terreno con normal N: la de la escena, con las luces puntuales a sombra
-vec3 shade(vec3 N, vec2 q, vec3 lm) {
+// La luz indirecta (cielo con rebotes y dispersión de la linterna) también entra de lado: viene de donde hay más. Con eso
+// el relieve de las piedras se marca igual que con el sol, en vez de quedar una mancha plana. De media no cambia el brillo.
+// Donde llega igual por todos lados no hay dirección: ahí entra desde arriba, del cielo (up = cuánto, 0..1)
+vec4 indirectRelief(vec3 N, vec2 q, vec4 lm, float up) {
+  const float R = 7.0;
+  vec4 r = lmAt(q + vec2(R, 0.0)), l = lmAt(q - vec2(R, 0.0)), d = lmAt(q + vec2(0.0, R)), u = lmAt(q - vec2(0.0, R));
+  vec2 gs = vec2(r.g - l.g, d.g - u.g) / max(lm.g, 0.05), gf = vec2(r.a - l.a, d.a - u.a) / max(lm.a, 0.05);
+  float ls = length(gs), lf = length(gf);
+  vec2 ds = ls > 1e-3 ? gs / ls * smoothstep(0.02, 0.2, ls) : vec2(0.0);
+  ds += vec2(0.0, -up) * (1.0 - length(ds));
+  lm.g *= clamp(1.0 + dot(N.xy, ds) / N.z * 1.9, 0.15, 2.2);
+  if (lf > 1e-3) lm.a *= clamp(1.0 + dot(N.xy, gf / lf) / N.z * 1.9 * smoothstep(0.02, 0.2, lf), 0.15, 2.2);
+  return lm;
+}
+vec3 shade(vec3 N, vec2 q, vec4 lm, float up) {
+  lm = indirectRelief(N, q, lm, up);
   vec3 through = vec3(0.0);
   return skyLight(N, lm, false) + pointLights(N, q, lm2At(q), lm3At(q), 0.0, through);
+}
+
+// Sitio para la hierba junto a q (0..1): nada donde el borde de la roca está bajo el agua de un charco, y cada vez menos al
+// acercarse a la orilla
+float dryLand(vec2 q, float f) {
+  float dry = 1.0;
+  for (int k = 0; k < 8; k++) {
+    if (float(k) >= uMudCount) break;
+    vec4 P = uMudPools[k];
+    if (q.y + f > P.z - 12.0 && q.y + f < P.w + 6.0) dry = min(dry, smoothstep(0.0, 14.0, max(P.x - q.x, q.x - P.y)));
+  }
+  return dry;
+}
+// Un solo modelo para todo el terreno (roca, arena, concreto, metal y fondo): la luz se corta en pocos tonos, con negro de
+// verdad, y al apagarse se van primero las juntas y al final lo claro de cada piedra. rel = brillo de la textura en el
+// punto respecto a su media; dark = cuánto manda la textura en el corte (0 = a plena luz, 1 = apagándose)
+vec3 terrainTone(vec3 light, float rel, float dark, vec2 cell) {
+  const vec3 W = vec3(0.299, 0.587, 0.114);
+  float t = dot(light, W) / max(dot(uAmbient + uSunColor, W), 1e-4);
+  dark = max(dark, 1.0 - smoothstep(0.1, 0.45, t));       // en la penumbra pasa igual que hacia dentro de la roca
+  float dith = clamp((rel - 1.0) * 0.9 + (hash(ivec2(cell)) - 0.5) * 0.35, -0.5, 0.5) * uRockDither * dark;
+  return stepsD(light, dith);
+}
+const vec3 LUM = vec3(0.299, 0.587, 0.114);
+
+// Color de la tierra o de la arena. Cerca de donde se juntan se acercan: la tierra se empolva y la arena se ensucia, cada
+// una con el dibujo de su textura; justo en el borde son casi el mismo color y no hay corte
+vec3 groundAlb(bool sand, vec2 tuv, float lod, float sandy) {
+  vec3 c = sand ? textureLod(uSand, tuv, lod).rgb : textureLod(uTile, tuv, lod).rgb;
+  float k = ${SAND_DUST.toFixed(2)} * (sand ? 1.0 - smoothstep(0.45, 0.95, sandy) : smoothstep(0.05, 0.6, sandy));
+  k = floor(k * 5.0 + 0.5) / 5.0;
+  if (k <= 0.0) return c;
+  vec3 meanS = textureLod(uSand, vec2(0.5), 5.0).rgb, meanR = textureLod(uTile, vec2(0.5), 5.0).rgb;
+  vec3 own = sand ? meanS : meanR, other = sand ? meanR : meanS;
+  return mix(c, other * dot(c, LUM) / max(dot(own, LUM), 1e-3), k);
 }
 
 // Borde del fondo (la pared lejana que asoma en las entradas de cueva): una fila de bultos de roca redondeados, de
@@ -124,7 +188,7 @@ bool bgEdgeCut(float under, vec2 cell, float unit) {
   if (under > ${BG_LUMP_DEPTH.toFixed(1)} + 1.0) return false;
   return under < ${BG_LUMP_DEPTH.toFixed(1)} * (1.0 - bgLumps((cell.x + 0.5) * unit));
 }
-
+${SHAFT_COLOR}
 void main() {
   // Centro del píxel de terreno en el que cae este punto
   float unit = terrainUnit();
@@ -133,24 +197,39 @@ void main() {
   vec2 uv = vUV + (q - vWorld) / uWorldPerUV;
   vec4 t = texture(uField, uv);
   float under = decodeField(t.g);
-  Edge E = terrainEdge(cell, q, decodeField(t.r), t.b);
+  // Edificios: el concreto y el metal tienen el borde recto (sin el irregular de la roca)
+  // Escaleras: cada celda de la rejilla de los escalones es entera metal o aire (se mira su centro): escalones nítidos
+  vec4 bm = texture(uBuild, uv);
+  vec2 uvc = uv + ((floor(q / ${BUILDING_STEP.toFixed(1)}) + 0.5) * ${BUILDING_STEP.toFixed(1)} - q) / uWorldPerUV;
+  vec4 bc = texture(uBuild, uvc);
+  bool metalCell = bc.r > 0.5, grate = metalCell && bc.a > 0.5;
+  bool house = bm.g > 0.5;                       // edificio: su concreto y su aire de dentro
+  bool metal = false, concrete = !metalCell && house;
+  Edge E;
+  if (metalCell) {
+    metal = decodeField(texture(uField, uvc).r) < 0.0;
+    float fr = decodeField(t.r);
+    E = Edge(metal ? min(fr, -1.0) : max(fr, 1.0), false, false, 0.0, 0.0);
+  }
+  else if (concrete) E = Edge(decodeField(t.r), false, false, 0.0, 0.0);
+  else E = terrainEdge(cell, q, decodeField(t.r), t.b);
   float f = E.f;
-  bool slab = f <= 0.0 && isSlab(under);     // losa de los badlands (solo lo sólido: el fondo es fondo)
-  bool mud = E.mud && !slab, sand = E.sand && !slab;
+  bool slab = f <= 0.0 && !metal && !concrete && isSlab(under);     // losa de los badlands (solo lo sólido: el fondo es fondo)
+  bool sand = E.sand && !slab;
 
   // Luz principal, cielo y linterna que llegan aquí, ya con sombras (del mapa de luz)
-  vec3 lm = lmAt(q);
+  vec4 lm = lmAt(q);
   if (f <= 0.0) lm.r *= wallShadow(q);       // suelo y losas a la sombra de la pared de fondo de los badlands
   vec3 flash = lm.b > 0.001 ? lm.b * flashBeam(q) : vec3(0.0);
   vec3 spill = lm.b > 0.001 ? lm.b * flashSpill(q) : vec3(0.0);
   float lod = clamp(log2(max(unit, 1.0)), 0.0, 6.0);
 
   // La losa tiene su propio relieve (sus poros quedan hundidos y en sombra, no planos)
-  vec2 tuv = q / (slab ? vec2(textureSize(uSlab, 0)) : sand || mud ? vec2(textureSize(uSand, 0)) : vec2(textureSize(uTile, 0)));
-  vec3 nm = slab ? textureLod(uSlabNormal, tuv, lod).rgb : sand || mud ? textureLod(uSandNormal, tuv, lod).rgb : textureLod(uNormal, tuv, lod).rgb;
+  vec2 tuv = q / (sand ? vec2(textureSize(uSand, 0)) : vec2(textureSize(uTile, 0)));
+  vec3 nm = metal ? matN(METAL, q, lod) : concrete ? matN(CONCRETE, q, lod) : slab ? matN(SLAB, q, lod)
+          : sand ? textureLod(uSandNormal, tuv, lod).rgb : textureLod(uNormal, tuv, lod).rgb;
   float stone = nm.b;                           // altura en la textura: 1 = centro de piedra, 0 = junta
-  Edge Em = E; Em.mud = mud;
-  bool chipped = chippedAt(Em, stone);
+  bool chipped = !metal && !concrete && chippedAt(E, stone);
 
   if (f <= 0.0 && !chipped) {
     // Normal del borde: la pendiente del campo apunta hacia el aire. Cerca del borde inclina la luz (bisel).
@@ -159,78 +238,111 @@ void main() {
     vec2 edgeN = dot(g, g) > 1e-6 ? normalize(g) : vec2(0.0);
     float bevel = 1.0 - smoothstep(0.0, uBevel, -f);
     vec2 txy = nm.rg * 2.0 - 1.0;
-    vec3 N = normalize(vec3(edgeN * bevel * uBevelStrength + txy * uTexNormal, sqrt(max(1.0 - dot(txy, txy), 0.0))));
+    vec3 N = normalize(vec3(edgeN * bevel * uBevelStrength * (concrete ? 0.5 : 1.0) + txy * uTexNormal * (concrete ? ${CONCRETE_GRAIN.toFixed(2)} : 1.0), sqrt(max(1.0 - dot(txy, txy), 0.0))));
     // La luz entra poco en la roca. Al alejarse del borde se van apagando primero las juntas y luego las piedras,
     // que se encogen hasta fundirse en el negro: así el corte sigue las piedras y no es una línea lisa.
     float d = 1.0 - smoothstep(0.0, uRockDepth, -f);
     // Muescas: un poco de azar por píxel, así las piedras que se apagan acaban mordidas (solo quitan luz)
     float notch = hash(ivec2(floor(q))) * uRockNotch * 0.3 * (1.0 - d);
-    float lit = clamp(d * (1.0 + uRockStones) + (stone - 1.0) * uRockStones - notch, 0.0, 1.0);
+    // El concreto se apaga con las piedras de la roca (la suya no tiene juntas): enterrado, sigue el mismo fundido
+    float fadeStone = concrete ? textureLod(uNormal, q / vec2(textureSize(uTile, 0)), lod).b : stone;
+    float lit = clamp(d * (1.0 + uRockStones) + (fadeStone - 1.0) * uRockStones - notch, 0.0, 1.0);
     // Cola: lo más tenue sigue más hondo y se apaga poco a poco (el interior sigue siendo negro)
     float tail = 1.0 - smoothstep(uRockDepth * 0.5, uRockDepth * uRockTail, -f);
     float depth = mix(uRockDeep * tail, 1.0, lit);
-    vec3 albedo = slab ? textureLod(uSlab, tuv, lod).rgb
-                : mud ? textureLod(uMud, q / vec2(textureSize(uMud, 0)), lod).rgb
-                : sand ? textureLod(uSand, tuv, lod).rgb : textureLod(uTile, tuv, lod).rgb;
-    if (slab) depth = max(depth, 0.85);   // la losa es fina: no se apaga hacia dentro como la roca
+    vec3 albedo = metal ? matA(METAL, q, lod) : concrete ? concreteAlb(q, lod) : slab ? matA(SLAB, q, lod)
+                : groundAlb(sand, tuv, lod, E.sandy);
+    // Manchas grandes, como vetas de tierra distinta: que una pared entera no sea una masa igual
+    if (!metal && !concrete && !slab) {
+      float big = vnoise(vec2(q.x * 0.013 + 7.0, q.y * 0.03 + q.x * 0.006)) * 0.6 + vnoise(q * 0.045 + 19.0) * 0.4 - 0.5;
+      albedo *= 1.0 + (floor(clamp(big + 0.5, 0.0, 0.999) * 3.0 + stone * 0.6 - 0.3) - 1.0) * ${ROCK_VARIATION.toFixed(2)};   // en tonos planos: el corte sigue las piedras
+    }
+    if (slab || metal) depth = max(depth, 0.85);   // la losa y la escalera son finas: no se apagan hacia dentro como la roca
+    if (metal && grate) albedo *= 0.62;             // la rejilla del suelo, más oscura: queda detrás de la escalera
     // Bioma de musgo: una capa de musgo por todo el borde, con el fondo irregular (más gruesa en los suelos)
     float mossy = 0.0;
-    if (!sand && !mud && under > ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.3) {
+    if (!sand && under > ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.3) {
       float bio = t.a + (hash(ivec2(cell) + ivec2(7, 91)) - 0.5) * 0.3;
       float up = 0.75 + 0.25 * smoothstep(-0.2, 0.6, -edgeN.y);
       float ragged = 0.5 + vnoise(cell * 0.6 + 5.0) * 0.9 + (hash(ivec2(cell) + ivec2(3, 17)) - 0.5) * 0.4;
-      if (bio > 0.5 && -f < uMossDepth * unit * up * ragged) { albedo = textureLod(uMoss, q / vec2(textureSize(uMoss, 0)), lod).rgb; mossy = 1.0; }
+      if (bio > 0.5 && -f < uMossDepth * unit * up * ragged) { albedo = matA(MOSS, q, lod); mossy = 1.0; }
     }
-    // Musgo de la superficie: a manchas, en los suelos a cielo abierto (donde llega la luz del cielo)
-    if (!sand && !mud && mossy < 0.5 && lm.g > 0.3) {
+    // Hierba de la superficie: a manchas. Solo en el borde de la superficie de verdad (ahí la profundidad bajo ella es más o
+    // menos la distancia al borde; en una cueva es mucha más: se va perdiendo al entrar) y nunca bajo el agua
+    float grassy = !sand && !metal && mossy < 0.5 && lm.g > 0.3 ? (1.0 - smoothstep(6.0, 22.0, under + f)) * dryLand(q, f) : 0.0;
+    if (grassy > 0.0) {
       float patchy = vnoise(q * 0.012 + 41.0) * 0.7 + vnoise(q * 0.05 + 3.0) * 0.3 + (hash(ivec2(cell) + ivec2(11, 5)) - 0.5) * 0.12;
       float up = smoothstep(0.15, 0.6, -edgeN.y);
       float ragged = 0.5 + vnoise(cell * 0.6 + 9.0) * 0.9 + (hash(ivec2(cell) + ivec2(5, 29)) - 0.5) * 0.4;
-      // En el pantano la hierba lo cubre todo y es más gruesa
+      // En el pantano la hierba lo cubre todo y es algo más gruesa
       float sw = smoothstep(0.35, 0.65, swampAt(q.x));
-      if (patchy > 1.0 - mix(uGrassAmount, 1.2, sw) && -f < uGrassDepth * (1.0 + 0.7 * sw) * unit * up * ragged)
-        albedo = textureLod(uGrass, q / vec2(textureSize(uGrass, 0)), lod).rgb;
+      if (patchy > 1.0 - mix(uGrassAmount, 1.2, sw) && -f < uGrassDepth * (1.0 + 0.2 * sw) * unit * up * ragged * grassy)
+        albedo = matA(GRASS, q, lod);
     }
     // Tramado dentro de la roca: sigue la textura (lo claro de cada piedra aguanta más que las juntas) con algo de azar
-    float texL = dot(albedo, vec3(0.299, 0.587, 0.114)) / max(dot(uRock, vec3(0.299, 0.587, 0.114)), 1e-3);
-    float dith = clamp((texL - 1.0) * 0.9 + (hash(ivec2(cell)) - 0.5) * 0.35, -0.5, 0.5)
-               * uRockDither * smoothstep(uRockDepth * 0.2, uRockDepth * 0.7, -f);
+    // (el concreto y el metal, respecto a la media de su propia textura)
+    float mean = concrete ? dot(matA(CONCRETE, q, 5.0), LUM) * ${CONCRETE_BRIGHTNESS.toFixed(2)} : metal ? dot(matA(METAL, q, 5.0), LUM) * (grate ? 0.62 : 1.0) : dot(uRock, LUM);
+    float texL = dot(albedo, LUM) / max(mean, 1e-3);
+    float dark = smoothstep(uRockDepth * 0.2, uRockDepth * 0.7, -f);
+    // Filo de luz: los primeros píxeles del borde reciben más (se ve dónde empieza lo sólido)
+    float rim = 1.0 + ${EDGE_RIM.toFixed(2)} * (1.0 - smoothstep(1.0, 3.5, -f / unit)) * smoothstep(-4.0, 6.0, under);
     vec2 fd = uFlash.xy - q;
     float fndl = max(dot(N, normalize(vec3(fd, length(fd) * 0.3))), 0.0);
+    // Tierra mojada: la misma, cada vez más oscura al acercarse al agua (sin textura aparte: no hay borde)
+    if (!metal && !concrete && !slab) albedo *= mix(vec3(1.0), vec3(${WET_DARK.map((v) => v.toFixed(2)).join(', ')}), clamp(floor(E.wet * 3.0 + stone) / 3.0, 0.0, 1.0));
     // La linterna solo entra en la franja del borde de la roca (no en la luz mínima del interior)
-    fragColor = vec4(albedo * stepsD(shade(N, q, lm) * depth + (flash + spill) * fndl * d, dith), 1.0);
-    fragColor.rgb += albedo * uMossGlow * mossy;      // el musgo brilla un poco por sí mismo
+    fragColor = vec4(albedo * terrainTone(shade(N, q, lm, smoothstep(8.0, 40.0, under)) * depth * rim + (flash + spill) * fndl * d, texL, dark, cell), 1.0);
+    fragColor.rgb = expose(fragColor.rgb + albedo * uMossGlow * mossy);      // el musgo brilla un poco por sí mismo
     if (uUnlit > 0.5) fragColor = vec4(albedo, 1.0);
   }
   // Fondo: el de las cuevas y, sobre la superficie, la pared de fondo de los badlands (va en el canal del musgo; sigue
   // un poco por debajo de la superficie, así se junta con el fondo de las cuevas sin corte)
-  else if ((under > 0.0 && !bgEdgeCut(under, cell, unit)) || (under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5)) {
+  else if ((under > 0.0 && (house || !bgEdgeCut(under, cell, unit))) || (under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5)) {
     // Junto a las paredes, el fondo de la cueva se oscurece (sombra de contacto)
-    float ao = mix(uCaveShadow, 1.0, smoothstep(0.0, uCaveShadowWidth, f));
+    // (dentro de un edificio no: sus esquinas rectas harían un corte en L en la sombra; ahí el aire lleva el concreto)
+    float ao = house ? 1.0 : mix(uCaveShadow, 1.0, smoothstep(0.0, uCaveShadowWidth, f));
+    // La sombra que echa el terreno sobre el fondo (en los edificios no)
+    if (!house) ao *= mix(${BACK_SHADOW.toFixed(2)}, 1.0, smoothstep(0.0, ${BACK_SHADOW_WIDTH.toFixed(1)}, f));
     // El fondo es una pared de roca lejana: su textura, más oscura y con poco relieve. Así la linterna ilumina una
     // superficie real en vez de una mancha plana. El polvo del aire hace algo visibles los haces de sol.
-    vec3 alb = mix(uCave, (sand ? textureLod(uSand, tuv, lod).rgb : textureLod(uTile, tuv, lod).rgb) * uCaveTexBright, uCaveTex);
-    vec3 Nb = normalize(vec3((nm.rg * 2.0 - 1.0) * 0.6, 1.0));
+    // (siempre roca: la arena del fondo se confundía con la de delante). Dentro de un edificio, una pared lisa de concreto
+    vec2 buv = q / vec2(textureSize(uTile, 0));
+    vec3 rockB = textureLod(uTile, buv, lod).rgb;
+    vec3 alb = mix(uCave, rockB * uCaveTexBright, uCaveTex) * vec3(${BACK_TINT.map((v) => v.toFixed(2)).join(', ')});
+    if (house) alb = concreteAlb(q, lod) * ${CONCRETE_BACK.toFixed(2)};
+    vec3 nmB = house ? vec3(0.5, 0.5, 1.0) : textureLod(uNormal, buv, lod).rgb;
+    vec3 Nb = normalize(vec3((nmB.rg * 2.0 - 1.0) * ${BACK_RELIEF.toFixed(2)}, 1.0));
     vec2 fd = uFlash.xy - q;
     float fndl = max(dot(Nb, normalize(vec3(fd, length(fd) * 0.6 + 8.0))), 0.0);
     // El fondo es una pared lejana: su sombra es suave. La luz principal se promedia en un círculo pequeño, así el
     // corte entre tonos sigue una curva y no la rejilla del mapa de luz (escalones cuadrados)
-    vec3 lmB = lm;
+    vec4 lmB = lm;
     float sr = lm.r;
     for (int k = 0; k < 8; k++) { float an = float(k) * 0.785398; sr += lmAt(q + vec2(cos(an), sin(an)) * 5.0).r; }
     lmB.r = sr / 9.0;
-    vec3 haze = uFlashFx.w * uSunColor * lmB.r * (1.0 - lm.g);
+    vec3 haze = uFlashFx.w * uSunColor * floor(lmB.r * max(1.0 - lm.g, 0.0) * 4.0 + 0.5) / 4.0;
     // Sobre la pared del fondo: la mancha en el ratón y, antes de ella, el cono tenue
     vec3 flashBg = lm.b > 0.001 ? lm.b * flashSpot(q) : vec3(0.0);
     flashBg += flash * uFlashSpot.y * (1.0 - smoothstep(uFlashTarget.z * 0.85, uFlashTarget.z, length(fd))) + spill;
     // Pared de fondo de los badlands: clara junto al aire del lado de la luz, oscura hacia dentro, por bandas
+    // Todo el fondo parte de la misma base oscura (BACK_BASE), en la formación y bajo tierra: así no hay línea entre las
+    // dos. Solo lo aclara el sol que le da, por los arcos o por la boca de una cueva (shaftL y el aire iluminado)
+    float base = house ? 1.0 : ${BACK_BASE.toFixed(2)};
     float band = uBad > 0.5 && under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5
-      ? mix(${BADLANDS_DEEP.toFixed(2)}, ${BADLANDS_EDGE.toFixed(2)}, floor(fmAt(q).g * 4.0 + 0.5) / 4.0) : 1.0;
+      ? mix(${BACK_BASE.toFixed(2)}, ${BADLANDS_EDGE.toFixed(2)}, floor(fmAt(q).g * 4.0 + 0.5) / 4.0) : base;
+    band = mix(band, base, floor(smoothstep(1.0, 18.0, under) * 3.0 + 0.5) / 3.0);
     // Haces de luz de los arcos: luz de sol que da en la pared, con el relieve de su textura (cuenta entera aunque la
     // pared esté en la parte oscura de las bandas)
-    float sh = shaftAt(q);
+    float sh = shaftWallAt(q);
     vec3 shaftL = sh > 0.0 ? uSunColor * sh * ${SHAFT_LIGHT.toFixed(2)} * max(dot(Nb, uSunDir), 0.0) / band : vec3(0.0);
-    fragColor = vec4(alb * steps(shade(Nb, q, lmB) * ao + shaftL * ao + flashBg * fndl * 1.4 * ao) * band + haze * uCave, 1.0);
+    float relB = dot(rockB, LUM) / max(dot(uRock, LUM), 1e-3);
+    vec3 lightB = shade(Nb, q, lmB, 1.0) * ao + shaftL * ao + flashBg * fndl * 1.4 * ao;
+    // (la pared lisa de un edificio, sin azar en el corte entre tonos: saldría punteado)
+    fragColor = vec4(alb * (house ? steps(lightB) : terrainTone(lightB, relB, 0.0, cell)) * band + haze * uCave, 1.0);
+    fragColor.rgb = expose(fragColor.rgb);
+    // Bocas de cueva: el aire iluminado por el haz, desde el borde mismo (los de los arcos van en shaft.ts, sobre el cielo)
+    vec4 air = shaftColor(max(shaftCaveAt(q) - shaftAt(q), 0.0)) * ${SHAFT_WALL_AIR.toFixed(2)};
+    fragColor.rgb = fragColor.rgb * (1.0 - air.a) + air.rgb;
     if (uUnlit > 0.5) fragColor = vec4(alb * 0.6, 1.0);   // el fondo de cueva algo más oscuro, para distinguirlo de la roca
   }
   else {

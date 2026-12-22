@@ -1,12 +1,13 @@
 import { Container, Geometry, Mesh, Renderer, RenderTexture, Shader, UniformGroup } from 'pixi.js';
 import { TERRAIN_VERTEX } from './shaders/terrain';
-import { LIGHTMAP_FRAGMENT, POINT_SHADOW_FRAGMENT, FORMATION_FRAGMENT, SHAFT_MAP_FRAGMENT } from './shaders/lightmaps';
+import { DIRECT_FRAGMENT, GATHER_FRAGMENT, COPY_FRAGMENT, LIGHTMAP_FRAGMENT, POINT_SHADOW_FRAGMENT, FORMATION_FRAGMENT, SHAFT_MAP_FRAGMENT } from './shaders/lightmaps';
 import { SHAFT_SAMPLES, SHAFT_STEP } from '../config';
-import { OCC_TEXEL, OCC_MARGIN, LIGHTMAP_TEXEL } from '../config';
+import { OCC_TEXEL, OCC_MARGIN, LIGHTMAP_TEXEL, GI_TEXEL, GI_MARGIN } from '../config';
 
 // Los mapas que describen la luz de la zona visible. Se pintan una vez por fotograma, en este orden:
 //   occ  mapa de obstáculos: el campo de todos los chunks (lo pinta cada chunk con su occMesh)
-//   lm   luz principal, cielo y linterna con sus sombras
+//   ld   luz directa en una rejilla gruesa, y gi, la indirecta (rebotes y dispersión; giPrev = la del fotograma anterior)
+//   lm   luz principal, cielo y linterna con sus sombras, y la indirecta
 //   lm2, lm3  sombras de las luces puntuales 0-3 y 4-7
 //   fm   pared de fondo de los badlands (huecos, luz de la roca de fondo y su sombra) — solo si hay badlands
 //   sh   haces de luz: arcos de los badlands (lee fm) y bocas de cueva
@@ -22,11 +23,16 @@ interface View { x: number; y: number; w: number; h: number }
 
 export class LightMaps {
   readonly occ = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
-  readonly lm = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  // La luz, con decimales (16 bits): con 8 bits los tonos y el relieve de lo oscuro saltaban con cambios mínimos
+  readonly lm = RenderTexture.create({ format: 'rgba16float', width: 256, height: 256, scaleMode: 'linear' });
   readonly lm2 = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
   readonly lm3 = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
   readonly fm = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
   readonly sh = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  private frame = 0;
+  private ld = RenderTexture.create({ format: 'rgba16float', width: 64, height: 64, scaleMode: 'linear' });
+  private gi = RenderTexture.create({ format: 'rgba16float', width: 64, height: 64, scaleMode: 'nearest' });
+  private giPrev = RenderTexture.create({ format: 'rgba16float', width: 64, height: 64, scaleMode: 'nearest' });
   /** Aquí cada chunk añade su occMesh */
   readonly occContainer = new Container();
   private passes: { mesh: Mesh<Geometry, Shader>; holder: Container; target: RenderTexture }[] = [];
@@ -76,7 +82,11 @@ export class LightMaps {
         holder.addChild(mesh);
         this.passes.push({ mesh, holder, target });
       };
-      add(LIGHTMAP_FRAGMENT, this.lm);
+      const giRes = (t: RenderTexture) => ({ uGi: t.source, uGiSampler: t.source.style });
+      add(DIRECT_FRAGMENT, this.ld);
+      add(GATHER_FRAGMENT, this.gi, { ...giRes(this.giPrev), uLd: this.ld.source, uLdSampler: this.ld.source.style });
+      add(LIGHTMAP_FRAGMENT, this.lm, giRes(this.gi));
+      add(COPY_FRAGMENT, this.giPrev, giRes(this.gi));
       add(POINT_SHADOW_FRAGMENT, this.lm2, { pointU: new UniformGroup({ uLightOffset: { value: 0, type: 'f32' } }) });
       add(POINT_SHADOW_FRAGMENT, this.lm3, { pointU: new UniformGroup({ uLightOffset: { value: 4, type: 'f32' } }) });
       add(FORMATION_FRAGMENT, this.fm);
@@ -91,15 +101,24 @@ export class LightMaps {
     (this.shared.uniforms.uShRect as Float32Array).set(sr.rect);
     const fr = this.rect(v, FM_TEXEL, FM_MARGIN);
     (this.shared.uniforms.uFmRect as Float32Array).set(fr.rect);
+    // La luz indirecta, un fotograma sí y otro no (cambia despacio y su rejilla está anclada al mundo). Si la vista cambia
+    // de tamaño o salta, se calcula ya
+    const gr = this.rect(v, GI_TEXEL, GI_MARGIN), last = this.shared.uniforms.uGiRect as Float32Array;
+    const jump = this.gi.width !== gr.w || this.gi.height !== gr.h || Math.abs(last[0] - gr.x0) > 64 || Math.abs(last[1] - gr.y0) > 64;
+    const giNow = jump || ++this.frame % 2 === 0;
+    if (giNow) last.set(gr.rect);
     const count = this.shared.uniforms.uLightCount as number;
     for (const p of this.passes) {
       const fm = p.target === this.fm;
       if (fm && !badlands) continue;                          // sin badlands no hace falta (los haces no lo leen)
       if ((p.target === this.lm2 && count === 0) || (p.target === this.lm3 && count <= 4)) continue;   // sin luces que sombrear
-      const r = fm ? fr : p.target === this.sh ? sr : lr;
+      const grid = p.target === this.ld || p.target === this.gi || p.target === this.giPrev;
+      if (grid && !giNow) continue;
+      const r = grid ? gr : fm ? fr : p.target === this.sh ? sr : lr;
       if (p.target.width !== r.w || p.target.height !== r.h) p.target.resize(r.w, r.h);
       p.mesh.scale.set(r.w, r.h);
       renderer.render({ container: p.holder, target: p.target, clear: true, clearColor: [0, 0, 0, 0] });
     }
+    if (giNow) (this.shared.uniforms.uGiPrevRect as Float32Array).set(gr.rect);
   }
 }

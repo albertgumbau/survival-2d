@@ -1,6 +1,6 @@
 import { mulberry32, hashInt } from '../../util/random';
 import { Surface } from './surface';
-import { BADLANDS_HEIGHT } from '../../config';
+import { BADLANDS_HEIGHT, CHUNK_SIZE, GEN_STEP } from '../../config';
 
 // Formaciones de los badlands (fondo): pilares (butte, columna, tocón) unidos por aletas con arcos, como en Arches.
 // Todo es un campo de distancia: > 0 dentro de la roca, < 0 fuera.
@@ -15,6 +15,8 @@ interface BadPillar {
 }
 const BAD_CELL = 150;           // ancho de cada tramo de los badlands (un pilar como mucho)
 const BAD_CLEAR = 35;           // altura mínima de un hueco de arco
+const HOLE_MARGIN = 448;        // cuánto se mira a cada lado para saber si un hueco está cerrado (px)
+const HOLE_MIN = 30;            // tamaño mínimo de un hueco para que deje pasar un haz (celdas de GEN_STEP px)
 const BAD_SMOOTH = 6;           // radio de la unión suave entre piezas (px)
 
 export class Badlands {
@@ -113,6 +115,70 @@ export class Badlands {
     return A;
   }
 
+  private holeCols = new Map<number, { top: number; solid: Uint8Array }>();
+  private holeMasks = new Map<number, Set<number>>();
+
+  /** Columna i de la rejilla (GEN_STEP px): qué celdas son roca, desde bien por encima de las cimas hasta el suelo */
+  private holeCol(i: number) {
+    let c = this.holeCols.get(i);
+    if (c) return c;
+    const x = i * GEN_STEP, h = this.s.surfaceHeightF(x), top = Math.floor((h - BADLANDS_HEIGHT * 1.5) / GEN_STEP);
+    const solid = new Uint8Array(Math.max(1, Math.ceil(h / GEN_STEP) - top));
+    // (con 2 px de más: una cubierta con un agujero de un píxel sigue siendo un techo)
+    if (this.s.badlandsAt(x) > 0.3) for (let j = 0; j < solid.length; j++) solid[j] = this.badForm(x, (top + j) * GEN_STEP) > -2 ? 1 : 0;
+    if (this.holeCols.size > 4000) this.holeCols.clear();
+    this.holeCols.set(i, c = { top, solid });
+    return c;
+  }
+
+  /**
+   * Huecos de la pared en la columna de chunks cx: el aire rodeado de roca y suelo por todos lados (arcos y ventanas).
+   * Se rellena desde el cielo, como un cubo de pintura: lo que el cielo alcanza no es un hueco (dos pilares sin techo, o
+   * con la cubierta partida). Se mira HOLE_MARGIN px a cada lado, más que el arco más ancho: así un hueco sale entero e
+   * igual desde cualquier chunk. Devuelve si la celda (columna, fila) de la rejilla es hueco.
+   */
+  holesFor(cx: number): (i: number, j: number) => boolean {
+    const id = (i: number, j: number) => (i - i0) * 65536 + (j + 32768);
+    const m = HOLE_MARGIN / GEN_STEP, w = CHUNK_SIZE / GEN_STEP + 1 + 2 * m, i0 = cx * CHUNK_SIZE / GEN_STEP - m;
+    let holes = this.holeMasks.get(cx);
+    if (!holes) {
+      const cols = Array.from({ length: w }, (_, k) => this.holeCol(i0 + k));
+      const top = Math.min(...cols.map((c) => c.top)) - 1, H = Math.max(...cols.map((c) => c.top + c.solid.length)) - top + 1;
+      const g = new Uint8Array(w * H);                            // 0 = aire, 1 = roca o suelo, 2 = alcanzado
+      cols.forEach((c, i) => { for (let j = 0; j < H; j++) { const r = j + top - c.top; g[j * w + i] = r < 0 ? 0 : r >= c.solid.length ? 1 : c.solid[r]; } });
+      const stack: number[] = [];
+      const push = (k: number) => { if (g[k] === 0) { g[k] = 2; stack.push(k); } };
+      const flood = () => {
+        const got: number[] = [];
+        while (stack.length) {
+          const k = stack.pop()!, i = k % w;
+          got.push(k);
+          if (i > 0) push(k - 1);
+          if (i < w - 1) push(k + 1);
+          if (k >= w) push(k - w);
+          if (k < w * (H - 1)) push(k + w);
+        }
+        return got;
+      };
+      for (let i = 0; i < w; i++) push(i);
+      for (let j = 0; j < H; j++) { push(j * w); push(j * w + w - 1); }
+      flood();
+      holes = new Set();
+      for (let k = 0; k < g.length; k++) {
+        if (g[k] !== 0) continue;
+        push(k);
+        const cells = flood();
+        if (cells.length < HOLE_MIN) continue;                     // un poro de la roca no deja pasar un haz
+        // Una celda más por cada lado: que llegue hasta la misma roca
+        for (const c of cells) for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) holes.add(id(i0 + c % w + di, top + Math.floor(c / w) + dj));
+      }
+      if (this.holeMasks.size > 64) this.holeMasks.clear();
+      this.holeMasks.set(cx, holes);
+    }
+    const set = holes;
+    return (i, j) => set.has(id(i, j));
+  }
+
   /** Estratos: capas horizontales; las blandas se erosionan más y quedan metidas (px que se meten a esa altura) */
   private badStrata(x: number, y: number): number {
     const L = y / 15 + 0.6 * this.s.detailNoise.noise2(x * 0.003, 2.0);
@@ -148,7 +214,7 @@ export class Badlands {
       const up = P.base - y, dx = x - P.x;
       if (up < P.H + 20 && up > -260 && Math.abs(dx) < P.hw * Math.max(1, P.cap) + P.flare + 20) {
         const v = Math.max(0, Math.min(1, up / P.H));
-        let hw = P.hw * (1 - 0.12 * v) + P.flare * Math.pow(Math.max(0, 1 - up / 45), 2);
+        let hw = P.hw * (1 - 0.12 * v) + P.flare * Math.pow(Math.max(0, Math.min(1.25, 1 - up / 45)), 2);   // (con tope: por debajo de la base no se abre más, o lo cortaría en vertical el límite de arriba)
         hw -= strata() * Math.min(1, P.hw / 30);                  // en los finos se notan menos (si no, parecen retorcidos)
         let g = Math.min(hw - Math.abs(dx), P.H - up);
         G = G < -90 ? g : smax(G, g);

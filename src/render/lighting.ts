@@ -1,6 +1,6 @@
 import { Texture } from 'pixi.js';
 import {
-  SUN_ANGLE, SUN_FRONT, SUN_SKY_MIX, SUN_INTENSITY, AMBIENT_INTENSITY, CAVE_AMBIENT, MAX_LIGHTS, TEXTURE_NORMAL_BAKE,
+  SUN_ANGLE, SUN_FRONT, SUN_SKY_MIX, LIGHT_SATURATION, SUN_INTENSITY, AMBIENT_INTENSITY, CAVE_AMBIENT, MAX_LIGHTS, TEXTURE_NORMAL_BAKE,
 } from '../config';
 
 // Sistema de luz.
@@ -26,6 +26,8 @@ export interface PointLight {
 
 const rgb = (hex: number): RGB => [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
 const mix3 = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+/** El mismo brillo con menos color */
+const fade = (c: RGB): RGB => { const l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114; return mix3([l, l, l], c, LIGHT_SATURATION); };
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export class Lighting {
@@ -56,10 +58,10 @@ export class Lighting {
     this.skyBottom = bottom;
     const t = rgb(top), b = rgb(bottom);
     // El sol tiene el color y el brillo del cielo: un cielo oscuro (noche) da un sol tenue
-    const sun = mix3(t, b, SUN_SKY_MIX);
+    const sun = fade(mix3(t, b, SUN_SKY_MIX));
     this.sunColor = [sun[0] * SUN_INTENSITY, sun[1] * SUN_INTENSITY, sun[2] * SUN_INTENSITY];
     // La ambiente es la media del cielo, más apagada
-    const amb = mix3(t, b, 0.5);
+    const amb = fade(mix3(t, b, 0.5));
     this.ambient = [amb[0] * AMBIENT_INTENSITY, amb[1] * AMBIENT_INTENSITY, amb[2] * AMBIENT_INTENSITY];
     // En las cuevas queda una luz tenue con el tono del cielo, pero menos saturada
     const am = Math.max(amb[0], amb[1], amb[2], 0.001);
@@ -149,6 +151,26 @@ export function buildNormalMap(tex: Texture): Texture {
   s.style.mipmapFilter = 'linear';
   return nt;
 }
+
+/**
+ * Varias texturas de 32×32 en una tira (una detrás de otra): el shader del terreno solo puede leer 16 texturas, así que
+ * los materiales secundarios van juntos y se lee cada uno por su índice (ver matA/matN en shaders/terrain.ts)
+ */
+export function buildAtlas(list: Texture[]): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = ATLAS_TILE * list.length; canvas.height = ATLAS_TILE;
+  const ctx = canvas.getContext('2d')!;
+  list.forEach((t, i) => ctx.drawImage(t.source.resource as CanvasImageSource, i * ATLAS_TILE, 0, ATLAS_TILE, ATLAS_TILE));
+  const at = Texture.from(canvas);
+  const s = at.source;
+  s.autoGenerateMipmaps = true;
+  s.style.addressMode = 'clamp-to-edge';
+  s.style.magFilter = 'nearest';
+  s.style.minFilter = 'nearest';
+  s.style.mipmapFilter = 'linear';
+  return at;
+}
+export const ATLAS_TILE = 32;
 
 /** La cuenta del mapa de normales, separada para poder probarla sin navegador. Devuelve RGBA: rg = normal xy * 0.5 + 0.5, b = altura. */
 export function normalsFromPixels(px: ArrayLike<number>, w: number, h: number, strength: number): Uint8ClampedArray {

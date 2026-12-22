@@ -12,16 +12,17 @@ export interface Material {
   sss?: number;            // luz que atraviesa las partes finas (plantas)
   emissive?: number;       // brillo propio mínimo
   highlightOnly?: boolean; // las normales solo suman brillos (el personaje: así no parece de plástico)
+  buried?: boolean;        // props: plantados en el terreno, que los tapa con un corte limpio
   dome?: number;           // relieve de cúpula (bichos con caparazón)
   domeR?: number;
 }
 
 export const MATERIALS = {
   player: { relief: 1, highlightOnly: true },
-  rock: { relief: 1 },
-  plant: { relief: 1, sss: PLANT_SSS },
-  matte: { relief: 0.35 },                     // hierba seca y demás cosas secas y finas: ni brillan ni dejan pasar la luz
-  glow: { relief: 1, emissive: GLOW_PROP_MIN },
+  rock: { relief: 1, buried: true },
+  plant: { relief: 1, sss: PLANT_SSS, buried: true },
+  matte: { relief: 0.35, buried: true },                     // hierba seca y demás cosas secas y finas: ni brillan ni dejan pasar la luz
+  glow: { relief: 1, emissive: GLOW_PROP_MIN, buried: true },
   critter: { relief: 1, dome: CRITTER_DOME, domeR: 2 },
 } satisfies Record<string, Material>;
 
@@ -66,12 +67,13 @@ export class SpriteLayers {
       uSSS: { value: m.sss ?? 0, type: 'f32' },
       uHighlightOnly: { value: m.highlightOnly ? 1 : 0, type: 'f32' },
       uDome: { value: m.dome ?? 0, type: 'f32' },
+      uBury: { value: m.buried ? 1 : 0, type: 'f32' },
       uDomeR: { value: m.domeR ?? 2, type: 'f32' },
     });
     const filter = this.makeFilter(uniforms);
     const layer: Layer = { content, uniforms, hideOnMap: !!opts.hideOnMap, area: new Rectangle(0, 0, 1, 1) };
     if (opts.prerender) {
-      const rt = RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest' });
+      const rt = RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest', dynamic: true });   // (dynamic: ver main.ts)
       const sprite = new Sprite(rt);
       sprite.filters = [filter];
       const holder = new Container();

@@ -1,5 +1,5 @@
 import { World } from '../world/world';
-import { isSolid, isPlatform } from '../world/tiles';
+import { Tile, isSolid, isPlatform } from '../world/tiles';
 import {
   PLAYER_SPEED, RUN_SPEED_MULT, RUN_MAX_SLOPE, PLAYER_ACCEL, PLAYER_AIR_ACCEL, PLAYER_FRICTION, GRAVITY, JUMP_SPEED, JUMP_HORIZONTAL, MAX_FALL_SPEED,
   PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_CROUCH_HEIGHT, PLAYER_CROUCH_MIN, PLAYER_CROUCH_SPEED, SLOPE_SLOWDOWN, SLOPE_SPEED_MIN, PLAYER_STEP_UP, PLATFORM_DROP_TIME, PLAYER_AIR_STEP, PLAYER_CORNER_NUDGE,
@@ -93,7 +93,9 @@ export class Player implements BodyState {
    */
   private platform(px: number, py: number) {
     if (this.dropT > 0) return false;
-    return isPlatform(this.world.getTile(px + 0.5, py + 0.5)) && !isPlatform(this.world.getTile(px + 0.5, py - 0.5));
+    // Se pisa su cara de arriba: encima, otra cosa (un escalón bajo la rejilla del suelo también tiene cara)
+    const t = this.world.getTile(px + 0.5, py + 0.5);
+    return isPlatform(t) && this.world.getTile(px + 0.5, py - 0.5) !== t;
   }
 
   /**
@@ -111,6 +113,21 @@ export class Player implements BodyState {
     }
     for (let py = t + 1; py < b; py++) if (this.solid(l, py) || this.solid(r, py)) return true;
     return false;
+  }
+
+  /** La cara de arriba más alta de un escalón de metal bajo la caja en x, hasta PLAYER_LEDGE px por encima de los pies */
+  private stairTop(x: number, y: number): number | null {
+    const l = x - PLAYER_WIDTH / 2;
+    let best: number | null = null;
+    for (let px = l; px < l + PLAYER_WIDTH; px++) {
+      for (let yy = y - PLAYER_LEDGE; yy < y; yy++) {
+        if (this.world.getTile(px + 0.5, yy + 0.5) === Tile.Metal && this.world.getTile(px + 0.5, yy - 0.5) !== Tile.Metal) {
+          if (best === null || yy < best) best = yy;
+          break;
+        }
+      }
+    }
+    return best;
   }
 
   /** Igual, pero mirando toda la caja por dentro (solo al aparecer) */
@@ -154,6 +171,12 @@ export class Player implements BodyState {
     const maxUp = this.onGround ? Math.max(PLAYER_STEP_UP, PLAYER_LEDGE) : Math.max(PLAYER_STEP_UP, PLAYER_AIR_STEP);
     const plat = this.vy < 0 ? 0 : this.onGround ? PLAYER_STEP_UP + 1 : 1;   // subiendo (saltando a través de una losa) no se pisa
     while (n !== 0) {
+      // Escalera de metal: sus escalones son plataformas con contrahuella, que el pie atraviesa. Andando, si delante hay
+      // la cara de arriba de un escalón a poca altura, se sube a ella
+      if (this.onGround && this.vy >= 0 && this.dropT <= 0) {
+        const top = this.stairTop(this.x + dir, this.y);
+        if (top !== null && !this.collides(this.x + dir, top, this.height, plat)) { this.x += dir; this.y = top; n -= dir; continue; }
+      }
       if (!this.collides(this.x + dir, this.y, this.height, plat)) { this.x += dir; n -= dir; continue; }
       // Subir: se sube 1 píxel cada vez (comprobando que cabe) y desde ahí se prueba el paso de lado
       let moved = false, climbed = 0;

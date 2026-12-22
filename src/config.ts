@@ -25,8 +25,11 @@ export const SUN_ANGLE = 25;                   // de dónde viene el sol: grados
 export const SUN_FRONT = 0.55;                 // cuánto viene el sol "desde la cámara": más alto = las caras planas reciben más luz
 export const SUN_SKY_MIX = 0.3;                // color del sol: 0 = el de arriba del cielo, 1 = el de abajo
 export const SUN_INTENSITY = 1.6;              // fuerza del sol
+export const LIGHT_SATURATION = 0.88;          // cuánto color del cielo llevan el sol y la luz ambiente (1 = todo, 0 = luz blanca)
+export const LIGHT_KNEE = 0.7;                 // a partir de este brillo, lo iluminado se comprime sin cambiar de tono (si no, el naranja se quema a amarillo)
+export const LIGHT_BURN = [1.0, 0.9, 0.7];      // hacia qué color se va lo que se pasa de brillo (crema)
 export const AMBIENT_INTENSITY = 0.55;         // luz que llega de todo el cielo (rellena las sombras)
-export const CAVE_AMBIENT = 0.08;              // luz que hay en las cuevas profundas, para que se vea algo (0 = negro total). Lleva el tono del cielo
+export const CAVE_AMBIENT = 0.04;              // luz que hay en las cuevas profundas, para que se vea algo (0 = negro total). Lleva el tono del cielo
 export const ROCK_LIGHT_DEPTH = 30;            // píxeles que penetra la luz dentro de la roca desde su borde
 export const ROCK_FADE_TAIL = 2.2;              // la luz más tenue de la roca se apaga del todo a ROCK_LIGHT_DEPTH × esto (corte menos evidente)
 export const ROCK_FADE_DITHER = 0.8;           // tramado de píxeles al pasar de un tono a otro dentro de la roca (0 = corte seco)
@@ -42,6 +45,15 @@ export const EDGE_BEVEL_STRENGTH = 0.5;        // cuánto se inclina la luz en e
 export const TEXTURE_NORMAL_STRENGTH = 0.4;     // relieve de la textura (el mapa de normales que se calcula de sus luces y sombras)
 export const TEXTURE_NORMAL_BAKE = 3;          // relieve con el que se calcula ese mapa al cargar (más alto = piedras más marcadas)
 export const LIGHT_STEPS = 6;                  // tonos de luz como mucho, contando el negro: negro, sombra, medio y luz (0 = degradado suave)
+export const LIGHT_DARK_STEPS = 2;             // el tono más oscuro se parte en estos: la luz tenue de cuevas y edificios se apaga poco a poco
+// Que se distinga el terreno (lo que se pisa) de la pared del fondo
+export const BACK_SHADOW = 0.45;            // luz del fondo justo detrás del terreno: la sombra que echa sobre él (1 = sin sombra)
+export const BACK_SHADOW_WIDTH = 16;        // hasta dónde llega esa sombra (píxeles)
+export const EDGE_RIM = 0.25;                  // filo de luz en el borde del terreno: cuánta luz de más (0 = nada)
+export const BACK_TINT = [0.84, 0.9, 1.0];   // color del fondo: más oscuro y frío que el terreno, para que quede lejos
+export const BACK_BASE = 0.6;                  // luz de base de todo el fondo (formaciones y cuevas): oscuro salvo donde le da el sol
+export const BACK_RELIEF = 0.5;                // relieve de las piedras del fondo (el terreno tiene más)
+export const ROCK_VARIATION = 0.14;            // manchas grandes más claras y más oscuras en el terreno (0 = todo igual)
 export const MAX_LIGHTS = 16;
 // Sombras de las luces dinámicas: cada píxel lanza un rayo hacia cada luz por el campo del terreno, a saltos (sphere tracing)
 export const SHADOW_STEPS = 32;                // saltos máximos por rayo (más = sombras correctas más lejos, pero más caro)
@@ -55,6 +67,16 @@ export const SUN_RAY_LENGTH = 256;             // hasta dónde se busca si algo 
 export const SKY_RAYS = 5;                     // rayos hacia el cielo por texel: la luz difusa que se cuela por las entradas
 export const SKY_RAY_LENGTH = 200;             // hasta dónde se busca el cielo (más = la luz entra más hondo en las cuevas)
 export const SKY_RAY_SPREAD = 65;              // abanico de esos rayos, en grados desde la vertical
+// Luz indirecta: propagación de verdad, con rebotes en las paredes y dispersión en el aire (ver GATHER_FRAGMENT)
+export const GI_TEXEL = 8;                     // píxeles de juego por celda de la rejilla de luz indirecta
+export const GI_MARGIN = 200;                  // la rejilla cubre también esto fuera de pantalla: la luz de fuera de la vista también rebota
+export const GI_RAYS = 32;                     // direcciones que mira cada celda (más = más fina y más cara)
+export const GI_STEPS = 18;                    // saltos máximos de cada una
+export const GI_REACH = 260;                   // el aire apaga la luz a esta distancia (px): más alto = entra más hondo en cuevas y edificios
+export const GI_BLEND = 0.4;                   // cuánto de la luz indirecta nueva entra en cada pasada (más bajo = cambia más suave)
+export const GI_STRENGTH = 2.4;                // fuerza de la luz indirecta del cielo bajo techo
+export const GI_ALBEDO = 0.55;                 // qué parte de la luz devuelven las paredes en cada rebote
+export const GI_AIR = 0.0035;                  // luz que dispersa el aire iluminado (el haz del sol y el de la linterna), por píxel
 export const LIGHT_HAZE = 0.15;                 // polvo en el aire de las cuevas: lo visibles que son los haces de luz (0 = nada)
 
 // ── Linterna ──
@@ -146,6 +168,9 @@ export const MOSS_GLOW = 0.35;                // brillo propio del musgo (se ve 
 export const MOSS_DEPTH = 5;                  // grosor de la capa de musgo en los suelos (en techos y paredes, algo menos)
 export const SAND_AMOUNT = 0.3;               // cuánta arena hay: 0 = nada, 0.5 = la mitad del terreno, 1 = todo
 export const SAND_GRIT = 0.35;                // lo granulado que es el borde arena-roca: 0 = borde liso, más alto = más ancho y ruidoso
+export const SAND_STONES = 0.8;               // cuánto se mete la arena entre las piedras en el borde: rellena antes las juntas y deja piedras asomando (0 = nada)
+export const SAND_WANDER = 0.5;               // lenguas de arena y de tierra que entran una en la otra (0 = borde redondeado)
+export const SAND_DUST = 0.6;                 // cuánto se acercan sus colores junto al borde (0 = nada)
 export const SAND_GRIT_CLUMP = 0.5;           // cuánto se agrupa ese ruido en grumos (0 = granos sueltos, 1 = solo grumos)
 
 // ── Generación: limpieza ─────────────────────────────────
@@ -290,6 +315,7 @@ export const SSS_TINT: [number, number, number] = [1.0, 0.62, 0.32];   // color 
 export const PROP_SLOT = 36;
 export const PROP_CHANCE = 0.4;
 export const SLAB_PROP_CHANCE = 0.3;        // probabilidad de un matojo en cada tramo de losa
+export const PALETTE_COLORS = 64;             // colores de toda la imagen (paleta por octree, ver fx/palette.ts); menos = más pixel art; 0 = sin límite
 export const PROP_CLUMP_CHANCE = 0.5;         // los props con clump salen en matas (1..clump más al lado) con esta probabilidad; si no, solos
 export const PROP_JITTER = 0.8;               // cuánto se mueve dentro de su tramo (0 = en el centro, 1 = en cualquier sitio)
 export const CAVE_PROP_CELL = 40;             // cuevas: tamaño de las celdas de la rejilla (una seta como mucho por celda)
@@ -327,9 +353,12 @@ export const CAVE_POOL_CELL = 220;            // la zona de cuevas se divide en 
 export const CAVE_POOL_CHANCE = 0.45;         // probabilidad de que una celda busque charca
 export const CAVE_POOL_MIN_DEPTH = 80;        // por debajo de la superficie
 export const CAVE_POOL_MAX_DEPTH = 22;        // profundidad máxima del agua
-export const MUD_WIDTH = 14;                  // grosor del barro alrededor del agua (píxeles)
+export const MUD_WIDTH = 26;                  // grosor del barro alrededor del agua (píxeles)
+export const WET_DARK = [0.42, 0.44, 0.5];      // tierra mojada junto al agua: la misma tierra, más oscura y algo más fría
 export const MUD_TEXTURE = './assets/tiles/mud.png';
 export const SLAB_TEXTURE = './assets/tiles/coarse_ground.png';   // losas de los badlands (plataformas)
+export const CONCRETE_TEXTURE = './assets/tiles/concrete.png';  // paredes y suelos de los edificios
+export const METAL_TEXTURE = './assets/tiles/metal.png';        // escaleras de los edificios (plataformas, como las losas)
 export const GRASS_TEXTURE = './assets/tiles/grass.png';
 export const GRASS_DEPTH = 6;                 // grosor del musgo de la superficie (píxeles de terreno)
 export const GRASS_TUFT_SPACING = 4;
@@ -338,6 +367,12 @@ export const GRASS_AMOUNT = 0;                // parte de la superficie con hier
 export const GRASS_WATER_REACH = 70;          // la hierba crece hasta tantos píxeles de la orilla (más en los lagos grandes), cada vez más rala
 export const WATER_COLOR = 0x1d333a;          // color del agua cerca de la superficie
 export const WATER_DEEP_COLOR = 0x05090c;     // color en lo hondo (gradiente según la profundidad)
+export const WATER_TINT = 0x94bbd0;           // color de la luz que ha atravesado el agua (gris azulado): tiñe el lecho y lo que se ve a través
+export const WATER_TINT_DEPTH = 10;           // píxeles de agua en los que la luz pierde casi todo su color cálido (más bajo = tiñe antes)
+export const WATER_TINT_MAX = 0.72;           // cuánto llega a teñir en lo hondo (0 = nada, 1 = sin rastro del color original)
+export const WATER_BAND = 5;                   // alto de las franjas de color del agua (píxeles de juego)
+export const WATER_BED_LIGHT = 0.42;          // filo de luz sobre el lecho, de orilla a orilla: que se distinga el fondo (0 = nada)
+export const WATER_BED_WIDTH = 2;              // grosor de ese filo (píxeles de juego)
 export const WATER_DISTORT = 1.2;             // distorsión de lo que se ve a través (píxeles de juego)
 export const WATER_SPRING = 60;               // lo que tira cada columna de vuelta al reposo
 export const WATER_DAMPING = 2.5;             // lo que tarda en calmarse (más alto = se calma antes)
@@ -459,7 +494,6 @@ export const BADLANDS_AMOUNT = 0.3;            // parte del mundo que es badland
 export const BADLANDS_HEIGHT = 230;            // altura de las formaciones (px sobre la superficie)
 export const BADLANDS_FORM_BELOW = 20;         // la formación sigue tantos px bajo la superficie (se junta con el fondo de cueva)
 export const BADLANDS_DEPTH = 40;             // a cuántos px del aire (hacia el sol) la formación queda ya del todo oscura
-export const BADLANDS_DEEP = 0.6;              // lo oscura que queda por dentro (1 = como está, 0 = negro)
 export const BADLANDS_EDGE = 1.7;              // lo clara que queda junto al aire del lado del sol
 export const BADLANDS_SLAB_MIN = 45;         // las losas solo por encima de tantos px sobre el suelo (así no molestan al andar)
 export const BADLANDS_SLAB_SLOPE = 1.5;      // pendiente máxima de la cara de arriba para llevar losa (1 = 45°)
@@ -467,9 +501,24 @@ export const SLAB_ABOVE = 4;                // la roca que queda tantos px por e
 export const PLATFORM_DROP_TIME = 0.22;        // al pulsar S sobre una plataforma, cuánto tiempo deja de pisarlas (s)
 export const SHAFT_SAMPLES = 48;              // haces: muestras hacia la luz (más = más largos y suaves)
 export const SHAFT_STEP = 4;                  // separación entre muestras (px): SAMPLES × STEP = largo máximo del haz
-export const SHAFT_DECAY = 0.965;            // cuánto pesa cada muestra respecto a la anterior (el haz se apaga al alejarse del hueco)
 export const SHAFT_CAVE_DEPTH = 220;          // en las bocas de cueva, el haz se apaga tras recorrer tanto desde la boca (px)
 export const SHAFT_CAVE_FADE = 90;            // los haces se apagan en tantos px al entrar bajo la superficie (boca de cueva)
 export const BADLANDS_SHAFT = 0.4;            // fuerza del polvo iluminado de los haces en el aire, sobre el cielo (0 = nada)
-export const SHAFT_LIGHT = 1.6;               // luz que los haces echan sobre la pared y el fondo de cueva (× luz del sol; con su relieve)
+export const SHAFT_WALL_AIR = 0.55;            // cuánto del polvo de los haces se ve sobre la pared (el resto es luz en su textura; más = más velado)
+export const SHAFT_LIGHT = 1.8;               // luz que los haces echan sobre la pared y el fondo de cueva (× luz del sol; con su relieve)
 export const BADLANDS_ARCH_SHADOW = 0.7;      // cuánto sol quitan los arcos y pilares a lo que tienen debajo (personajes, props, suelo)
+
+// ─── Edificios ───
+// Su propio bioma (nunca en los badlands ni en el agua). Habitaciones de concreto apiladas, con escaleras de
+// metal (escalones de verdad: se suben solos, ver PLAYER_LEDGE) y huecos por donde entra la luz.
+export const BUILDINGS: boolean = false;       // edificios sí o no (apagados: el diseño está por madurar)
+export const BUILDING_CELL = 750;             // como mucho un edificio por tramo de tantos px
+export const BUILDING_CHANCE = 0.9;           // probabilidad de edificio en cada tramo dentro del bioma
+export const BUILDING_FREQUENCY = 0.00022;    // tamaño del bioma (más bajo = zonas más largas)
+export const BUILDING_AMOUNT = 0.55;          // cuánto del mundo es bioma de edificios (0..1)
+export const BUILDING_WALL = 8;               // grosor de paredes, suelos y techos (px)
+export const BUILDING_STEP = 8;               // escalones: alto y ancho (px; <= PLAYER_LEDGE para subirlos andando)
+export const CONCRETE_BRIGHTNESS = 0.7;       // lo claro que es el concreto (1 = como en su textura)
+export const CONCRETE_GRAIN = 0.22;            // cuánto se notan las motas y poros de su textura (0 = liso)
+export const CONCRETE_BACK = 0.4;              // lo clara que es la pared del fondo de dentro, respecto a las de delante
+export const BUILDING_GRASS = 0.55;           // cuánta hierba crece dentro (0..1)

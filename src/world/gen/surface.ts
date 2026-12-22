@@ -116,8 +116,17 @@ export class Surface {
     return 0;
   }
 
-  surfaceHeightF(x: number): number {
+  /** La superficie con sus cubetas, antes de allanarla bajo los edificios */
+  naturalHeightF(x: number): number {
     return this.baseSurface(x) + this.poolDip(x);
+  }
+
+  /** Lo pone el generador: allana el terreno bajo los edificios (ver Buildings.grade) */
+  grade: ((x: number, h: number) => number) | null = null;
+
+  surfaceHeightF(x: number): number {
+    const h = this.naturalHeightF(x);
+    return this.grade ? this.grade(x, h) : h;
   }
 
   /** Altura de la superficie en la columna x (en píxeles) */

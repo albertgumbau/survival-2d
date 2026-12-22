@@ -3,8 +3,9 @@ import { World } from '../world/world';
 import { Tile, isSolid } from '../world/tiles';
 import {
   PROPS, PROP_SLOT, PROP_CHANCE, PROP_CLUMP_CHANCE, SLAB_PROP_CHANCE, PROP_JITTER, PROP_SPAWN_MARGIN, WIND_STRENGTH, WIND_GUST_SPEED,
-  CAVE_PROP_CELL, CAVE_PROP_CHANCE, CAVE_PROP_MIN_DEPTH, GRASS_AMOUNT, GRASS_TUFT_SPACING, GRASS_TUFT_COVER,
+  CAVE_PROP_CELL, CAVE_PROP_CHANCE, CAVE_PROP_MIN_DEPTH, GRASS_AMOUNT, GRASS_TUFT_SPACING, GRASS_TUFT_COVER, BUILDING_GRASS,
 } from '../config';
+import type { Building } from '../world/gen/buildings';
 import { BodyState } from './character';
 import { Lighting, PointLight } from '../render/lighting';
 import { rotated } from '../render/rotsprite';
@@ -75,6 +76,8 @@ export class Props {
   private slabSlots = new Map<number, Item | null>();
   /** Hierba: matas por tramos de GRASS_CELL (null = tramo aún sin generar) */
   private tufts = new Map<number, Item[]>();
+  /** Hierba de dentro de los edificios (por edificio: la clave es su x0) */
+  private builds = new Map<number, Item[]>();
   private time = 0;
 
   private constructor(private world: World, private seed: number, private lighting: Lighting) {}
@@ -89,6 +92,9 @@ export class Props {
     }
     return p;
   }
+
+  /** Los dibujos de todos los props */
+  get textures(): Texture[] { return [...this.tex.values()].map((t) => t.tex); }
 
   /** Roca (la losa no: sus props van aparte, en spawnSlab) */
   private solid(x: number, y: number) { return isSolid(this.world.getTile(x + 0.5, y + 0.5)); }
@@ -157,8 +163,12 @@ export class Props {
     const r = (k: number) => hash(this.seed * 7919 + k, slot);
     if (r(1) > PROP_CHANCE) return null;
     const x = Math.round((slot + 0.5 + (r(2) - 0.5) * PROP_JITTER) * PROP_SLOT);
-    const g = this.ground(x, this.world.surfaceHeight(x));
-    if (g === null) return this.world.isLoaded(x, this.world.surfaceHeight(x)) ? null : undefined;   // sin generar: se reintenta
+    if (this.world.buildingAt(x, 24)) return null;                     // donde hay un edificio, no
+    // Todo lo que se mira alrededor (el suelo puede estar a 80 px de aquí, y las matas de al lado a otros 80) tiene que estar generado; si no, se reintenta
+    const sy = this.world.surfaceHeight(x);
+    for (const ox of [-48, 48]) for (const oy of [-166, 0, 166]) if (!this.world.isLoaded(x + ox, sy + oy)) return undefined;
+    const g = this.ground(x, sy);
+    if (g === null) return null;
     const gl = this.ground(x - 5, g), gr = this.ground(x + 5, g);
     if (gl === null || gr === null) return null;
     const slope = (gr - gl) / 10;
@@ -244,7 +254,7 @@ export class Props {
       const x = Math.round(cell * GRASS_CELL + (k + 0.5 + (r(1) - 0.5) * 0.8) * GRASS_TUFT_SPACING);
       const sy = this.world.surfaceHeight(x);
       if (!this.world.isLoaded(x, sy - 80) || !this.world.isLoaded(x, sy + 80)) { for (const it of out) this.remove(it); return undefined; }
-      if (this.world.poolDipAt(x) > 0.5) continue;                       // dentro del agua no
+      if (this.world.poolDipAt(x) > 0.5 || this.world.buildingAt(x, 8)) continue;   // dentro del agua o de un edificio no
       // A matojos: un ruido suave decide dónde hay grupo y dónde claro (el borde, algo deshilachado)
       if (vnoise(x * 0.045 + 7.3, 19.1) + (r(4) - 0.5) * 0.15 < 1 - GRASS_TUFT_COVER) continue;
       const g = this.ground(x, sy);
@@ -256,6 +266,30 @@ export class Props {
       const flip = r(2) < 0.5 ? -1 : 1;
       // Cada mata, hundida entre 0 y 5 píxeles al azar: así no salen todas igual de altas
       out.push(this.place(def, x, g + Math.floor(r(5) * 6), Math.atan(slope) * def.tilt * flip, flip, r(3) * 6.283));
+    }
+    return out;
+  }
+
+  /** Dentro de un edificio: hierba a matas por los suelos (y algún matojo seco) */
+  private spawnBuilding(b: Building): Item[] | undefined {
+    const grass = PROPS.find((d) => d.grass), small = PROPS.filter((d) => d.small);
+    if (!grass) return [];
+    const out: Item[] = [];
+    let n = 0;
+    for (const fl of b.floors) {
+      for (let x = Math.round(fl.x0); x <= fl.x1; x += GRASS_TUFT_SPACING) {
+        const r = (j: number) => hash(this.seed * 6007 + j, Math.round(b.x0) * 977 + n);
+        n++;
+        if (!this.world.isLoaded(x, fl.y - 80) || !this.world.isLoaded(x, fl.y + 80)) { for (const it of out) this.remove(it); return undefined; }
+        if (vnoise(x * 0.04 + 3.1, fl.y * 0.03 + 7.7) + (r(1) - 0.5) * 0.2 < 1 - BUILDING_GRASS) continue;
+        const g = this.ground(x, fl.y);
+        if (g === null || Math.abs(g - fl.y) > 2) continue;
+        const flip = r(2) < 0.5 ? -1 : 1;
+        const def = r(4) < 0.12 && small.length ? pickWeighted(small, r(5)) : grass;
+        const it = this.place(def, x, g + (def === grass ? Math.floor(r(3) * 6) : 0), 0, flip, r(6) * 6.283);
+        it.still = true;
+        out.push(it);
+      }
     }
     return out;
   }
@@ -328,6 +362,11 @@ export class Props {
     // Hierba
     const ga = Math.floor((viewX - m) / GRASS_CELL), gb = Math.ceil((viewX + viewW + m) / GRASS_CELL), kg = m * 2 / GRASS_CELL;
     refresh(this.tufts, range(ga, gb), (c) => c >= ga - kg && c <= gb + kg, (c) => this.spawnTufts(c), (t) => { for (const it of t) this.remove(it); });
+    // Edificios
+    const near = new Map<number, Building>();
+    for (const bd of this.world.buildingsNear(viewX - m, viewX + viewW + m)) near.set(Math.round(bd.x0), bd);
+    const kept = new Set(this.world.buildingsNear(viewX - m * 3, viewX + viewW + m * 3).map((bd) => Math.round(bd.x0)));
+    refresh(this.builds, near.keys(), (k) => kept.has(k), (k) => this.spawnBuilding(near.get(k)!), (t) => { for (const it of t) this.remove(it); });
     // Cuevas: rejilla 2D. Si la celda está a la vista se espera a que salga de ella: así las setas (y su luz) nunca
     // aparecen delante del jugador cuando la cueva termina de cargar
     const C = CAVE_PROP_CELL, kc = m * 2 / C;
@@ -345,6 +384,15 @@ export class Props {
     }, (key) => { const cx = Math.round(key / 92821); return this.spawnCave(cx, key - cx * 92821); }, dropAll);
   }
 
+  /** ¿Bajo el agua de verdad? (los charcos cercanos, los mismos que usa el terreno: orilla a orilla, nivel y fondo) */
+  private underWater(x: number, y: number): boolean {
+    const u = this.world.shared.uniforms, P = u.uMudPools as Float32Array;
+    for (let i = 0; i < (u.uMudCount as number) * 4; i += 4) {
+      if (x > P[i] - 1 && x < P[i + 1] + 1 && y > P[i + 2] + 1 && y < P[i + 3] + 8) return true;
+    }
+    return false;
+  }
+
   /**
    * Viento y contacto con el personaje. Los árboles se mecen despacio y solo la copa (cuanto más arriba, más); los
    * arbustos se doblan desde la base. Al pisar un hierbajo o arbusto se dobla hacia donde vas y se aplasta un poco,
@@ -360,6 +408,7 @@ export class Props {
     for (const it of all) {
       if (!it || !it.base) continue;
       const bendy = !!it.def.bend, grass = !!(it.def.grass || it.def.wavy);
+      if (grass) { it.s.visible = !this.underWater(it.x, it.y); if (!it.s.visible) continue; }
       // Viento: rachas lentas que recorren el mapa; los arbustos tienen además un balanceo propio algo más vivo
       const gust = 0.5 + 0.5 * Math.sin(t * WIND_GUST_SPEED * 6.283 - it.x * 0.004);
       const sway = bendy

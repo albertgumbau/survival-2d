@@ -1,7 +1,7 @@
 import { FIELD_RANGE } from '../../world/gen/generator';
 import {
-  SHAFT_CAVE_FADE, SHAFT_CAVE_DEPTH, SHAFT_SAMPLES, SHAFT_STEP, SHAFT_DECAY,
-  MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
+  BADLANDS_SHAFT, SHAFT_CAVE_FADE, SHAFT_CAVE_DEPTH, SHAFT_SAMPLES, SHAFT_STEP,
+  LIGHT_KNEE, LIGHT_BURN, SAND_STONES, SAND_WANDER, LIGHT_DARK_STEPS, MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
 } from '../../config';
 
 // Biblioteca GLSL común. Todos los shaders del juego (terreno, mapas de luz, sprites, haces, agua) leen el mundo y la luz
@@ -9,11 +9,13 @@ import {
 //
 // Mapas que se pintan cada fotograma (ver render/lightMaps.ts):
 //   uOcc  (obstáculos)  r = distancia al borde de lo que tapa la luz, g = profundidad bajo la superficie, b = arena,
-//                       a = 1 - formación de los badlands (pared de fondo)
-//   uLm   (luz)         r = llega la luz principal (sol o luna), g = llega el cielo, b = llega la linterna
+//                       a = pared de fondo de los badlands y sus huecos (occForm, occHole)
+//   uLm   (luz)         r = llega la luz principal (sol o luna), g = llega el cielo (con sus rebotes), b = llega la
+//                       linterna, a = luz indirecta de la linterna
 //   uLm2, uLm3          sombra de las luces puntuales 0-3 y 4-7
 //   uFm   (formación)   r = hueco de la pared de fondo, g = luz dentro de la roca de fondo, b = sombra de la pared
-//   uSh   (haces)       r = haz de luz (arcos de los badlands y bocas de cueva), 0..1
+//   uSh   (haces)       r = haz de luz en el aire (arcos de los badlands y bocas de cueva), 0..1; g = el que da en la
+//                       pared del fondo (en las cuevas empieza en la misma boca)
 
 export const SHADOWED_LIGHTS = 8;
 
@@ -43,14 +45,24 @@ float occ(vec2 p) { return decodeField(occAt(p).r); }
 /** Píxeles bajo la superficie (negativo = por encima) */
 float occUnder(vec2 p) { return decodeField(occAt(p).g); }
 /** Formación de los badlands en p (0..1): la pared de roca del fondo */
-float occForm(vec2 p) { return 1.0 - occAt(p).a; }
-vec3 lmAt(vec2 p) { return texture(uLm, (p - uLmRect.xy) / uLmRect.zw).rgb; }
+float occForm(vec2 p) { return clamp(1.0 - 2.0 * occAt(p).a, 0.0, 1.0); }
+/** Hueco cerrado de esa pared: arco o ventana (0 o 1). El texel exacto: interpolado, cualquier borde pasaría por ese valor */
+float occHole(vec2 p) {
+  vec2 s = vec2(textureSize(uOcc, 0));
+  float a = texelFetch(uOcc, ivec2(clamp((p - uOccRect.xy) / uOccRect.zw * s, vec2(0.0), s - 1.0)), 0).a;
+  return a > 0.52 && a < 0.58 ? 1.0 : 0.0;
+}
+/** El cielo (g) va de 0 a 2: bajo techo, junto a una entrada, los rebotes suman más que el cielo solo */
+vec4 lmAt(vec2 p) { return texture(uLm, (p - uLmRect.xy) / uLmRect.zw) * vec4(1.0, 2.0, 1.0, 1.0); }
 vec4 lm2At(vec2 p) { return texture(uLm2, (p - uLmRect.xy) / uLmRect.zw); }
 vec4 lm3At(vec2 p) { return texture(uLm3, (p - uLmRect.xy) / uLmRect.zw); }
 uniform sampler2D uSh;      // mapa de haces (r)
 uniform vec4 uShRect;
 /** Haces de luz de los arcos en p (0..1) */
 float shaftAt(vec2 p) { return texture(uSh, (p - uShRect.xy) / uShRect.zw).r; }
+/** El haz sobre la pared del fondo */
+float shaftWallAt(vec2 p) { return texture(uSh, (p - uShRect.xy) / uShRect.zw).g; }
+float shaftCaveAt(vec2 p) { return texture(uSh, (p - uShRect.xy) / uShRect.zw).b; }
 vec3 fmAt(vec2 p) { return uBad > 0.5 ? texture(uFm, (p - uFmRect.xy) / uFmRect.zw).rgb : vec3(0.0, 1.0, 1.0); }
 /** Sombra de la pared de fondo de los badlands (1 = al sol) */
 float wallShadow(vec2 p) { return fmAt(p).b; }
@@ -110,15 +122,29 @@ vec3 stepsD(vec3 light, float dith) {
   float full = max(dot(uAmbient + uSunColor, W), 1e-4);
   float lum = dot(light, W);
   float t = clamp(lum / full, 0.0, 2.0);                // puede pasar del pleno sol (la linterna de cerca deslumbra)
-  float q = floor(t * (uSteps - 1.0) + 0.5 + dith) / max(uSteps - 1.0, 1.0);
+  // En lo oscuro (hasta el primer tono) hay LIGHT_DARK_STEPS veces más tonos: el ojo los distingue mejor, y sin ellos la
+  // luz tenue que se propaga por cuevas y edificios se quedaría en negro
+  float n = max(uSteps - 1.0, 1.0), K = ${LIGHT_DARK_STEPS.toFixed(1)}, x = t * n;
+  float idx = floor((x < 1.0 ? x * K : x + K - 1.0) + 0.5 + dith);
+  float q = (idx <= K ? idx / K : idx - K + 1.0) / n;
   return light * (max(q, 0.0) * full / max(lum, 1e-4));
 }
 vec3 steps(vec3 light) { return stepsD(light, 0.0); }
+/** Color final de algo iluminado: lo que se acerca al máximo se comprime entero, con su tono, y cuanto más
+ *  se pasa más se aclara, hacia crema (LIGHT_BURN). Cortando cada canal por su
+ *  cuenta, el rojo se para, el verde sigue y el naranja se quema a amarillo (la misma cuenta en fx/palette.ts) */
+vec3 expose(vec3 c) {
+  const float K = ${LIGHT_KNEE.toFixed(2)};
+  float m = max(c.r, max(c.g, c.b));
+  if (m <= K) return c;
+  float top = K + (1.0 - K) * (1.0 - exp((K - m) / (1.0 - K)));
+  return mix(c * top / m, top * vec3(${LIGHT_BURN.map((v) => v.toFixed(2)).join(', ')}), 1.0 - top / m);
+}
 `;
 
 /**
  * El borde del terreno píxel a píxel: el campo con el granulado de la tierra, las huellas en la arena y el material.
- * Lo usan el terreno (para dibujarlo) y los sprites (que se esconden detrás exactamente del mismo borde).
+ * Necesita uNormal (el relieve de la roca) declarado antes. Lo usan el terreno (para dibujarlo) y los sprites (que se esconden detrás exactamente del mismo borde).
  */
 export const EDGE = `
 uniform float uPixel;        // tamaño del píxel de terreno, en píxeles de pantalla
@@ -166,7 +192,7 @@ float mudAmount(vec2 q) {
 }
 /** Píxel de terreno en el que cae w, y su centro */
 float terrainUnit() { return uPixel / uPPU; }
-struct Edge { float f; bool mud; bool sand; };
+struct Edge { float f; bool mud; bool sand; float sandy; float wet; };   // mud = junto al agua (borde liso); sandy = cuánta arena hay (0..1); wet = lo mojado que está (0..1)
 /** f = campo en el centro del píxel de terreno q (celda cell); sandA = arena del campo (0..1) */
 Edge terrainEdge(vec2 cell, vec2 q, float f, float sandA) {
   float unit = terrainUnit();
@@ -197,8 +223,13 @@ Edge terrainEdge(vec2 cell, vec2 q, float f, float sandA) {
   float grit = mix(hash(ivec2(cell)), vnoise(cell * 0.35 + 31.0), uSandClump) - 0.5;
   Edge e;
   e.f = f;
+  // La arena no acaba en una línea: entra en lenguas, rellena primero las juntas y deja asomar las piedras más altas
+  float lod = clamp(log2(max(unit, 1.0)), 0.0, 6.0);
+  float high = sandA > 0.02 && sandA < 0.98 ? textureLod(uNormal, q / vec2(textureSize(uNormal, 0)), lod).b : 0.5;
   e.mud = mudA + grit * uSandGrit > 0.5;
-  e.sand = !e.mud && sandA + grit * uSandGrit > 0.5;
+  e.wet = smoothstep(0.0, 0.85, mudA);
+  e.sandy = sandA + (vnoise(q * 0.05 + 13.0) * 0.65 + vnoise(q * 0.15 + 47.0) * 0.35 - 0.5) * ${SAND_WANDER.toFixed(2)};
+  e.sand = e.sandy + (0.5 - high) * ${SAND_STONES.toFixed(2)} + grit * uSandGrit * 0.4 > 0.5;
   return e;
 }
 /** Contorno de piedras: en los primeros píxeles del borde las juntas (stone bajo) se borran y se ve lo de detrás */
@@ -211,6 +242,8 @@ bool chippedAt(Edge e, float stone) {
 export const SHADOW = `
 // ¿Hay roca de verdad a esa distancia? El campo suavizado deja "valles" donde casi hay roca pero no la hay: sin esto,
 // harían sombras en el aire, donde no hay nada
+/** ¿Es de un edificio? (alfa del mapa de obstáculos = 0.75; ver OCC_FRAGMENT) */
+bool occBuilding(vec2 p) { float a = occAt(p).a; return a > 0.6 && a < 0.9; }
 bool realRockNear(vec2 q, float f) {
   float r = f + 1.5;
   for (int k = 0; k < 8; k++) {
@@ -243,7 +276,8 @@ float shadowTo(vec2 p, vec2 lp, float f0) {
     float s = max(abs(f), 1.0);
     if (f < 0.0) rock += min(s, L - t);
     // Penumbra: si el rayo pasa cerca de un obstáculo (lejos del punto), la sombra empieza a difuminarse
-    else if (t > 6.0 && f < RANGE * 0.9 && ${SHADOW_PENUMBRA.toFixed(1)} * f / t < pen && realRockNear(p + dir * t, f)) pen = ${SHADOW_PENUMBRA.toFixed(1)} * f / t;
+    // (en los edificios no: sus paredes rectas la harían recta, un corte en L junto al suelo y las paredes)
+    else if (t > 6.0 && f < RANGE * 0.9 && ${SHADOW_PENUMBRA.toFixed(1)} * f / t < pen && realRockNear(p + dir * t, f) && !occBuilding(p + dir * t)) pen = ${SHADOW_PENUMBRA.toFixed(1)} * f / t;
     t += s;
   }
   if (t < L) return 0.0;   // se acabaron los saltos sin llegar (rozando una pared): mejor sombra que luz colándose
@@ -335,10 +369,11 @@ export const LIGHT = `
 // Luz principal (sol o luna) según la normal, cielo y cueva. lm = mapa de luz en el punto.
 // isFlat = de cara a la cámara sin normal (lo plano). La luz de cueva también viene de arriba (rebote del cielo): con
 // normal, los suelos quedan más claros que los techos.
-vec3 skyLight(vec3 N, vec3 lm, bool isFlat) {
+vec3 skyLight(vec3 N, vec4 lm, bool isFlat) {
   float caveDir = isFlat ? 1.0 : 0.6 + 0.8 * max(dot(N, normalize(vec3(0.0, -1.0, 0.6))), 0.0);
   float sun = isFlat ? max(uSunDir.z, 0.0) : max(dot(N, uSunDir), 0.0);
-  return uAmbient * lm.g + uCaveLight * (1.0 - lm.g) * caveDir + uSunColor * sun * lm.r;
+  return uAmbient * lm.g + uCaveLight * max(1.0 - lm.g, 0.0) * caveDir + uSunColor * sun * lm.r
+       + uFlashColor * lm.a * (isFlat ? 1.0 : 0.6 + 0.4 * N.z);
 }
 // Luces puntuales: atenuación suave hasta el radio, entran de lado según la normal y con la sombra de los mapas de
 // luz 2 y 3 (las ${SHADOWED_LIGHTS} primeras). flatK > 0 = sin normal, con esta fuerza. through = la luz que llega sin
@@ -362,7 +397,6 @@ vec3 pointLights(vec3 N, vec2 q, vec4 s0, vec4 s1, float flatK, inout vec3 throu
 }
 `;
 
-/** Todo lo de arriba junto (para los shaders que lo usan casi todo) */
 /**
  * Cálculo de los haces de luz (godrays), 0..1, para el mapa de haces (lo hace una vez por fotograma la pasada de
  * lightmaps.ts). Un haz es luz encerrada entre sombras, que nace en un hueco y se apaga poco a poco al alejarse de él:
@@ -370,30 +404,38 @@ vec3 pointLights(vec3 N, vec2 q, vec4 s0, vec4 s1, float flatK, inout vec3 throu
  *    luz, atenuado por la distancia: todo el hueco queda lleno de luz y de él sale la estela hacia delante (GPU Gems 3,
  *    cap. 13, con la luz en el infinito). Muestras finas y algo de difuminado de lado: sin escalones de copias.
  *    Solo donde llega de verdad la luz (no atraviesan el terreno de delante).
- *  - Bocas de cueva: la luz que entra bajo la superficie, según lo que lleva recorrido desde la boca: se forma poco a
- *    poco al entrar y se apaga al alejarse. Difuminada de lado: se esparce poco a poco más allá de sus bordes.
+ *  - Bocas de cueva: la luz que entra bajo la superficie, según lo que lleva recorrido desde la boca: entera en
+ *    la boca y se apaga al alejarse. Difuminada de lado: se esparce poco a poco más allá de sus bordes.
  * Necesita MAPS y LIGHT_UNIFORMS
  */
 export const SHAFT_CALC = `
-float shaftCalc(vec2 p) {
+/** x = en el aire, los de los badlands; y = luz de todos sobre la pared del fondo; z = en el aire, los de las bocas de cueva */
+vec4 shaftCalc(vec2 p) {
   vec2 sd = sunDir2();
-  if (sd.y > -0.03) return 0.0;
+  if (sd.y > -0.03) return vec4(0.0);
   vec2 pr = vec2(-sd.y, sd.x);
   float under = occUnder(p);
-  float s = 0.0;
+  float s = 0.0, through = 0.0, blocked = 0.0;
   if (uBad > 0.5) {
     float lit = smoothstep(0.0, 0.6, lmAt(p).r);
     if (lit > 0.0) {
-      float dec = 1.0;
+      // Cada carril paralelo a la luz (u, de través) llega más o menos lejos, y el haz se abre al alejarse del hueco.
+      // Si todos se apagasen a la vez, en cada tono se vería otra copia de la silueta del arco, como un sello repetido
+      float u = dot(p, pr);
+      float lane = 0.55 + 0.45 * vnoise(vec2(u / 26.0, 5.3)) + 0.3 * (vnoise(vec2(u / 8.0, 2.9)) - 0.5);
       for (int i = 0; i < ${SHAFT_SAMPLES}; i++) {
-        vec2 q = p + sd * float(i) * ${SHAFT_STEP.toFixed(1)};
-        float ap = fmAt(q).r * 0.3 + (fmAt(q + pr * 3.0).r + fmAt(q - pr * 3.0).r) * 0.2 + (fmAt(q + pr * 6.0).r + fmAt(q - pr * 6.0).r) * 0.15;
+        float ti = float(i) * ${SHAFT_STEP.toFixed(1)}, w = 3.0 + ti * 0.05;
+        float dec = 1.0 - smoothstep(0.05, 1.0, ti / (${(SHAFT_SAMPLES * SHAFT_STEP).toFixed(1)} * lane));
+        if (dec <= s) break;                         // más lejos ya no puede dar más
+        vec2 q = p + sd * ti;
+        float ap = fmAt(q).r * 0.3 + (fmAt(q + pr * w).r + fmAt(q - pr * w).r) * 0.2 + (fmAt(q + pr * w * 2.0).r + fmAt(q - pr * w * 2.0).r) * 0.15;
         s = max(s, dec * ap);
-        dec *= ${SHAFT_DECAY.toFixed(3)};
       }
+      through = s;
       s *= lit * (1.0 - smoothstep(0.0, ${SHAFT_CAVE_FADE.toFixed(1)}, under));
     }
   }
+  float wall = s, cave = 0.0;
   if (under > 0.0) {
     // Recorrido de la luz desde la boca: hacia la luz hasta salir por encima de la superficie, interpolado entre
     // muestras (sin saltos de 8 px)
@@ -403,9 +445,18 @@ float shaftCalc(vec2 p) {
       if (u < 0.0) { t = pt + (ti - pt) * pu / max(pu - u, 1e-3); break; }
       pu = u; pt = ti;
     }
-    // Se forma poco a poco al entrar (sin línea en la superficie; tras el agua, a pocos píxeles de ella, casi nada) y
-    // se apaga al alejarse de la boca
-    float k = smoothstep(12.0, 56.0, t) * (1.0 - smoothstep(56.0, ${SHAFT_CAVE_DEPTH.toFixed(1)} * rayLen(p, sd), t));
+    // Con arcos y pilares encima, los haces y las sombras de la formación siguen hacia abajo por esta pared, en la
+    // dirección de la luz: donde el rayo sale por roca, solo llega lo que pasa por los huecos
+    if (uBad > 0.5 && t < 256.0) {
+      for (int i = 1; i <= 6; i++) for (int j = -1; j <= 1; j++) blocked += occForm(p + sd * (t + float(i) * 8.0) + pr * float(j) * 4.0);
+      blocked = smoothstep(0.1, 0.7, blocked / 18.0);
+      // Pegado al pie de un pilar, la misma luz que en él: el paso es gradual, sin línea en la superficie
+      float foot = (occForm(p + sd * (t + 4.0)) + occForm(p + sd * (t + 4.0) + pr * 5.0) + occForm(p + sd * (t + 4.0) - pr * 5.0)) / 3.0;
+      blocked = max(blocked, foot * (1.0 - smoothstep(0.0, 72.0, t)));
+    }
+    // De lleno desde la misma boca, y se apaga al alejarse de ella (lo dibuja la pared del fondo: así no asoma al
+    // cielo entre los bultos de su borde)
+    float k = (1.0 - smoothstep(56.0, ${SHAFT_CAVE_DEPTH.toFixed(1)} * rayLen(p, sd), t));
     if (k > 0.0) {
       // La luz difuminada de lado: se esparce poco a poco más allá de sus bordes (como la luz dispersa de la
       // linterna), sin la forma exacta de la sombra
@@ -415,11 +466,27 @@ float shaftCalc(vec2 p) {
         lb += wk * lmAt(p + pr * float(j) * 6.0).r;
         wb += wk;
       }
-      s = max(s, k * smoothstep(0.03, 0.8, lb / wb));
+      float b = k * smoothstep(0.03, 0.8, lb / wb) * mix(1.0, through, blocked);
+      cave = b;
+      wall = max(wall, b);
     }
   }
-  return s;
+  return vec4(s, wall, cave, 1.0);
 }
 `;
 
+/** Color (premultiplicado) y opacidad del polvo del aire iluminado por un haz de fuerza s. Suma luz más que tapar */
+export const SHAFT_COLOR = `
+vec4 shaftColor(float s) {
+  // Por tonos (pixel art, como el resto de la luz) en vez de un degradado liso
+  s = floor(s * 4.0 + 0.5) / 4.0;
+  // Color de la luz principal, saturado (cálido de día, frío de noche con la luna), sin mezclar con blanco
+  vec3 c = uSunColor / max(max(uSunColor.r, uSunColor.g), max(uSunColor.b, 1e-3));
+  c = pow(c, vec3(1.15)) * mix(vec3(0.85, 0.92, 1.0), vec3(1.0, 0.82, 0.58), uDay);
+  float a = ${BADLANDS_SHAFT.toFixed(2)} * s * mix(0.45, 1.0, uDay);
+  return vec4(c * a, a * 0.35);
+}
+`;
+
+/** Todo lo de arriba junto (para los shaders que lo usan casi todo) */
 export const LIB = MAPS + NOISE + LIGHT_UNIFORMS + STEPS;

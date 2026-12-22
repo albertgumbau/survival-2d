@@ -5,6 +5,9 @@ export const Tile = {
   Rock: 1,
   Sand: 2,
   Slab: 3,   // losa de los badlands: mitad tile, mitad fondo (ver abajo)
+  Concrete: 4,   // paredes y suelos de los edificios
+  Metal: 5,  // escaleras de los edificios: como las losas
+  Grate: 6,  // rejillas de los suelos de los edificios sobre las escaleras: como las losas, pero aparte del escalón
 } as const;
 
 export type TileId = (typeof Tile)[keyof typeof Tile];
@@ -25,6 +28,9 @@ const TILE_INFO: Record<TileId, TileInfo> = {
   [Tile.Rock]: { solid: true, platform: false, blocksLight: true },
   [Tile.Sand]: { solid: true, platform: false, blocksLight: true },
   [Tile.Slab]: { solid: false, platform: true, blocksLight: false },
+  [Tile.Concrete]: { solid: true, platform: false, blocksLight: true },
+  [Tile.Metal]: { solid: false, platform: true, blocksLight: false },
+  [Tile.Grate]: { solid: false, platform: true, blocksLight: false },
 };
 
 const info = (t: number) => TILE_INFO[t as TileId] ?? TILE_INFO[Tile.Rock];

@@ -1,8 +1,9 @@
 import { Container, Renderer, Texture, UniformGroup } from 'pixi.js';
 import { LightMaps } from '../render/lightMaps';
-import { Lighting, buildNormalMap } from '../render/lighting';
+import { Lighting, buildNormalMap, buildAtlas } from '../render/lighting';
 import { Chunk } from './chunk';
-import { WorldGenerator, FIELD_SIZE } from './gen/generator';
+import { WorldGenerator, FIELD_SIZE, type ChunkData } from './gen/generator';
+import type { Building } from './gen/buildings';
 import { Tile, blocksLight } from './tiles';
 import {
   PRINT_MAX, PRINT_RECOVER, PRINT_WIDTH, PRINT_DEPTH, CHUNK_SIZE, GEN_STEP, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
@@ -25,7 +26,7 @@ export class World {
   // Al moverse, los chunks se generan en otro hilo (gen/worker.ts): pedidos y ya generados, a falta de montar
   private worker: Worker;
   private pending = new Set<string>();
-  private ready: { cx: number; cy: number; field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array }[] = [];
+  private ready: (ChunkData & { cx: number; cy: number })[] = [];
   /** Valores que comparten todos los chunks en el shader */
   readonly shared = new UniformGroup({
     uRock: { value: rgb(ROCK_COLOR), type: 'vec3<f32>' },
@@ -64,6 +65,8 @@ export class World {
     uBad: { value: 0, type: 'f32' },
     uShadowSoft: { value: SHADOW_SOFT, type: 'f32' },
     uLmRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
+    uGiRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
+    uGiPrevRect: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
     uFmRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uShRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uFlash: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
@@ -91,15 +94,17 @@ export class World {
   readonly normal: Texture;
   private sandTile: Texture;
   private slabNormal: Texture;
+  private matA: Texture;
+  private matN: Texture;
   readonly sandNormal: Texture;
 
-  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, private mossTexture: Texture, private mudTexture: Texture, private grassTexture: Texture, private slabTexture: Texture) {
+  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, mossTexture: Texture, mudTexture: Texture, grassTexture: Texture, slabTexture: Texture, concreteTexture: Texture, metalTexture: Texture) {
     this.generator = new WorldGenerator(seed);
     this.worker = new Worker(new URL('./gen/worker.ts', import.meta.url), { type: 'module' });
     this.worker.postMessage({ seed });
     this.worker.onmessage = (e) => { this.pending.delete(key(e.data.cx, e.data.cy)); this.ready.push(e.data); };
     // Sin suavizado y repitiéndose. Con mipmaps, para que al alejar la vista se promedie.
-    for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture]) {
+    for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture]) {
       const src = t.source;
       src.autoGenerateMipmaps = true;
       src.style.addressMode = 'repeat';
@@ -112,6 +117,10 @@ export class World {
     this.sandTile = sandTexture;
     this.sandNormal = buildNormalMap(sandTexture);
     this.slabNormal = buildNormalMap(slabTexture);
+    // Materiales secundarios en dos tiras (color y relieve), por el límite de 16 texturas del shader. El orden es el de
+    // los índices de matA/matN en shaders/terrain.ts
+    this.matA = buildAtlas([slabTexture, concreteTexture, metalTexture, mossTexture, mudTexture, grassTexture]);
+    this.matN = buildAtlas([this.slabNormal, buildNormalMap(concreteTexture), buildNormalMap(metalTexture)]);
   }
 
   private view = { x: 0, y: 0, w: 0, h: 0 };
@@ -204,6 +213,9 @@ export class World {
 
   /** Hierba en la columna x (0..1): cerca del agua */
   grassAt(x: number) { return this.generator.grassAt(x); }
+  /** Edificios que tocan las columnas x0..x1, y el de la columna x (con margen) */
+  buildingsNear(x0: number, x1: number): Building[] { return this.generator.buildingsNear(x0, x1); }
+  buildingAt(x: number, margin = 0): Building | null { return this.generator.buildingAt(x, margin); }
   /** Arena en (x, y) (0..1; más de 0.5 = arena) */
   sandAt(x: number, y: number) { return this.generator.sandAt(x, y); }
 
@@ -294,9 +306,9 @@ export class World {
     }
   }
 
-  private addChunk(cx: number, cy: number, d: { field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array }) {
-    const chunk = new Chunk(cx, cy, d.field, d.under, d.sand, d.moss);
-    this.container.addChild(chunk.buildMesh(this.shared, this.maps, { uTile: this.tile, uNormal: this.normal, uSand: this.sandTile, uSandNormal: this.sandNormal, uMoss: this.mossTexture, uMud: this.mudTexture, uGrass: this.grassTexture, uSlab: this.slabTexture, uSlabNormal: this.slabNormal }));
+  private addChunk(cx: number, cy: number, d: ChunkData) {
+    const chunk = new Chunk(cx, cy, d);
+    this.container.addChild(chunk.buildMesh(this.shared, this.maps, { uTile: this.tile, uNormal: this.normal, uSand: this.sandTile, uSandNormal: this.sandNormal, uMatA: this.matA, uMatN: this.matN }));
     chunk.occMesh!.blendMode = 'none';   // el alfa guarda las formaciones de los badlands: se escribe tal cual
     this.maps.occContainer.addChild(chunk.occMesh!);
     this.chunks.set(key(cx, cy), chunk);

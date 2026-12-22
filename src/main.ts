@@ -1,9 +1,9 @@
 import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphics, RenderTexture, Sprite, Texture, TextureSource, UniformGroup, defaultFilterVert } from 'pixi.js';
 import {
-  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, SEED, NEW_SEED_KEY,
+  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SEED, NEW_SEED_KEY,
   CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
   CAMERA_FOLLOW, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
-  PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE,
+  PALETTE_COLORS, PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE,
 } from './config';
 import { World } from './world/world';
 import { isGround } from './world/tiles';
@@ -11,6 +11,7 @@ import { SpriteLayers, MATERIALS } from './render/spriteLayers';
 import { SHAFT_FRAGMENT } from './render/shaders/shaft';
 import { Water } from './fx/water';
 import { Heat } from './fx/heat';
+import { Palette } from './fx/palette';
 import { Critters } from './entities/critters';
 import { Props } from './entities/props';
 import { DebugCamera } from './core/camera';
@@ -46,8 +47,8 @@ async function start() {
   const rockTexture = await Assets.load(TERRAIN_TEXTURE);
   const sandTexture = await Assets.load(SAND_TEXTURE);
   const mossTexture = await Assets.load(MOSS_TEXTURE);
-  const [mudTexture, grassTexture, slabTexture] = await Promise.all([Assets.load(MUD_TEXTURE), Assets.load(GRASS_TEXTURE), Assets.load(SLAB_TEXTURE)]);
-  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture);
+  const [mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture] = await Promise.all([MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE].map((u) => Assets.load(u)));
+  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture);
   // La luz sale del cielo: para cambiar el cielo (día, noche...) basta con lighting.setSky(arriba, abajo)
   const lighting = new Lighting(SKY_TOP_COLOR, SKY_BOTTOM_COLOR);
   window.addEventListener('keydown', (e) => {
@@ -69,17 +70,20 @@ async function start() {
     });
     sky.clear().rect(0, 0, size.canvasW, size.canvasH).fill(g);
   }
-  scene.addChild(world.container);
+  // Terreno y sprites, juntos: van a la paleta (el cielo, detrás, no)
+  const land = new Container();
+  scene.addChild(land);
+  land.addChild(world.container);
 
   // Los sprites (jugador, bichos, marcas...) se dibujan a resolución baja en esta textura transparente...
   // (un píxel más de ancho y de alto: la imagen se desplaza una fracción de píxel con la cámara y así no se ve el borde)
-  const lowRes = RenderTexture.create({ width: size.gameW + 1, height: size.gameH + 1, scaleMode: 'nearest' });
+  const lowRes = RenderTexture.create({ width: size.gameW + 1, height: size.gameH + 1, scaleMode: 'nearest', dynamic: true });   // dynamic: el sprite que la muestra se entera al cambiar de tamaño
   const root = new Container();
 
   // ...y esta textura se muestra escalada por un número entero. Así todos los sprites quedan a la misma escala de pixel.
   const screen = new Sprite(lowRes);
   screen.scale.set(size.scale);
-  scene.addChild(screen);
+  land.addChild(screen);
 
   // Marca de "estás aquí" para el mapa alejado: una cruz de 3x3 píxeles de juego en el centro
   const marker = new Graphics()
@@ -117,10 +121,13 @@ async function start() {
   const props = await Props.create(world, seed, lighting);
   const critters = await Critters.create(world, seed);
   const dust = new Dust(world);
-  const water = new Water(world, seed);
+  const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, ...Object.values(textures), ...props.textures, ...critters.textures]) : null;
+  const water = new Water(world, seed, palette);
   // Onda de calor del jetpack (encima de todo, solo mientras se vuela)
   const heat = new Heat();
   heat.filter.enabled = false;
+  palette?.rebuild(lighting);
+  if (palette) land.filters = [palette.filter];
   scene.filters = [water.filter, heat.filter];
   let jetPow = 0, jetSmokeT = 0;
 
@@ -244,6 +251,7 @@ async function start() {
     world.container.position.set(-viewX * ppu - offX, -viewY * ppu - offY);
     screen.position.set(-offX, -offY);
     scene.filterArea = app.screen;
+    land.filterArea = app.screen;
     world.setPixelsPerUnit(ppu, zoom);
     world.update(viewX, viewY, viewW, viewH, maxNewChunks);
     world.updateSwamp(viewX, viewW);
@@ -274,7 +282,7 @@ async function start() {
     }
     world.applyLighting(lighting, viewX, viewY, viewW, viewH);
     world.renderLightmap(app.renderer);
-    if (lighting.version !== skyVersion) { skyVersion = lighting.version; drawSky(); }
+    if (lighting.version !== skyVersion) { skyVersion = lighting.version; palette?.rebuild(lighting); drawSky(); }
     (shaftU.uniforms.uView as Float32Array).set([viewX, viewY]);
     shaftSprite.width = lowRes.width; shaftSprite.height = lowRes.height;
     shaftSprite.visible = !mapMode;
