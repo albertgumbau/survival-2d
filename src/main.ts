@@ -1,6 +1,6 @@
 import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphics, RenderTexture, Sprite, Texture, TextureSource, UniformGroup, defaultFilterVert } from 'pixi.js';
 import {
-  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SEED, NEW_SEED_KEY,
+  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, SEED, NEW_SEED_KEY,
   CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
   CAMERA_FOLLOW, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
   PALETTE_COLORS, PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE,
@@ -47,8 +47,8 @@ async function start() {
   const rockTexture = await Assets.load(TERRAIN_TEXTURE);
   const sandTexture = await Assets.load(SAND_TEXTURE);
   const mossTexture = await Assets.load(MOSS_TEXTURE);
-  const [mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture] = await Promise.all([MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE].map((u) => Assets.load(u)));
-  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture);
+  const [mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture] = await Promise.all([MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE].map((u) => Assets.load(u)));
+  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture);
   // La luz sale del cielo: para cambiar el cielo (día, noche...) basta con lighting.setSky(arriba, abajo)
   const lighting = new Lighting(SKY_TOP_COLOR, SKY_BOTTOM_COLOR);
   window.addEventListener('keydown', (e) => {
@@ -121,7 +121,7 @@ async function start() {
   const props = await Props.create(world, seed, lighting);
   const critters = await Critters.create(world, seed);
   const dust = new Dust(world);
-  const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, ...Object.values(textures), ...props.textures, ...critters.textures]) : null;
+  const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, ...Object.values(textures), ...props.textures, ...critters.textures]) : null;
   const water = new Water(world, seed, palette);
   // Onda de calor del jetpack (encima de todo, solo mientras se vuela)
   const heat = new Heat();
@@ -301,7 +301,7 @@ async function start() {
     player.update(dt, !mapMode);
     character.lookAt = mouse.moved && !mapMode ? { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu } : null;
     character.update(dt, player.view());
-    if (character.ragdolling) player.slideTo(character.ragdollX);
+    if (character.ragdolling) player.followBody(character.bodyX, character.bodyY, character.bodyCalm);
     if (character.standFace !== null) player.facing = character.standFace;
     // Jetpack: el chorro (cono de calor) va de la boquilla hasta el suelo; donde lo toca, levanta humo a los lados
     {
@@ -343,7 +343,7 @@ async function start() {
       look.y += (gy - look.y) * lk;
       const k = 1 - Math.exp(-CAMERA_FOLLOW * dt);
       camera.x += (player.view().x + look.x - camera.x) * k;   // la posición suave (la caja va de píxel en píxel)
-      camera.y += (player.y - 36 + look.y - camera.y) * k;
+      camera.y += (player.camY - 36 + look.y - camera.y) * k;
     }
     draw(mapMode ? MAP_CHUNKS_PER_FRAME : CHUNKS_PER_FRAME);
   }

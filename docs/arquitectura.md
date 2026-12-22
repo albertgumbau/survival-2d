@@ -84,6 +84,29 @@ fotograma en `LightMaps`, en este orden:
 - **Sprites**: un material por capa (`MATERIALS`). Los props (`buried`) los tapa el terreno con un corte limpio: el grano
   del borde no les muerde píxeles, y un píxel solo se quita si el terreno pinta todo él (`covered`); el personaje y los bichos se esconden tras el borde píxel a píxel. La hierba seca es `matte` (sin SSS, poco relieve).
 
+## Montañas (world/gen/mountains.ts)
+
+- Macizos sueltos: como mucho uno por tramo de `MOUNTAIN_CELL`. `weight(x)` (0..1) apaga ahí el pantano, los badlands, las cubetas
+  y los edificios.
+- Formaciones: los arcos y pilares de los badlands (`badlands.ts`) salen también aquí, en pizarra y más bajos (`MOUNTAIN_FORMS`,
+  `MOUNTAIN_FORM_HEIGHT`). `mountains.formAt` elige los sitios (collados, rellanos y crestas anchas; nunca en la cumbre ni ante
+  una boca) y `badlands.at` dice si una columna puede tener formación. No cambian el perfil de la montaña. Sus huecos van con
+  b = 160 en el material (b = 255 es pizarra normal, b = 0 un hueco de los badlands).
+- Forma (`erode`, una vez por montaña, 10-50 ms): crestas (ruido plegado) → la ladera toma la forma de los estratos (`strata`: bancos
+  duros y blandos, inclinados con `dip`) → erosión: lo blando retrocede, lo duro aguanta más pendiente y lo que cae se amontona
+  al pie como derrubio. Nada se aplana a mano. En `depth` las capas blandas de las paredes se meten y las duras asoman: hay
+  salientes, así que la superficie no es una función de x. `surfaceHeightF` da lo primero que se pisa bajando del cielo;
+  `naturalHeightF`, el terreno sin montaña (lo que usan las cuevas de abajo y el musgo).
+- `distance`: dentro de la montaña, el campo y `under` guardan distancia de verdad a la superficie, no profundidad vertical (en
+  una pared, la luz no entraría en la roca). En el pie se pasa de una a otra poco a poco.
+- Cuevas (el plano en `plan`, las excava `Caves.getMountain`): salas en cadena de abajo arriba, algunas laterales, bocas que dan
+  a repisas, un piso que cruza de lado a lado y una bajada a la sala más cercana del subsuelo. Los túneles entran a las
+  salas por un lado (`door`) y bajo salas y bocas se guarda roca (`keep`): si no, se comerían el suelo.
+- Sitios para colocar cosas: `World.poisNear(x0, x1)` → repisas, bocas, salas y cimas, `x`, `y`, `hw`. Solo
+  las salas tienen el suelo llano; los rellanos de fuera son los más suaves que deja la erosión.
+- Pizarra (`slateAt`): va en el alfa de `uBuild` con b = 255. Los huecos del borde (`chippedAt`) los deciden siempre las piedras de
+  la tierra, porque los sprites hacen la misma cuenta sin saber del material.
+
 ## Edificios (world/gen/buildings.ts)
 
 Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
@@ -117,4 +140,18 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 ## Comprobaciones
 
 - `npx tsc --noEmit` (con `noUnusedLocals`).
-- El generador no debe cambiar sin querer: hash del mundo para la semilla 12345 = `f5fb4a68`.
+- El generador no debe cambiar sin querer: comparar los chunks con los del último commit (lejos de lo que se toque, idénticos).
+
+## Personaje: caja, cuerpo y ragdoll
+
+- `player.ts` es la caja (12 × 70 px, en píxeles enteros) y `character.ts` el dibujo procedural. La caja solo se mueve de 1 en 1 px
+  a sitios libres, así que nunca acaba dentro de la roca. Todo paso de lado sale de `step(dir)`: cuánto sube y si tiene que bajar
+  la cabeza (`PLAYER_DUCK`), o `null` si hay pared. Pegado a una pared y empujando, la velocidad es 0 (no crece y se borra).
+- Subir está limitado por `PLAYER_CLIMB_SPEED`. En el aire solo se perdona una esquina si encima se puede pisar.
+- El dibujo no ve la caja tal cual, sino `view()`: los saltos de la caja en el aire se desvanecen (`offX`, `offY`) y un bache de
+  unos fotogramas en el aire cuenta como suelo (`skimming`).
+- Tumba aterrizar a más de `RAGDOLL_FALL_VY` (o a `RAGDOLL_EDGE_VY` si es en un canto o una ladera muy empinada: `badFooting`) o, cayendo, darse contra la roca con fuerza (`RAGDOLL_HIT`; con la cabeza basta menos).
+- Ragdoll: tumbado, la caja no existe y manda el cuerpo (`followBody`; la cámara va con él). Cuando se para (`bodyCalm`, o
+  `RAGDOLL_MAX`), `settle` pone la caja en el sitio libre más cercano al cuerpo y ahí se levanta. Las teclas no cuentan hasta el
+  final; las de saltar y agacharse hay que volver a pulsarlas, y el control vuelve poco a poco (`RAGDOLL_RECOVER`).
+- `settlePose` borra lo que la animación recordaba del sitio anterior. Hay que llamarla siempre que el cuerpo aparezca en otro lado.

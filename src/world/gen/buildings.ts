@@ -54,6 +54,7 @@ export class Buildings {
 
   /** Bioma de edificios en la columna x (0..1). Nunca en los badlands */
   biomeAt(x: number): number {
+    if (this.surface.mountains.weight(x - 500) > 0 || this.surface.mountains.weight(x + 500) > 0) return 0;   // ni en las montañas
     const n = this.surface.surfaceNoise.fbm2(x * BUILDING_FREQUENCY + 517.3, 211.9, 2);
     const v = Math.max(0, Math.min(1, 0.5 + (n - (0.5 - BUILDING_AMOUNT) * 0.9) * 4));
     return v * (1 - Math.min(1, this.surface.badlandsAt(x) * 4));

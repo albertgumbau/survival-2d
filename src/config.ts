@@ -213,6 +213,8 @@ export const CROUCH_LEG_MIN = 3;              // agachado: distancia mínima cad
 export const PLAYER_STEP_UP = 2;              // píxeles que sube por cada píxel que avanza (1 = pendientes de 45°, 2 = 63°)
 export const PLAYER_AIR_STEP = 6;             // en el aire, si roza una esquina con los pies, sube por encima hasta tantos píxeles
 export const PLAYER_CORNER_NUDGE = 4;         // saltando, si roza una esquina del techo con la cabeza, se aparta hasta tantos píxeles
+export const PLAYER_CLIMB_SPEED = 95;         // lo más rápido que gana altura andando (px/s): en una pared muy empinada avanza despacio en vez de salir disparado
+export const PLAYER_DUCK = 10;                // si el techo baja hasta tantos píxeles, agacha la cabeza solo y sigue (más bajo: con S)
 export const PLAYER_LEDGE = 10;               // escalones de hasta tantos píxeles los sube de golpe (y sin saltar)
 // Equilibrio y tropiezos. El equilibrio es un valor oculto (0..1) que sube con lo que desestabiliza y baja solo.
 // Mientras no llega a STUMBLE_AT no se nota nada; al llegar, tropieza.
@@ -471,6 +473,11 @@ export const JET_SMOKE_RATE = 0.07;           // cada cuánto sale humo donde el
 
 // ── Ragdoll del personaje al caer de muy alto ──
 export const RAGDOLL_FALL_VY = 560;            // aterrizar más rápido que esto (px/s) lo tumba (~175 px de caída)
+export const RAGDOLL_EDGE_VY = 420;            // si cae en el canto de un saliente o en una ladera muy empinada, basta con esto (~100 px)
+// Cayendo, darse contra una pared o un saliente también lo tumba. Fuerza = velocidad de lado y parte de la de caída
+export const RAGDOLL_HIT = 320;               // fuerza a partir de la que el golpe lo tumba (px/s)
+export const RAGDOLL_HIT_HEAD = 0.7;          // parte de la velocidad de caída que cuenta si da con la cabeza...
+export const RAGDOLL_HIT_BODY = 0.5;          // ...o con el resto del cuerpo
 export const RAGDOLL_TIME = 1.6;               // segundos tirado en el suelo (sin control)
 // Levantarse, por fases (segundos): A recoge manos y rodillas, B empuja a cuatro patas, C pasa el peso a los pies,
 // y luego se estira de agachado a de pie
@@ -482,6 +489,8 @@ export const GU_BLEND = 0.15;                  // paso de la última pose físic
 export const GU_SOFT = 0.12;                   // fuerza con la que cada punto va a su pose (por iteración; bajo = más blando)
 export const GU_DAMP = 0.86;                   // velocidad que conserva cada fotograma al levantarse (bajo = sin rebotes)
 export const RAGDOLL_GETUP = GU_A + GU_B + GU_C + GU_STAND;   // tiempo total sin control mientras se levanta
+export const RAGDOLL_MAX = 7;                  // si no para de rodar, se levanta igualmente a los tantos segundos
+export const RAGDOLL_RECOVER = 0.25;           // al levantarse, el control vuelve poco a poco en tantos segundos
 export const RAGDOLL_GRAVITY = 900;
 export const RAGDOLL_BOUNCE = 0.25;            // rebote al chocar con la roca
 export const RAGDOLL_FRICTION = 0.75;          // rozamiento con la roca (0 = hielo, 1 = se pega)
@@ -507,6 +516,20 @@ export const BADLANDS_SHAFT = 0.4;            // fuerza del polvo iluminado de l
 export const SHAFT_WALL_AIR = 0.55;            // cuánto del polvo de los haces se ve sobre la pared (el resto es luz en su textura; más = más velado)
 export const SHAFT_LIGHT = 1.8;               // luz que los haces echan sobre la pared y el fondo de cueva (× luz del sol; con su relieve)
 export const BADLANDS_ARCH_SHADOW = 0.7;      // cuánto sol quitan los arcos y pilares a lo que tienen debajo (personajes, props, suelo)
+
+// ─── Montañas ───
+// Macizos sueltos de pizarra: crestas erosionadas en estratos inclinados y cuevas propias que bajan hasta las del subsuelo.
+export const MOUNTAIN_CELL = 5600;            // como mucho una montaña por tramo de tantos px
+export const MOUNTAIN_CHANCE = 0.65;          // probabilidad de montaña en cada tramo
+export const MOUNTAIN_HALF = [1000, 1550];    // media anchura (px; menos de 0.28 × MOUNTAIN_CELL: no se sale de su tramo)
+export const MOUNTAIN_HEIGHT = [750, 1350];   // altura del pico sobre el terreno (px)
+export const MOUNTAIN_OVERHANG = 24;          // cuánto entran y salen las paredes (px; 0 = sin salientes)
+export const MOUNTAIN_TUNNEL = [46, 54];       // semialtura de sus túneles (mín, máx)
+export const MOUNTAIN_FORMS = 3;              // zonas con formaciones (arcos y pilares) por montaña, como mucho (0 = ninguna)
+export const MOUNTAIN_FORM_HEIGHT = 0.72;     // lo altas que son, respecto a las de los badlands
+export const MOUNTAIN_CLEAR = 700;            // no hay montañas a menos de tantos px del inicio
+export const MOUNTAIN_SLATE_BELOW = 130;      // la pizarra sigue tantos px bajo el terreno de alrededor
+export const SLATE_TEXTURE = './assets/tiles/slate.png';
 
 // ─── Edificios ───
 // Su propio bioma (nunca en los badlands ni en el agua). Habitaciones de concreto apiladas, con escaleras de

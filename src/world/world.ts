@@ -98,13 +98,13 @@ export class World {
   private matN: Texture;
   readonly sandNormal: Texture;
 
-  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, mossTexture: Texture, mudTexture: Texture, grassTexture: Texture, slabTexture: Texture, concreteTexture: Texture, metalTexture: Texture) {
+  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, mossTexture: Texture, mudTexture: Texture, grassTexture: Texture, slabTexture: Texture, concreteTexture: Texture, metalTexture: Texture, slateTexture: Texture) {
     this.generator = new WorldGenerator(seed);
     this.worker = new Worker(new URL('./gen/worker.ts', import.meta.url), { type: 'module' });
     this.worker.postMessage({ seed });
     this.worker.onmessage = (e) => { this.pending.delete(key(e.data.cx, e.data.cy)); this.ready.push(e.data); };
     // Sin suavizado y repitiéndose. Con mipmaps, para que al alejar la vista se promedie.
-    for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture]) {
+    for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture]) {
       const src = t.source;
       src.autoGenerateMipmaps = true;
       src.style.addressMode = 'repeat';
@@ -119,8 +119,8 @@ export class World {
     this.slabNormal = buildNormalMap(slabTexture);
     // Materiales secundarios en dos tiras (color y relieve), por el límite de 16 texturas del shader. El orden es el de
     // los índices de matA/matN en shaders/terrain.ts
-    this.matA = buildAtlas([slabTexture, concreteTexture, metalTexture, mossTexture, mudTexture, grassTexture]);
-    this.matN = buildAtlas([this.slabNormal, buildNormalMap(concreteTexture), buildNormalMap(metalTexture)]);
+    this.matA = buildAtlas([slabTexture, concreteTexture, metalTexture, mossTexture, mudTexture, grassTexture, slateTexture]);
+    this.matN = buildAtlas([this.slabNormal, buildNormalMap(concreteTexture), buildNormalMap(metalTexture), buildNormalMap(slateTexture)]);
   }
 
   private view = { x: 0, y: 0, w: 0, h: 0 };
@@ -129,10 +129,10 @@ export class World {
   renderOcclusion(renderer: Renderer, viewX: number, viewY: number, viewW: number, viewH: number) {
     this.view = { x: viewX, y: viewY, w: viewW, h: viewH };
     this.maps.renderOcclusion(renderer, this.view);
-    // ¿Hay badlands en la zona? (su pared de fondo tapa la luz y deja haces por sus huecos)
+    // ¿Hay formaciones en la zona? (su pared de fondo tapa la luz y deja haces por sus huecos)
     const r = this.shared.uniforms.uOccRect as Float32Array;
     let bad = 0;
-    for (let k = 0; k <= 8 && !bad; k++) if (this.generator.badlandsAt(r[0] + r[2] * k / 8) > 0.3) bad = 1;
+    for (let k = 0; k <= 16 && !bad; k++) if (this.generator.formAt(r[0] + r[2] * k / 16)) bad = 1;
     this.shared.uniforms.uBad = bad;
   }
 
@@ -216,6 +216,8 @@ export class World {
   /** Edificios que tocan las columnas x0..x1, y el de la columna x (con margen) */
   buildingsNear(x0: number, x1: number): Building[] { return this.generator.buildingsNear(x0, x1); }
   buildingAt(x: number, margin = 0): Building | null { return this.generator.buildingAt(x, margin); }
+  /** Sitios llanos de las montañas (repisas, bocas, salas, cimas), para colocar cosas */
+  poisNear(x0: number, x1: number) { return this.generator.poisNear(x0, x1); }
   /** Arena en (x, y) (0..1; más de 0.5 = arena) */
   sandAt(x: number, y: number) { return this.generator.sandAt(x, y); }
 

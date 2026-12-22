@@ -1,4 +1,5 @@
 import { Noise } from '../noise';
+import { Mountains } from './mountains';
 import { hashSeq, clamp01 } from '../../util/random';
 import {
   SURFACE_LEVEL, SURFACE_AMPLITUDE, SURFACE_FREQUENCY, POOL_CELL, POOL_CHANCE, POOL_WIDTH, POOL_DEPTH, POOL_FLATNESS,
@@ -12,10 +13,12 @@ export interface PoolSite { center: number; half: number; depth: number; level: 
 export class Surface {
   readonly surfaceNoise: Noise;
   readonly detailNoise: Noise;
+  readonly mountains: Mountains;
   private poolSites = new Map<number, PoolSite | null>();
 
   constructor(private seed: number) {
     this.surfaceNoise = new Noise(seed);
+    this.mountains = new Mountains(seed, this);
     this.detailNoise = new Noise(seed + 7);
   }
 
@@ -29,14 +32,14 @@ export class Surface {
   swampAt(x: number): number {
     const n = this.surfaceNoise.fbm2(x * SWAMP_FREQUENCY + 913.7, 37.1, 2);
     const threshold = (0.5 - SWAMP_AMOUNT) * 0.9;
-    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 4));
+    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 4)) * (1 - this.mountains.weight(x));
   }
 
   /** Badlands en la columna x (0..1; más de 0.5 = badlands). Suave en los bordes. No coincide con el pantano. */
   badlandsAt(x: number): number {
     const n = this.surfaceNoise.fbm2(x * BADLANDS_FREQUENCY + 271.3, 91.7, 2);
     const threshold = (0.5 - BADLANDS_AMOUNT) * 0.9;
-    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 4)) * (1 - this.swampAt(x));
+    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 4)) * (1 - this.swampAt(x)) * (1 - this.mountains.weight(x));
   }
 
   /**
@@ -79,7 +82,8 @@ export class Surface {
         for (let dx = -half - 16; dx <= half + 16; dx += 4) { const y = this.baseSurface(cx + dx); lo = Math.min(lo, y); hi = Math.max(hi, y); }
         if (hi - lo < best) { best = hi - lo; center = cx; }
       }
-      if (best <= POOL_FLATNESS * (lake ? 2.5 : 1)) {
+      const dry = this.mountains.weight(center - half - 40) === 0 && this.mountains.weight(center + half + 40) === 0;
+      if (dry && best <= POOL_FLATNESS * (lake ? 2.5 : 1)) {
         // El agua llega hasta el borde más bajo de los dos (así no se sale por ningún lado)
         let lipL = Infinity, lipR = Infinity;
         for (let dx = half * 0.8; dx <= half + 16; dx += 2) {
@@ -116,7 +120,7 @@ export class Surface {
     return 0;
   }
 
-  /** La superficie con sus cubetas, antes de allanarla bajo los edificios */
+  /** La superficie con sus cubetas, sin montañas y antes de allanarla bajo los edificios */
   naturalHeightF(x: number): number {
     return this.baseSurface(x) + this.poolDip(x);
   }
@@ -124,7 +128,10 @@ export class Surface {
   /** Lo pone el generador: allana el terreno bajo los edificios (ver Buildings.grade) */
   grade: ((x: number, h: number) => number) | null = null;
 
+  /** Lo primero que se pisa bajando desde el cielo (en una montaña, por encima de sus salientes) */
   surfaceHeightF(x: number): number {
+    const top = this.mountains.top(x);
+    if (top !== null) return top;
     const h = this.naturalHeightF(x);
     return this.grade ? this.grade(x, h) : h;
   }

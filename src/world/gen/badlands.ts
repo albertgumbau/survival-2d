@@ -1,8 +1,8 @@
 import { mulberry32, hashInt } from '../../util/random';
 import { Surface } from './surface';
-import { BADLANDS_HEIGHT, CHUNK_SIZE, GEN_STEP } from '../../config';
+import { BADLANDS_HEIGHT, CHUNK_SIZE, GEN_STEP, MOUNTAIN_FORM_HEIGHT } from '../../config';
 
-// Formaciones de los badlands (fondo): pilares (butte, columna, tocón) unidos por aletas con arcos, como en Arches.
+// Formaciones de los badlands (fondo; también salen, en pizarra, en los sitios suaves de las montañas): pilares (butte, columna, tocón) unidos por aletas con arcos, como en Arches.
 // Todo es un campo de distancia: > 0 dentro de la roca, < 0 fuera.
 
 /** Hueco de un arco: superelipse (p=2 redonda, p>2 más cuadrada). flat = ventana con suelo (no baja hasta el terreno) */
@@ -25,6 +25,9 @@ export class Badlands {
 
   constructor(private seed: number, private s: Surface) {}
 
+  /** ¿Puede haber roca de una formación en la columna x? */
+  at(x: number): boolean { return this.s.badlandsAt(x) > 0.3 || this.s.mountains.formAt(x, 100); }
+
   /** Suelo de las formaciones: la superficie suavizada (no siguen cada bache) */
   private badBase(x: number): number {
     const hit = this.badBases.get(x);
@@ -44,10 +47,10 @@ export class Badlands {
     if (this.badPillars.has(k)) return this.badPillars.get(k)!;
     const r = mulberry32(hashInt(k, 7331, this.seed));
     const x = (k + 0.5 + (r() - 0.5) * 0.5) * BAD_CELL;
-    const b = this.s.badlandsAt(x);
+    const rocky = this.s.mountains.formAt(x), b = rocky ? 1 : this.s.badlandsAt(x);
     let P: BadPillar | null = null;
     if (b > 0.5 && r() < 0.95) {
-      const edge = Math.min(1, 0.4 + (b - 0.5) * 3);
+      const edge = rocky ? MOUNTAIN_FORM_HEIGHT : Math.min(1, 0.4 + (b - 0.5) * 3);
       const kind = r();
       // La cima sale de una cresta suave (vecinos a alturas parecidas: las cubiertas no quedan empinadas), más un poco propio
       const ridge = BADLANDS_HEIGHT * edge * (0.5 + 0.55 * (this.s.detailNoise.fbm2(x * 0.0015 + 11.0, 3.7, 2) * 0.5 + 0.5));
@@ -56,6 +59,11 @@ export class Badlands {
       if (kind >= 0.92) H = Math.max(70, H * (0.5 + r() * 0.25));  // los tocones, más bajos que la cresta
       const hw = kind < 0.3 ? 28 + r() * 22 : kind < 0.92 ? 15 + r() * 10 : 16 + r() * 10;
       P = { x, base: this.s.surfaceHeightF(x), H, hw, flare: 8 + r() * 14, cap: kind >= 0.92 ? 1 : 0, ph: r() * 100, fins: [], linked: false };   // cap = tocón (bajo, suelto, sin arcos)
+    }
+    // En una ladera, el pie que cuelga acabaría en un corte recto: ahí no hay pilar
+    if (P && rocky) {
+      const w = P.hw + P.flare, low = Math.max(this.s.surfaceHeightF(x - w), this.s.surfaceHeightF(x + w));
+      if (low - P.base > 32) P = null;
     }
     if (this.badPillars.size > 2000) this.badPillars.clear();
     this.badPillars.set(k, P);
@@ -125,7 +133,7 @@ export class Badlands {
     const x = i * GEN_STEP, h = this.s.surfaceHeightF(x), top = Math.floor((h - BADLANDS_HEIGHT * 1.5) / GEN_STEP);
     const solid = new Uint8Array(Math.max(1, Math.ceil(h / GEN_STEP) - top));
     // (con 2 px de más: una cubierta con un agujero de un píxel sigue siendo un techo)
-    if (this.s.badlandsAt(x) > 0.3) for (let j = 0; j < solid.length; j++) solid[j] = this.badForm(x, (top + j) * GEN_STEP) > -2 ? 1 : 0;
+    if (this.at(x)) for (let j = 0; j < solid.length; j++) solid[j] = this.badForm(x, (top + j) * GEN_STEP) > -2 ? 1 : 0;
     if (this.holeCols.size > 4000) this.holeCols.clear();
     this.holeCols.set(i, c = { top, solid });
     return c;

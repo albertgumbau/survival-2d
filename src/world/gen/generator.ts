@@ -3,6 +3,7 @@ import { Surface } from './surface';
 import { Caves } from './caves';
 import { Badlands } from './badlands';
 import { Buildings, type Building } from './buildings';
+import type { Poi } from './mountains';
 import { S, N, PADDING, FIELD_SIZE, FIELD_RANGE, lerp2, blur, cleanup, removeSpecks } from './field';
 import {
   CHUNK_SIZE, SURFACE_BG_MARGIN, CAVE_SMOOTH_PASSES, CAVE_NOISE_AMPLITUDE, CAVE_NOISE_FREQUENCY, WALL_DETAIL_AMPLITUDE,
@@ -12,6 +13,7 @@ import {
 
 export { FIELD_SIZE, FIELD_RANGE } from './field';
 export type { PoolSite } from './surface';
+export type { Poi } from './mountains';
 
 const BAD_CRUST = 11;           // grosor de la costra transitable (las losas) bajo las caras de arriba de la formación (px)
 
@@ -35,23 +37,26 @@ export class WorldGenerator {
     this.surface = new Surface(seed);
     this.buildings = new Buildings(seed, this.surface);
     this.surface.grade = (x, h) => this.buildings.grade(x, h);
-    this.caves = new Caves(seed, this.surface, (x) => this.buildings.at(x, 160) !== null);
+    this.caves = new Caves(seed, this.surface, (x) => this.surface.mountains.weight(x) > 0 || this.buildings.at(x, 160) !== null);
     this.badlands = new Badlands(seed, this.surface);
     this.sandNoise = new Noise(seed + 13);
     this.mossNoise = new Noise(seed + 29);
   }
+
+  /** Sitios llanos de las montañas entre x0 y x1 (repisas, bocas, salas y cimas), para colocar cosas */
+  poisNear(x0: number, x1: number): Poi[] { return this.surface.mountains.near(x0, x1).flatMap((m) => m.pois).filter((p) => p.x >= x0 && p.x <= x1); }
 
   /** Cantidad de arena en un punto: 0..1, y 0.5 es justo el borde del parche. Sube rápido cerca del borde para que el ruido del shader lo granule. */
   sandAt(x: number, y: number): number {
     const n = this.sandNoise.fbm2(x * SAND_FREQUENCY, y * SAND_FREQUENCY, 3);
     // fbm2 va más o menos de -0.6 a 0.6: se elige el umbral para que haya SAND_AMOUNT de arena
     const threshold = (0.5 - SAND_AMOUNT) * 0.9;
-    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 3));
+    return Math.max(0, Math.min(1, 0.5 + (n - threshold) * 3)) * Math.max(0, 1 - 1.6 * this.surface.mountains.slateAt(x, y));   // en la pizarra no hay
   }
 
   /** Bioma de musgo en un punto: 0..1, y 0.5 es el borde de la zona. Solo bajo tierra (se desvanece cerca de la superficie). */
   mossAt(x: number, y: number): number {
-    const depth = y - this.surface.surfaceHeightF(x);
+    const depth = y - this.surface.naturalHeightF(x);            // (las montañas no cuentan: dentro no hay)
     if (depth < MOSS_MIN_DEPTH) return 0;
     const n = this.mossNoise.fbm2(x * MOSS_FREQUENCY, y * MOSS_FREQUENCY, 3);
     const threshold = (0.5 - MOSS_AMOUNT) * 0.9;
@@ -61,6 +66,8 @@ export class WorldGenerator {
 
   swampAt(x: number) { return this.surface.swampAt(x); }
   badlandsAt(x: number) { return this.surface.badlandsAt(x); }
+  /** ¿Hay formaciones (arcos, pilares) en la columna x? En los badlands y en algunos sitios de las montañas */
+  formAt(x: number) { return this.badlands.at(x); }
   buildingsNear(x0: number, x1: number): Building[] { return this.buildings.near(x0, x1); }
   buildingAt(x: number, margin = 0): Building | null { return this.buildings.at(x, margin); }
   grassAt(x: number) { return this.surface.grassAt(x); }
@@ -97,6 +104,7 @@ export class WorldGenerator {
 
     // Campo final: roca por debajo de la superficie, salvo donde hay cueva
     const F: Float32Array = new Float32Array(N * N);
+    const mountain = this.surface.mountains.distance(x0, y0), mCol = new Uint8Array(N);
     const BG = new Float32Array(N * N);
     const hAll = new Float32Array(N);
     // Badlands, pasada 1: la formación (fondo) y, por columna, dónde empieza cada tramo de roca por arriba (su cara
@@ -106,7 +114,8 @@ export class WorldGenerator {
     for (let i = 0; i < N; i++) {
       const x = x0 + i * S;
       hAll[i] = this.surface.surfaceHeightF(x);
-      badCol[i] = this.surface.badlandsAt(x) > 0.3 ? 1 : 0;
+      mCol[i] = mountain && this.surface.mountains.weight(x) > 0 ? 1 : 0;
+      badCol[i] = this.badlands.at(x) ? 1 : 0;
       let enter = NaN, open = false, gPrev = -1;
       for (let j = 0; j < N; j++) {
         const y = y0 + j * S, k = j * N + i;
@@ -142,7 +151,7 @@ export class WorldGenerator {
       const x = x0 + i * S;
       const h = hAll[i];
       for (let j = 0; j < N; j++) {
-        const y = y0 + j * S, depth = y - h, k = j * N + i;
+        const y = y0 + j * S, k = j * N + i, depth = mCol[i] ? mountain![k] : y - h;
         let slabD = 99;
         if (badCol[i] && BG[k] > -99) {
           const g = BG[k];
@@ -182,30 +191,44 @@ export class WorldGenerator {
         const xi = cx * CHUNK_SIZE + i * S;
         const dip = this.surface.poolDip(xi);
         const ub = dip > 0 ? Math.min(hAll[i + PADDING], this.surface.baseSurface(xi) - SURFACE_BG_MARGIN + 9 + 5 * (this.surface.detailNoise.noise2(xi * 0.06, 3.7) * 0.5 + 0.5)) : hAll[i + PADDING];
-        under[j * K + i] = y - ub - SURFACE_BG_MARGIN;
+        const kk = (j + PADDING) * N + i + PADDING, mt = mCol[i + PADDING] === 1;
+        under[j * K + i] = (mt ? mountain![kk] : y - ub) - SURFACE_BG_MARGIN;
         sand[j * K + i] = this.sandAt(cx * CHUNK_SIZE + i * S, y);
         // Las losas de los badlands son de arenisca (naranja), como en el concepto
-        const kk = (j + PADDING) * N + i + PADDING;
         // Por encima de la superficie no hay musgo: ese canal guarda las formaciones de fondo de los badlands (0..1,
         // 0.5 = borde). Así se dibujan como fondo pero no cuentan para la luz (no hacen sombra al terreno de delante)
         const hx = hAll[i + PADDING];
         if (y < hx + SURFACE_BG_MARGIN + BADLANDS_FORM_BELOW) {
           moss[j * K + i] = Math.max(0, Math.min(1, 0.5 + BG[kk] / 12));
-        } else moss[j * K + i] = this.mossAt(cx * CHUNK_SIZE + i * S, y);
+        } else moss[j * K + i] = this.mossAt(cx * CHUNK_SIZE + i * S, y) * (mt ? Math.max(0, Math.min(1, (mountain![kk] - 40) / 20)) : 1);
       }
     }
     // ── Edificios: al final (la limpieza se comería sus suelos y escaleras, que van sueltos en el aire) ──
     const build = this.buildings.stamp(cx * CHUNK_SIZE, cy * CHUNK_SIZE, K, S, field, under);
-    return { field, under, sand, moss, build: build ?? this.holes(cx, cy, badCol) };
+    return { field, under, sand, moss, build: build ?? this.holes(cx, cy, badCol, mountain ? this.slate(cx, cy) : null) };
   }
 
-  /** Huecos de la pared de los badlands (de ahí nacen los haces): van en el alfa del material de los edificios, que ahí
-   *  nunca hay, con lo demás a 0 */
-  private holes(cx: number, cy: number, badCol: Uint8Array): Uint8Array | null {
-    if (!badCol.includes(1)) return null;
+  /** Pizarra de las montañas: su cantidad va en el alfa del material de los edificios, con b = 255 para distinguirla */
+  private slate(cx: number, cy: number): Uint8Array {
+    const K = FIELD_SIZE, out = new Uint8Array(K * K * 4), m = this.surface.mountains;
+    for (let i = 0; i < K; i++) {
+      const x = cx * CHUNK_SIZE + i * S;
+      if (m.weight(x) <= 0) continue;
+      for (let j = 0; j < K; j++) { const k = (j * K + i) * 4; out[k + 2] = 255; out[k + 3] = Math.round(255 * m.slateAt(x, cy * CHUNK_SIZE + j * S)); }
+    }
+    return out;
+  }
+
+  /** Huecos de la pared de las formaciones (de ahí nacen los haces): van en el alfa del material de los edificios, que ahí
+   *  nunca hay, con lo demás a 0. En las montañas, b = 160: sigue siendo pizarra */
+  private holes(cx: number, cy: number, badCol: Uint8Array, out: Uint8Array | null): Uint8Array | null {
+    if (!badCol.includes(1)) return out;
     const K = FIELD_SIZE, i0 = cx * CHUNK_SIZE / S, j0 = cy * CHUNK_SIZE / S, isHole = this.badlands.holesFor(cx);
-    let out: Uint8Array | null = null;
-    for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) if (isHole(i0 + i, j0 + j)) (out ??= new Uint8Array(K * K * 4))[(j * K + i) * 4 + 3] = 255;
+    for (let j = 0; j < K; j++) for (let i = 0; i < K; i++) if (isHole(i0 + i, j0 + j)) {
+      const k = (j * K + i) * 4;
+      out ??= new Uint8Array(K * K * 4);
+      out[k + 2] = out[k + 2] ? 160 : 0; out[k + 3] = 255;
+    }
     return out;
   }
 }

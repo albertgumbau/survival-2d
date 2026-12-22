@@ -4,7 +4,7 @@ import { World } from '../world/world';
 import { isGround } from '../world/tiles';
 import { Spring } from '../core/spring';
 import {
-  RAGDOLL_GRAVITY, GU_A, GU_B, GU_C, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_FRICTION,
+  MAX_FALL_SPEED, RAGDOLL_GRAVITY, GU_A, GU_B, GU_C, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_FRICTION,
   JET_NOZZLE_BACK, JET_NOZZLE_DOWN, PUNCH_TIME, PUNCH_LUNGE, PUNCH_AIM_LIMIT, PUNCH_WINDUP, PUNCH_SNAP, PUNCH_DIP, PUNCH_TWIST,
   HIP_HEIGHT, FOOT_SPACING, STRIDE_LENGTH, STEP_HEIGHT, FOOT_ROLL, WALK_BOB,
   LEG_MIN_BEND, SLOPE_DIP, SLOPE_STRIDE_MIN, SLOPE_HALFLIFE, FOOT_RISE_MAX, FOOT_DROP_MAX, FAR_LIMB_TINT,
@@ -41,7 +41,7 @@ export interface BodyState {
   stumble?: number;                          // tropiezo: 0 = nada, 1 = a tope
   jet?: number;                              // jetpack encendido (0 / 1)
   jetX?: number;                             // hacia qué lado empuja (-1, 0, 1)
-  knock?: { id: number; t: number; vx: number; vy: number } | null;   // tumbado por una caída: ragdoll   // agarrado a un borde: punto de la mano, lado y lo que lleva subido (0..1)
+  knock?: { id: number; t: number; vx: number; vy: number; hit?: number } | null;   // tumbado por una caída: ragdoll   // agarrado a un borde: punto de la mano, lado y lo que lleva subido (0..1)
 }
 
 /** Una pierna. sign = lado de la cadera (1 = adelantada, -1 = atrasada). La lejana (detrás del cuerpo) va adelantada, como su hombro. */
@@ -386,6 +386,11 @@ export class Character {
       let vy = k.vy * 0.6 * up, vx = k.vx * 0.5 + tip * up * up * 2;
       if (i === 10 || i === 13) vx += dir * 120;                  // las rodillas ceden hacia delante: se dobla y se desploma
       if (i === 11 || i === 14) vx -= dir * 60;                   // y los pies resbalan hacia atrás
+      if (k.hit) {
+        // Golpe en el aire: el cuerpo sigue cayendo y lo de arriba se frena y sale despedido hacia el otro lado, así gira
+        vy = k.vy * (0.95 - 0.5 * up);
+        vx = -k.hit * (40 + Math.abs(k.vx) * 0.4) * (0.3 + 1.7 * up);
+      }
       return { x: gx + x, y, px: gx + x - vx * dt, py: y - vy * dt };
     });
     const L: [number, number, number, number][] = [];
@@ -403,8 +408,13 @@ export class Character {
     // Que la cabeza no se meta en el pecho ni los brazos se crucen por el tronco
     for (const [a, b] of [[2, 0]]) link(a, b, -0.95);
     this.ragLinks = L;
+    // Pegado a una pared, los brazos y hombros caerían dentro de la roca: se arriman al cuerpo hasta quedar libres
+    for (const q of this.rag) for (let n = 0; n < 14 && this.solid(q.x, q.y); n++) {
+      const d = Math.sign(gx - q.x);
+      q.x += d; q.px += d;
+    }
     this.ragOn = true;
-    this.gu = -1; this.stand = 0; this.blend = 0; this.soft.clear();
+    this.gu = -1; this.stand = 0; this.blend = 0; this.ragStill = 0; this.soft.clear();
   }
 
   private stepRagdoll(dt: number) {
@@ -413,7 +423,9 @@ export class Character {
     const g = RAGDOLL_GRAVITY * dt * dt;
     for (const q of pts) {
       const keep = this.gu >= 0 ? GU_DAMP : 0.995;               // levantándose: esfuerzo controlado, sin rebotes
-      const vx = (q.x - q.px) * keep, vy = (q.y - q.py) * keep + g;
+      let vx = (q.x - q.px) * keep, vy = (q.y - q.py) * keep + g;
+      const v = Math.hypot(vx, vy), top = MAX_FALL_SPEED * dt;     // con tope, o en una caída larga atravesaría la roca
+      if (v > top) { vx *= top / v; vy *= top / v; }
       q.px = q.x - vx; q.py = q.y - vy;
       maxV = Math.max(maxV, Math.hypot(vx, vy));
     }
@@ -496,14 +508,15 @@ export class Character {
     // Se levanta hacia donde tiene la cabeza (empuja con las manos ahí) y acaba mirando hacia ese lado
     this.guDir = Math.sign(P[2].x - P[0].x) || this.ragFace;
     this.ragFace = this.guDir;
-    this.guX = P[0].x; this.guY = p.y;
+    // El sitio es el de la caja, que ya se ha colocado junto al cuerpo: el terreno de aquí, no el de donde cayó
+    this.guX = p.x; this.guY = p.y;
     this.guFrom = P.map((q) => ({ x: q.x, y: q.y }));
     this.guPin.clear();
     this.guPh = -1;
   }
 
   /** Suelo bajo x cerca de donde se levanta */
-  private guGround(x: number) { return this.groundAt(x, this.guY - 20); }
+  private guGround(x: number) { return clamp(this.groundAt(x, this.guY - 20), this.guY - 14, this.guY + 16); }
 
   // Poses clave: [punto, adelante (px, hacia donde se levanta), altura sobre el suelo (px)]
   private static GU_POSES: [number, number, number][][] = [
@@ -536,11 +549,7 @@ export class Character {
       if (ph === 0) this.guFrom = P.map((q) => ({ x: q.x, y: q.y }));
       // Antes de la última fase, la animación normal se pone al día: los pies bajo el cuerpo (si no, seguían plantados
       // donde estaban antes de caer y la pose de agachado salía retorcida)
-      if (ph === 2) for (const leg of this.legs) {
-        const x = this.guX + leg.sign * FOOT_SPACING * this.ragFace;
-        this.plant(leg, x, this.guGround(x), 0);
-        leg.stance = true; leg.plantX = leg.x; leg.plantY = leg.y;
-      }
+      if (ph === 2) this.settlePose({ ...body, facing: this.ragFace, crouch: 1 });
       if (ph === 1 || ph === 2) {
         this.guPin.clear();
         const ids = ph === 1 ? [5, 8, 10, 13] : [5, 8];
@@ -568,6 +577,31 @@ export class Character {
     }
   }
 
+  /**
+   * Pone la animación normal quieta en este sitio, sin nada de lo que recordaba del anterior (alturas suavizadas, pies,
+   * velocidades). Para cuando el cuerpo ha aparecido en otro lado sin que ella lo viera moverse.
+   */
+  private settlePose(p: BodyState) {
+    for (const leg of this.legs) {
+      const x = this.restX(p, leg), y = clamp(this.groundAt(x, p.y - 14), p.y - 14, p.y + 16);
+      this.plant(leg, x, y, this.slopeAt(x, y));
+      leg.stance = false; leg.offX = leg.offY = 0;
+      leg.lx = x; leg.ly = y; leg.vx = leg.vy = 0;
+    }
+    this.gy = clamp(this.groundAt(p.x, p.y - 12), p.y, p.y + 16);
+    this.baseOff.set(this.gy);
+    this.slope.set(clamp((this.groundAt(p.x + 8, p.y - 14) - this.groundAt(p.x - 8, p.y - 14)) / 16, -2, 2));
+    const hip = this.gy - HIP_HEIGHT + CROUCH_DROP * (p.crouch ?? 0);
+    this.pelvis.set(hip); this.headY.set(hip - this.gy);
+    for (const s of [this.air, this.impact, this.lean, this.runW, ...this.armFix]) s.set(0);
+    this.tilt.set((p.crouch ?? 0) * CROUCH_HUNCH * p.facing);
+    this.prevX = p.x; this.prevY = p.y; this.prevVy = 0; this.vyF = 0;
+    this.jetA = this.jetW = 0; this.jetVx = p.vx;
+    this.wasGround = true; this.running = this.walking = false; this.runAge = 0; this.prevStumble = 0; this.lastStep = -1;
+    this.rx = Math.round(p.x); this.ry = Math.round(hip);
+    this.ready = true;
+  }
+
   /** La pose de agachado de la animación normal, como puntos del esqueleto del ragdoll */
   private crouchTargets(dt: number, p: BodyState) {
     this.updatePose(dt, { ...p, facing: this.ragFace, crouch: 1, vx: 0, vy: 0, onGround: true, jet: 0, knock: null, stumble: 0 });
@@ -587,8 +621,6 @@ export class Character {
     return T;
   }
 
-  private getupPins() {}
-
   /** Levantándose: hacia dónde acaba mirando (null = no se está levantando) */
   get standFace(): number | null { return this.ragOn && this.gu >= 0 || this.stand > 0 ? this.ragFace : null; }
 
@@ -600,8 +632,11 @@ export class Character {
 
   /** ¿Tumbado? (para no dejar pegar ni pisar) */
   get ragdolling() { return this.ragOn; }
-  /** Dónde está el cuerpo tumbado (la pelvis) */
-  get ragdollX() { return this.gu >= 0 ? this.guX : this.rag.length ? this.rag[0].x : 0; }
+  /** Dónde está el cuerpo tumbado (la pelvis), y si ya se ha parado */
+  get bodyX() { return this.rag.length ? this.rag[0].x : 0; }
+  get bodyY() { return this.rag.length ? this.rag[0].y : 0; }
+  get bodyCalm() { return this.ragStill > 0.2; }
+  private ragStill = 0;                                          // s que lleva casi quieto
 
   update(dt: number, p: BodyState) {
     dt = Math.min(dt, 1 / 30);
@@ -612,7 +647,8 @@ export class Character {
       if (!p.knock && this.gu < 0) this.startGetup(p);
       if (this.gu >= 0) { this.gu += dt; this.getupGoals(dt, p); }
       this.stepRagdoll(dt);
-      if (this.gu >= 0) this.getupPins();
+      const q = this.rag[0], t = this.rag[1], v = Math.max(Math.hypot(q.x - q.px, q.y - q.py), Math.hypot(t.x - t.px, t.y - t.py)) / dt;
+      this.ragStill = v < 45 ? this.ragStill + dt : 0;
       this.poseRagdoll();
       if (this.gu >= GU_PHYS) {
         // Ya agachado sobre los pies: pasa a la animación normal (agachado) y se va estirando
@@ -679,8 +715,10 @@ export class Character {
     // Se suaviza la altura del suelo en sí (no la diferencia con la caja): la caja sube y baja de píxel en píxel,
     // pero el suelo bajo el personaje es continuo, así que el cuerpo no da tirones.
     const gyGoal = p.onGround ? clamp(this.groundAt(p.x, p.y - 12), p.y, p.y + 16) : p.y;
-    // En el aire va pegada al cuerpo: si se suavizase, al caer rápido se quedaría atrás y al aterrizar los pies se apoyarían en el aire
-    if (p.onGround) this.baseOff.step(dt, gyGoal, 0.04); else this.baseOff.set(gyGoal);
+    // En el aire viaja con el cuerpo (si se suavizase en el mundo, al caer rápido se quedaría atrás) y lo que le separaba de
+    // la caja al despegar en una cuesta se desvanece, sin salto
+    if (p.onGround) this.baseOff.step(dt, gyGoal, 0.04);
+    else this.baseOff.set(p.y + (this.baseOff.value - this.prevY) * Math.exp(-dt / 0.06));
     this.gy = this.baseOff.value;
 
     // ── Peso de "estar en el aire" ───────────────────────────
