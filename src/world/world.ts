@@ -6,12 +6,12 @@ import { WorldGenerator, FIELD_SIZE, type ChunkData } from './gen/generator';
 import type { Building } from './gen/buildings';
 import { Tile, blocksLight } from './tiles';
 import {
-  PRINT_MAX, PRINT_RECOVER, PRINT_WIDTH, PRINT_DEPTH, CHUNK_SIZE, GEN_STEP, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
+  OCC_MARGIN, OCC_TEXEL, PRINT_MAX, PRINT_RECOVER, PRINT_WIDTH, PRINT_DEPTH, CHUNK_SIZE, GEN_STEP, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
   ROCK_COLOR, CAVE_BACKGROUND_COLOR, SAND_GRIT, SAND_GRIT_CLUMP, SHADOW_SOFT, LIGHT_HAZE, CAVE_WALL_TEXTURE, CAVE_WALL_BRIGHTNESS,
   FLASH_RANGE, FLASH_ANGLE, FLASH_SOFT, FLASH_FRINGE, FLASH_INTENSITY, FLASH_COLOR, FLASH_EDGE_COLOR, FLASH_RINGS, FLASH_STREAKS, FLASH_SPOT_BRIGHTNESS, FLASH_SPOT_ELONGATION, FLASH_BEAM_AIR, FLASH_SPILL, FLASH_SPILL_ANGLE, TERRAIN_PIXEL_SIZE, EDGE_ROUGHNESS, EDGE_ROUGHNESS_FREQUENCY, DIRT_ROUGHNESS, DIRT_GRAIN_CLUMP, MOSS_DEPTH, MOSS_GLOW, GRASS_DEPTH, GRASS_AMOUNT,
   ROCK_LIGHT_DEPTH, ROCK_DEEP_LIGHT, ROCK_FADE_TAIL, ROCK_FADE_DITHER, ROCK_FADE_STONES, ROCK_FADE_NOTCH, EDGE_STONE_DEPTH, EDGE_STONE_CUT, CAVE_WALL_SHADOW, CAVE_WALL_SHADOW_WIDTH, EDGE_BEVEL, EDGE_BEVEL_STRENGTH, TEXTURE_NORMAL_STRENGTH, LIGHT_STEPS } from '../config';
 
-const key = (cx: number, cy: number) => `${cx},${cy}`;
+const key = (cx: number, cy: number) => cx * 0x200000 + cy;   // (un número: como texto, cada consulta crearía una cadena)
 const rgb = (hex: number) => new Float32Array([((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255]);
 
 // Carga y descarga chunks alrededor de la cámara.
@@ -21,11 +21,14 @@ const rgb3 = (c: number) => [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c
 export class World {
   /** Aquí van los chunks. Se dibuja directamente en pantalla, a resolución real. */
   readonly container = new Container();
-  private chunks = new Map<string, Chunk>();
+  private chunks = new Map<number, Chunk>();
+  // El último trozo consultado: casi siempre se pregunta varias veces seguidas por el mismo
+  private lastKey = NaN;
+  private lastChunk: Chunk | undefined;
   private generator: WorldGenerator;
   // Al moverse, los chunks se generan en otro hilo (gen/worker.ts): pedidos y ya generados, a falta de montar
   private worker: Worker;
-  private pending = new Set<string>();
+  private pending = new Set<number>();
   private ready: (ChunkData & { cx: number; cy: number })[] = [];
   /** Valores que comparten todos los chunks en el shader */
   readonly shared = new UniformGroup({
@@ -245,7 +248,9 @@ export class World {
   getTile(x: number, y: number): number {
     const cx = Math.floor(x / CHUNK_SIZE);
     const cy = Math.floor(y / CHUNK_SIZE);
-    const chunk = this.chunks.get(key(cx, cy));
+    const k = key(cx, cy);
+    if (k !== this.lastKey) { this.lastChunk = this.chunks.get(k); this.lastKey = k; }
+    const chunk = this.lastChunk;
     if (!chunk) return Tile.Rock;
     return chunk.getTile(x - cx * CHUNK_SIZE, y - cy * CHUNK_SIZE);
   }
@@ -304,7 +309,16 @@ export class World {
       if (chunk.cx < minCx - 1 || chunk.cx > maxCx + 1 || chunk.cy < minCy - 1 || chunk.cy > maxCy + 1) {
         chunk.destroy();
         this.chunks.delete(k);
+        this.lastKey = NaN;
       }
+    }
+
+    // Los que quedan fuera de la vista (se cargan con margen) no se dibujan. El mapa de obstáculos llega más lejos
+    const sees = (c: Chunk, m: number) => (c.cx + 1) * CHUNK_SIZE > viewX - m && c.cx * CHUNK_SIZE < viewX + viewW + m
+      && (c.cy + 1) * CHUNK_SIZE > viewY - m && c.cy * CHUNK_SIZE < viewY + viewH + m;
+    for (const c of this.chunks.values()) {
+      c.mesh!.visible = sees(c, 4);
+      c.occMesh!.visible = sees(c, OCC_MARGIN + OCC_TEXEL * 4);
     }
   }
 
@@ -314,5 +328,6 @@ export class World {
     chunk.occMesh!.blendMode = 'none';   // el alfa guarda las formaciones de los badlands: se escribe tal cual
     this.maps.occContainer.addChild(chunk.occMesh!);
     this.chunks.set(key(cx, cy), chunk);
+    this.lastKey = NaN;
   }
 }

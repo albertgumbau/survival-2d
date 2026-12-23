@@ -30,6 +30,8 @@ export class Dust {
   private next = 0;
   private seed = 1;
   private shown = false;
+  private row0 = 0;                          // filas del búfer con humo del fotograma anterior: solo esas hay que borrar
+  private row1 = BH - 1;
 
   constructor(private world: World) {
     this.canvas.width = BW; this.canvas.height = BH;
@@ -112,7 +114,8 @@ export class Dust {
     const ox = Math.round(minX < Infinity ? (minX + maxX) / 2 : cx) - BW / 2;
     const oy = maxY > -Infinity ? Math.round(maxY) + 10 - BH : Math.round(cy) - BH / 2;   // abajo, la base más baja (y su parte enterrada)
     const A = this.alphaBuf, C = this.colorBuf;
-    A.fill(0);
+    A.fill(0, this.row0 * BW, (this.row1 + 1) * BW);
+    let r0 = BH, r1 = -1;
     for (const w of this.wisps) {
       if (!w.alive) continue;
       const t = w.age / w.life;
@@ -143,6 +146,8 @@ export class Dust {
         const xo = baseX + w.ux * s - w.uy * lat;
         const py = Math.round(baseY + w.uy * s + w.ux * lat) - oy;
         if (py < 0 || py >= BH) continue;
+        if (py < r0) r0 = py;
+        if (py > r1) r1 = py;
         const cx0 = xo - ox - 0.5, row = py * BW;
         const x0 = Math.floor(cx0 - hw), x1 = Math.ceil(cx0 + hw);
         for (let x = x0; x <= x1; x++) {
@@ -156,7 +161,9 @@ export class Dust {
       }
     }
     const d = this.img.data;
-    for (let k = 0; k < A.length; k++) {
+    const from = Math.min(r0, this.row0) * BW, to = (Math.max(r1, this.row1) + 1) * BW;
+    this.row0 = r0; this.row1 = r1;
+    for (let k = from; k < to; k++) {
       const a = A[k], j = k * 4;
       if (a <= 0.01) { d[j + 3] = 0; continue; }
       const c = C[k];

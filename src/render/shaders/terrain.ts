@@ -204,6 +204,11 @@ void main() {
   vec4 bc = texture(uBuild, uvc);
   bool metalCell = bc.r > 0.5, grate = metalCell && bc.a > 0.5;
   bool house = bm.g > 0.5;                       // edificio: su concreto y su aire de dentro
+  // Lo que se sabe ya cómo sale, sin hacer la cuenta de la luz: el cielo (nada) y el interior de la roca, donde ya no llega
+  // ninguna (negro). Es casi media pantalla
+  float f0 = decodeField(t.r);
+  if (!metalCell && f0 > (uRough + uDirtRough + 3.0) * unit && under <= 0.0 && t.a <= 0.5) { fragColor = vec4(0.0); return; }
+  if (!metalCell && !house && f0 < -${(FIELD_RANGE - 0.4).toFixed(1)} && uRockDepth * uRockTail < ${(FIELD_RANGE + 4).toFixed(1)} && uRough * uRoughFreq == 0.0 && !isSlab(under) && uUnlit < 0.5) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
   bool metal = false, concrete = !metalCell && house;
   Edge E;
   if (metalCell) {

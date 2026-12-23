@@ -91,7 +91,8 @@ export class SpriteLayers {
   /** Cada fotograma, antes de dibujar root: coloca las capas en la vista y pinta las que van aparte */
   update(renderer: Renderer, viewX: number, viewY: number, zoom: number, w: number, h: number, mapMode: boolean) {
     for (const L of this.layers) {
-      const visible = !(mapMode && L.hideOnMap);
+      // Sin nada que pintar, la capa entera se salta (su filtro recorre toda la imagen aunque esté vacía)
+      const visible = !(mapMode && L.hideOnMap) && L.content.children.some((c) => c.visible);
       L.content.visible = visible;
       (L.uniforms.uniforms.uView as Float32Array).set([viewX, viewY]);
       L.content.position.set(-viewX / zoom, -viewY / zoom);

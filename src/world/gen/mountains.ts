@@ -32,6 +32,8 @@ interface Shape {
   x0: number; ys: Float32Array;
 }
 
+interface Column { x: number; m: Shape | null; w: number; g: number; far: number; bend: number; natural: number }
+
 const FOOT = 90;       // a cada lado, lo que tarda el bioma en empezar (px)
 const LAYERS = 5200;   // alto de la tabla de estratos (px)
 const STEP = 4;        // separación entre puntos del perfil (px)
@@ -67,8 +69,12 @@ export class Mountains {
     return out;
   }
 
+  private lastC = NaN;
+  private lastShape: Shape | null = null;
   private shapeAt(x: number): Shape | null {
-    const m = this.shape(Math.floor(x / MOUNTAIN_CELL));       // (nunca se sale de su tramo: ver MOUNTAIN_HALF)
+    const c = Math.floor(x / MOUNTAIN_CELL);                   // (nunca se sale de su tramo: ver MOUNTAIN_HALF)
+    if (c !== this.lastC) { const s = this.shape(c); this.lastShape = s; this.lastC = c; }
+    const m = this.lastShape;
     return m && Math.abs(x - m.x) < m.half + FOOT ? m : null;
   }
 
@@ -78,10 +84,9 @@ export class Mountains {
     return m ? smooth((m.half + FOOT - Math.abs(x - m.x)) / FOOT) : 0;
   }
 
-  /** Dureza de la roca en (x, y): 0 = capa blanda, 1 = dura. Estratos de grosor irregular, inclinados y algo ondulados */
-  private hard(m: Shape, x: number, y: number): number { return this.layer(m, y + this.bend(m, x)); }
   /** Lo que están desplazados los estratos en la columna x */
   private bend(m: Shape, x: number): number { return m.dip * (x - m.x) + 30 * this.noise.noise2(x * 0.0025, m.phase + 3); }
+  /** Dureza de la roca a la altura v (ya sin su inclinación): 0 = capa blanda, 1 = dura */
   private layer(m: Shape, v: number): number {
     const i = Math.max(0, Math.min(m.layers.length - 1, Math.round((v + LAYERS / 2) / 2)));
     return m.layers[i];
@@ -177,14 +182,22 @@ export class Mountains {
   }
 
   /** Píxeles bajo la superficie en (x, y), en vertical. En las paredes las capas blandas quedan metidas y las duras asoman */
-  depth(x: number, y: number): number {
+  depth(x: number, y: number): number { return this.depthIn(this.column(x), y); }
+
+  /** Lo de depth() que solo depende de la columna: se calcula una vez y sirve para todas sus alturas */
+  private column(x: number): Column {
     const m = this.shapeAt(x), w = this.weight(x);
-    if (!m || w <= 0) return y - this.s.naturalHeightF(x);
+    if (!m || w <= 0) return { x, m: null, w: 0, g: 0, far: 0, bend: 0, natural: this.s.naturalHeightF(x) };
     // Hacia dónde cae la ladera (-1..1): en una pared, el terreno se mira algo más afuera (se mete) o más adentro (asoma)
     const g = Math.max(-1, Math.min(1, (this.height(x + 14) - this.height(x - 14)) / 28));
     // En las puntas no: la ladera tiene que seguir cayendo también de lejos (si no, saldrían pagodas)
     const far = clamp01(Math.abs(this.height(x + 55) - this.height(x - 55)) / 110 * 1.3 - 0.35);
-    const n = (0.6 - this.hard(m, x, y) + this.noise.noise2(x * 0.011, y * 0.021) * 0.5) * far;
+    return { x, m, w, g, far, bend: this.bend(m, x), natural: 0 };
+  }
+  private depthIn(c: Column, y: number): number {
+    const { x, m, w, g, far } = c;
+    if (!m) return y - c.natural;
+    const n = (0.6 - this.layer(m, y + c.bend) + this.noise.noise2(x * 0.011, y * 0.021) * 0.5) * far;
     return y - this.height(x + g * Math.max(-1, Math.min(1, n)) * MOUNTAIN_OVERHANG * w);
   }
 
@@ -197,8 +210,9 @@ export class Mountains {
     if (this.tops.size > 40000) this.tops.clear();
     let y = Infinity;
     for (let dx = -MOUNTAIN_OVERHANG; dx <= MOUNTAIN_OVERHANG; dx += 2) y = Math.min(y, this.height(x + dx));
-    let d = this.depth(x, y);
-    for (let i = 0; i < 600 && d < 0; i++) { y += Math.min(3, Math.max(0.25, -d)); d = this.depth(x, y); }
+    const col = this.column(x);
+    let d = this.depthIn(col, y);
+    for (let i = 0; i < 600 && d < 0; i++) { y += Math.min(3, Math.max(0.25, -d)); d = this.depthIn(col, y); }
     this.tops.set(x, y);
     return y;
   }
@@ -334,7 +348,7 @@ export class Mountains {
     if (y0 > hi + far + 20) return new Float32Array(N * N).fill(far);
     if (y0 + N * S < lo - far - 20) return new Float32Array(N * N).fill(-far);
     const d = new Float32Array(N * N), e = new Float32Array(N * N).fill(1e6);
-    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) d[j * N + i] = this.depth(x0 + i * S, y0 + j * S);
+    for (let i = 0; i < N; i++) { const c = this.column(x0 + i * S); for (let j = 0; j < N; j++) d[j * N + i] = this.depthIn(c, y0 + j * S); }
     // Junto al borde, la distancia sale de la pendiente; de ahí se extiende a los dos lados (barridos)
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const k = j * N + i, v = d[k], in0 = v > 0;

@@ -56,6 +56,7 @@ export class Player implements BodyState {
   private recover = 0;                 // acaba de levantarse: s que faltan para tener todo el control
   private hit = 0;                     // este fotograma se ha dado un golpe que lo tumba: hacia qué lado iba (0 = no)
   private knockHit = 0;
+  private impact = 0;                  // velocidad de caída sin el tope: lo fuerte que sería el golpe
   private downT = 0;                   // s que lleva tumbado
   private body: { x: number; y: number; calm: boolean } | null = null;   // el cuerpo tumbado (lo dice character.ts)
   private airT = 0;                    // s en el aire
@@ -244,7 +245,7 @@ export class Player implements BodyState {
           const e = this.x + (dir > 0 ? PLAYER_WIDTH / 2 : -PLAYER_WIDTH / 2 - 1), top = this.y - this.height;
           let head = false;
           for (let py = top; py < top + 22 && !head; py++) head = this.solid(e, py);
-          if (Math.hypot(this.vx, this.vy * (head ? RAGDOLL_HIT_HEAD : RAGDOLL_HIT_BODY)) >= RAGDOLL_HIT) { this.hit = dir; this.knockVx = this.vx; }
+          if (Math.hypot(this.vx, this.impact * (head ? RAGDOLL_HIT_HEAD : RAGDOLL_HIT_BODY)) >= RAGDOLL_HIT) { this.hit = dir; this.knockVx = this.vx; }
         }
         this.vx = 0; this.remX = 0; return;
       }
@@ -313,6 +314,7 @@ export class Player implements BodyState {
   /** Cae tumbado: desde aquí manda el cuerpo (ragdoll). hit = se ha dado en el aire contra algo a ese lado (0 = contra el suelo) */
   private knockDown(fallSpeed: number, hit = 0) {
     this.knockHit = hit;
+    this.impact = 0;
     this.knockT = RAGDOLL_TIME + RAGDOLL_GETUP; this.knockVy = fallSpeed; this.knockVx = this.vx; this.knockId++;
     this.vx = this.vy = this.remX = this.remY = this.offX = this.offY = 0;
     this.balance = 0; this.stumbleT = -1; this.downT = 0; this.body = null;
@@ -501,6 +503,7 @@ export class Player implements BodyState {
     // Vertical
     this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
     const fallSpeed = this.vy;
+    this.impact = this.vy < MAX_FALL_SPEED ? this.vy : Math.max(this.impact, MAX_FALL_SPEED) + GRAVITY * dt;
     this.moveY(this.vy * dt);
     this.onGround = this.vy >= 0 && this.collides(this.x, this.y + 1, this.height, 1);
     if (this.onGround) { this.vy = 0; this.remY = 0; this.airT = 0; this.jumped = false; } else this.airT += dt;
@@ -508,11 +511,11 @@ export class Player implements BodyState {
 
     // Aterrizar fuerte desequilibra (corriendo, más)
     if (!wasGround && this.onGround) {
-      if (fallSpeed >= RAGDOLL_EDGE_VY) {
+      if (this.impact >= RAGDOLL_EDGE_VY) {
         const side = this.badFooting();
         if (side !== 0) { this.knockDown(fallSpeed, side); return; }
       }
-      if (fallSpeed >= RAGDOLL_FALL_VY) { this.knockDown(fallSpeed); return; }
+      if (this.impact >= RAGDOLL_FALL_VY) { this.knockDown(fallSpeed); return; }
       this.balance += Math.max(0, fallSpeed - STUMBLE_LAND_VY) / STUMBLE_LAND_RANGE * (this.running ? 1.6 : 1);
     }
     // Se recupera solo; si pasa del límite, tropieza: pierde velocidad y se queda medio equilibrado

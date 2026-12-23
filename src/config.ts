@@ -472,10 +472,11 @@ export const JET_WATER_PUSH = 1500;           // lo que el chorro empuja el agua
 export const JET_SMOKE_RATE = 0.07;           // cada cuánto sale humo donde el chorro toca el suelo (segundos)
 
 // ── Ragdoll del personaje al caer de muy alto ──
-export const RAGDOLL_FALL_VY = 560;            // aterrizar más rápido que esto (px/s) lo tumba (~175 px de caída)
-export const RAGDOLL_EDGE_VY = 420;            // si cae en el canto de un saliente o en una ladera muy empinada, basta con esto (~100 px)
+// (la fuerza del golpe es la velocidad que llevaría sin MAX_FALL_SPEED: así también cuentan las caídas más largas)
+export const RAGDOLL_FALL_VY = 800;            // aterrizar con más que esto (px/s) lo tumba (~355 px de caída)
+export const RAGDOLL_EDGE_VY = 680;            // si cae en el canto de un saliente o en una ladera muy empinada, basta con esto (~255 px)
 // Cayendo, darse contra una pared o un saliente también lo tumba. Fuerza = velocidad de lado y parte de la de caída
-export const RAGDOLL_HIT = 320;               // fuerza a partir de la que el golpe lo tumba (px/s)
+export const RAGDOLL_HIT = 500;               // fuerza a partir de la que el golpe lo tumba (px/s): con la cabeza, ~285 px de caída
 export const RAGDOLL_HIT_HEAD = 0.7;          // parte de la velocidad de caída que cuenta si da con la cabeza...
 export const RAGDOLL_HIT_BODY = 0.5;          // ...o con el resto del cuerpo
 export const RAGDOLL_TIME = 1.6;               // segundos tirado en el suelo (sin control)

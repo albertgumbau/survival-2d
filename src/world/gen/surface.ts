@@ -9,12 +9,17 @@ import {
 
 export interface PoolSite { center: number; half: number; depth: number; level: number }
 
+const MEMO = 4096;
+
 /** La superficie: su altura, los biomas que van por columnas (pantano, badlands) y las cubetas de agua */
 export class Surface {
   readonly surfaceNoise: Noise;
   readonly detailNoise: Noise;
   readonly mountains: Mountains;
   private poolSites = new Map<number, PoolSite | null>();
+  // Últimas alturas calculadas: al generar se pregunta por las mismas columnas una y otra vez, en cada fila
+  private memoX = new Float64Array(MEMO).fill(NaN);
+  private memoH = new Float64Array(MEMO);
 
   constructor(private seed: number) {
     this.surfaceNoise = new Noise(seed);
@@ -122,7 +127,11 @@ export class Surface {
 
   /** La superficie con sus cubetas, sin montañas y antes de allanarla bajo los edificios */
   naturalHeightF(x: number): number {
-    return this.baseSurface(x) + this.poolDip(x);
+    const k = Math.floor(x) & (MEMO - 1);
+    if (this.memoX[k] === x) return this.memoH[k];
+    const h = this.baseSurface(x) + this.poolDip(x);
+    this.memoX[k] = x; this.memoH[k] = h;
+    return h;
   }
 
   /** Lo pone el generador: allana el terreno bajo los edificios (ver Buildings.grade) */

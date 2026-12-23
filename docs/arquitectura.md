@@ -155,3 +155,14 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
   `RAGDOLL_MAX`), `settle` pone la caja en el sitio libre más cercano al cuerpo y ahí se levanta. Las teclas no cuentan hasta el
   final; las de saltar y agacharse hay que volver a pulsarlas, y el control vuelve poco a poco (`RAGDOLL_RECOVER`).
 - `settlePose` borra lo que la animación recordaba del sitio anterior. Hay que llamarla siempre que el cuerpo aparezca en otro lado.
+
+## Rendimiento
+
+Casi todo el coste es de la gráfica, y lo más caro son las cuevas (rayos de sombra de la linterna y las setas).
+
+- `HEADER` (shaders/common.ts) hace que `texture()` lea siempre sin elegir tamaño sola. Sin eso, la gráfica no puede saltarse las
+  ramas ni cortar los bucles. Una textura con versiones reducidas (mipmaps) se lee con `textureLod` y su `lod`.
+- Los rayos (`shadowTo`, `skyRay`) paran en cuanto han cruzado `SHADOW_SOFT` px de roca: ya no llega luz.
+- El terreno no calcula la luz del cielo ni del interior de la roca (sale siempre vacío o negro).
+- No se dibujan los trozos fuera de la vista ni las capas de sprites vacías.
+- Generación: lo que solo depende de la columna se calcula una vez por columna (`Mountains.column`, `Surface.naturalHeightF`).

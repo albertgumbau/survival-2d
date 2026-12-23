@@ -19,12 +19,14 @@ import {
 
 export const SHADOWED_LIGHTS = 8;
 
-/** Cabecera: versión, precisión y constantes */
+/** Cabecera: versión, precisión y constantes. Las texturas se leen siempre en su tamaño (las que tienen versiones reducidas
+ *  piden la suya con textureLod): así la gráfica puede saltarse de verdad las ramas y los bucles que las leen */
 export const HEADER = `#version 300 es
 precision highp float;
 #define MAX_LIGHTS ${MAX_LIGHTS}
 #define SHADOW_STEPS ${SHADOW_STEPS}
 const float RANGE = ${FIELD_RANGE.toFixed(1)};
+#define texture(s, p) textureLod(s, p, 0.0)
 `;
 
 /** Los mapas compartidos y cómo se leen */
@@ -274,7 +276,7 @@ float shadowTo(vec2 p, vec2 lp, float f0) {
     if (t >= L) break;
     float f = occ(p + dir * t);
     float s = max(abs(f), 1.0);
-    if (f < 0.0) rock += min(s, L - t);
+    if (f < 0.0) { rock += min(s, L - t); if (rock >= uShadowSoft) return 0.0; }     // ya no pasa nada: no hace falta seguir
     // Penumbra: si el rayo pasa cerca de un obstáculo (lejos del punto), la sombra empieza a difuminarse
     // (en los edificios no: sus paredes rectas la harían recta, un corte en L junto al suelo y las paredes)
     else if (t > 6.0 && f < RANGE * 0.9 && ${SHADOW_PENUMBRA.toFixed(1)} * f / t < pen && realRockNear(p + dir * t, f) && !occBuilding(p + dir * t)) pen = ${SHADOW_PENUMBRA.toFixed(1)} * f / t;
@@ -297,11 +299,12 @@ float skyRay(vec2 p, vec2 dir, float L, float f0, float len) {
   bool out_ = false;
   for (int i = 0; i < SHADOW_STEPS; i++) {
     if (t >= L) break;
+    if (t >= L * len) return 0.0;                         // tan lejos la luz ya se ha apagado
     vec2 s_ = p + dir * t;
     if (occUnder(s_) < 0.0) { out_ = true; break; }       // ya está fuera, en el cielo
     float f = occ(s_);
     float s = max(abs(f), 1.0);
-    if (f < 0.0) rock += s;
+    if (f < 0.0) { rock += s; if (rock >= uShadowSoft) return 0.0; }
     else if (t > 6.0 && f < RANGE * 0.9 && ${SHADOW_PENUMBRA.toFixed(1)} * f / t < pen && realRockNear(p + dir * t, f)) pen = ${SHADOW_PENUMBRA.toFixed(1)} * f / t;
     t += s;
   }
