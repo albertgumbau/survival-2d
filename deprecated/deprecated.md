@@ -778,3 +778,42 @@ window.addEventListener('keydown', (e) => {
 // en draw(), antes de world.applyLighting
 if (testLight.on) { testLight.light.x = viewX + mouse.x / ppu; testLight.light.y = viewY + mouse.y / ppu; }
 ```
+
+## 5. Movimiento clásico (antes `FEEL = false`, tecla P)
+
+El movimiento anterior al físico: velocidad con aceleración fija, sin peso ni inercia del cuerpo, y tropiezos por un equilibrio oculto
+(`STUMBLE_*`). Lo sustituyó el movimiento físico (`balance.ts`, `flesh.ts`).
+
+Está entero en `movimiento-clasico/`: `player.ts` y `character.ts` tal como estaban en el commit `6011d55`, antes de empezar el físico.
+Para volver a él:
+
+- Lo más fácil para probarlo: `git checkout 6011d55`.
+- En el código de ahora: poner esos dos archivos en `src/entities/`, añadir la config de abajo y, en `main.ts`, cambiar `player.lunge` y
+  `player.shove` por sumar a `player.vx`, `character.punch(side)` por `character.punch()` y quitar `player.feelBody` y
+  la comprobación de `player.steering`. El compilador señala justo esas líneas.
+
+### Config que ya no está (`config.ts`)
+```ts
+export const PLAYER_ACCEL = 700;              // lo rápido que arranca en el suelo
+export const PLAYER_FRICTION = 900;           // lo rápido que frena en el suelo al soltar la tecla
+export const JUMP_HORIZONTAL = 130;          // impulso hacia delante al saltar con A o D pulsada (píxeles por segundo). Se conserva en el aire
+export const STUMBLE_AT = 0.6;                // a partir de aquí tropieza
+export const BALANCE_RECOVER = 0.5;           // lo que se recupera por segundo
+export const STUMBLE_SLOPE = 0.6;             // corriendo cuesta abajo por encima de esta pendiente se va desequilibrando...
+export const STUMBLE_SLOPE_RATE = 3;          // ...a este ritmo (por segundo y por cada 1.0 de pendiente de más)
+export const STUMBLE_LAND_VY = 330;           // aterrizar más rápido que esto desequilibra...
+export const STUMBLE_LAND_RANGE = 400;        // ...y esto más rápido ya es tropiezo seguro (corriendo, x1.6)
+export const STUMBLE_HIT_SPEED = 60;          // chocar con roca yendo más rápido que esto desequilibra...
+export const STUMBLE_HIT_RANGE = 60;          // ...y esto más rápido ya es tropiezo seguro
+export const STUMBLE_TIME = 0.55;             // lo que dura el tropiezo (s)
+export const STUMBLE_SPEED_LOSS = 0.45;       // velocidad que pierde al tropezar
+export const STUMBLE_PITCH = 0.5;             // cuánto se le va el torso hacia delante (radianes)
+export const CAMERA_FOLLOW = 18;              // lo rápido que la cámara sigue al personaje
+export const ARM_AIR_RISE = -0.5;             // ángulo de los brazos al subir (negativo = hacia atrás)
+export const ARM_AIR_FALL = 0.35;             // y al caer (positivo = hacia delante)
+export const JET_WOBBLE_STIFF = 55;          // jetpack: fuerza con la que el cuerpo vuelve a su inclinación (más bajo = más flojo)
+export const JET_WOBBLE_DAMP = 3.2;           // amortiguación del bamboleo (más bajo = rebota más)
+export const JET_SWAY = 0.004;                // cuánto se queda atrás el cuerpo al acelerar de lado
+export const JET_TURBULENCE = 1.5;              // sacudidas mientras el motor empuja
+export const JET_TILT = 0.4;                  // inclinación del cuerpo hacia donde empuja (radianes)
+```

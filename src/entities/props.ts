@@ -8,7 +8,7 @@ import {
 import type { Building } from '../world/gen/buildings';
 import { BodyState } from './character';
 import { Lighting, PointLight } from '../render/lighting';
-import { rotated } from '../render/rotsprite';
+import { prepare, rotated } from '../render/rotsprite';
 import { hash01, gpuHash, gpuNoise } from '../util/random';
 
 // Props (árboles, arbustos, rocas, setas): decoración. Salen siempre en el mismo sitio para una semilla.
@@ -89,6 +89,7 @@ export class Props {
       tex.source.scaleMode = 'nearest';
       const { ax, ay } = baseOf(tex, def.sink);
       p.tex.set(def.name, { name: def.name, tex, ax, ay });
+      prepare(`prop:${def.name}`, tex, ax, ay);
     }
     return p;
   }

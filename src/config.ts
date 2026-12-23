@@ -191,12 +191,9 @@ export const DEBUG_CAMERA_SPEED = 200; // píxeles de juego por segundo (WASD / 
 
 // ── Personaje ───────────────────────────────────────────────────────────────
 export const PLAYER_SPEED = 60;               // velocidad al andar (píxeles de juego por segundo)
-export const PLAYER_ACCEL = 700;              // lo rápido que arranca en el suelo
 export const PLAYER_AIR_ACCEL = 300;          // control en el aire
-export const PLAYER_FRICTION = 900;           // lo rápido que frena en el suelo al soltar la tecla
 export const GRAVITY = 900;                   // píxeles/s²
 export const JUMP_SPEED = 330;                // velocidad inicial del salto (con 900 de gravedad salta unos 60 px)
-export const JUMP_HORIZONTAL = 130;          // impulso hacia delante al saltar con A o D pulsada (píxeles por segundo). Se conserva en el aire
 export const JUMP_MIN_HEADROOM = 12;         // espacio libre que hace falta sobre la cabeza para poder saltar (píxeles)
 export const MAX_FALL_SPEED = 700;
 export const PLAYER_WIDTH = 12;               // caja de colisión del cuerpo
@@ -216,26 +213,53 @@ export const PLAYER_CORNER_NUDGE = 4;         // saltando, si roza una esquina d
 export const PLAYER_CLIMB_SPEED = 95;         // lo más rápido que gana altura andando (px/s): en una pared muy empinada avanza despacio en vez de salir disparado
 export const PLAYER_DUCK = 10;                // si el techo baja hasta tantos píxeles, agacha la cabeza solo y sigue (más bajo: con S)
 export const PLAYER_LEDGE = 10;               // escalones de hasta tantos píxeles los sube de golpe (y sin saltar)
-// Equilibrio y tropiezos. El equilibrio es un valor oculto (0..1) que sube con lo que desestabiliza y baja solo.
-// Mientras no llega a STUMBLE_AT no se nota nada; al llegar, tropieza.
-export const STUMBLE_AT = 0.6;                // a partir de aquí tropieza
-export const BALANCE_RECOVER = 0.5;           // lo que se recupera por segundo
-export const STUMBLE_SLOPE = 0.6;             // corriendo cuesta abajo por encima de esta pendiente se va desequilibrando...
-export const STUMBLE_SLOPE_RATE = 3;          // ...a este ritmo (por segundo y por cada 1.0 de pendiente de más)
-export const STUMBLE_LAND_VY = 330;           // aterrizar más rápido que esto desequilibra...
-export const STUMBLE_LAND_RANGE = 400;        // ...y esto más rápido ya es tropiezo seguro (corriendo, x1.6)
-export const STUMBLE_HIT_SPEED = 60;          // chocar con roca yendo más rápido que esto desequilibra...
-export const STUMBLE_HIT_RANGE = 60;          // ...y esto más rápido ya es tropiezo seguro
+// ── Movimiento físico (ver entities/balance.ts y entities/flesh.ts) ──
+// Inercia
+export const FEEL_ACCEL = 330;                // fuerza de las piernas al arrancar (px/s²; más bajo = más pesado)
+export const FEEL_TURN = 470;                 // al frenar para darse la vuelta
+export const FEEL_TURN_LEAN = 0.6;             // y lo que se queda atrás el cuerpo al hacerlo (1 = como un frenazo)
+export const FEEL_LAND_TWIST = 0.009;          // si llega torcido al suelo, cuánto lo tuerce más el golpe (luego se recompone)
+export const FEEL_FRICTION = 340;             // rozamiento de los pies al soltar la tecla (más bajo = patina más)
+export const FEEL_SLOPE = 240;                // cuesta abajo cuesta más parar (se resta por cada 1.0 de pendiente)...
+export const FEEL_DOWNHILL = 0.1;             // ...y se corre más (por cada 1.0 de pendiente)
+export const FEEL_SAND = 0.8;                 // agarre en la arena (la roca es 1)
+export const FEEL_JUMP_RUNUP = 80;            // el salto suma esto a lo que se lleva: con carrerilla llega más lejos que parado
+export const FEEL_JUMP_MAX = 145;             // hasta esta velocidad de lado
+export const FEEL_JUMP_LOAD = 0.065;           // lo que flexiona las piernas antes de despegar (segundos)
+export const FEEL_JUMP_HEAVY = 1.35;           // bajando de un salto pesa esto más que subiendo
+export const FEEL_DRAG = 0.0025;              // aire: frena más cuanto más rápido (px/s² por cada (px/s)²)
+export const FEEL_BOUNCE = 0.22;              // rebote al darse contra una pared
+// Peso
+export const FEEL_BASE = 36;                  // altura del centro de gravedad (px; más alto = más lento al inclinarse)
+export const FEEL_STIFF = 62;                 // lo fuerte que se endereza
+export const FEEL_DAMP = 7;                  // lo pronto que deja de balancearse
+export const FEEL_MUSCLE = 48;                // fuerza máxima de las piernas: si el empujón la supera, se cae
+export const FEEL_RUN_LEAN = 0.0003;          // inclinación al ir a velocidad constante (por cada px/s; más = más echado hacia delante)
+export const FEEL_STAGGER = 0.3;              // inclinado más que esto (radianes) da pasos hacia donde se cae...
+export const FEEL_FALL = 1.15;                // ...y más que esto se va al suelo
+export const FEEL_AIR_STIFF = 20;             // en el aire: lo que consigue enderezarse
+export const FEEL_AIR_DAMP = 2.4;
+export const FEEL_AIR_LEAN = 0.08;            // y lo que se inclina hacia donde se pulsa
+export const FEEL_FIGHT = 340;                // cayendo más rápido que esto (~65 px, más que un salto) pelea por no volcar: brazos, piernas y espalda
+export const FEEL_LOSE = 620;                 // y más rápido que esto (~215 px) empieza a perder
+export const FEEL_TUMBLE = 1.6;               // cuánto lo hace girar el aire al caer (1 = lo justo)
+export const FEEL_JET_LEAN = 0.27;             // jetpack: lo que se inclina para ir de lado (radianes)
+export const FEEL_JET_STIFF = 50;             // jetpack: el empuje va hacia donde apunta el cuerpo
+export const FEEL_JET_DAMP = 6;
+// Carne
+export const FEEL_FLOP = 1.1;                 // lo sueltos que van cabeza, brazos y torso (0 = rígido)
+export const FEEL_WIND = 2;                   // cuánto levanta el aire los brazos y las piernas al caer
+
 export const STUMBLE_STEP = 4;                // corriendo, subir o bajar un escalón de más de tantos píxeles desequilibra un poco
-export const STUMBLE_TIME = 0.55;             // lo que dura el tropiezo (s)
-export const STUMBLE_SPEED_LOSS = 0.45;       // velocidad que pierde al tropezar
-export const STUMBLE_PITCH = 0.5;             // cuánto se le va el torso hacia delante (radianes)
 export const PLAYER_STEP_DOWN = 8;            // baja pegado al suelo en bajadas de hasta tantos píxeles (para no "volar" en pendientes)
 export const UNLIT_KEY = 'KeyH';              // quita y pone la iluminación (para ver el terreno con sus colores tal cual)
 export const CAMERA_LOOK = 0.25;               // la cámara se adelanta hacia el ratón: con el ratón en el borde, esta fracción de media pantalla
 export const CAMERA_LOOK_SMOOTH = 8;           // lo suave que va ese desplazamiento (más bajo = más suave)
 export const CAMERA_LOOK_DEADZONE = 0.12;      // cerca del centro de la pantalla el ratón no mueve la cámara
-export const CAMERA_FOLLOW = 18;              // lo rápido que la cámara sigue al personaje
+// La cámara va por su cuenta: tiene su propia velocidad y persigue al personaje sin copiar sus tirones (s en recorrer media distancia: más = más suave)
+export const CAMERA_FOLLOW_X = 0.13;
+export const CAMERA_FOLLOW_Y = 0.17;
+export const CAMERA_REACH = 60;               // a esta distancia del personaje (px) ya va el doble de rápido: en una caída larga no se queda atrás
 
 // Animación procedural
 export const HIP_HEIGHT = 35;                 // altura de la pelvis sobre los pies (las piernas miden 30: de pie van casi rectas y se doblan al andar)
@@ -268,10 +292,18 @@ export const AIR_TUCK_DOWN = 1;               // y al caer: casi nada, para que 
 export const AIR_LEG_SPREAD = 9;              // en un salto con carrerilla, cuánto se separan los pies (uno delante y otro detrás)
 export const AIR_LEG_HALFLIFE = 0.06;         // lo rápido que las piernas pasan a la pose del aire
 
+// Movimiento físico: cuánto gesticula en un salto (pecho, zancada, brazos, flexión y aterrizaje). 1 = de dibujos animados, 0 = casi tieso. No cambia lo que salta
+export const JUMP_STYLE = 0.5;
+export const JUMP_CHEST = 0.24;                // al saltar, lo que echa el pecho hacia atrás para equilibrarse (radianes; movimiento físico)
+export const JUMP_LOAD_DIP = 9;                // cogiendo impulso: lo que baja la cadera (px)...
+export const JUMP_LOAD_LEAN = 0.16;            // ...y lo que se echa hacia delante (radianes)
+// Caer de cierta altura sin llegar a batacazo: se encoge, y luego se recompone
+export const HARD_LAND_VY = 380;               // desde esta velocidad (un salto normal llega a menos)...
+export const HARD_LAND_RANGE = 280;            // ...y a tope con tanto más
+export const HARD_LAND_DIP = 11;               // lo que baja la cadera (px)
+export const HARD_LAND_FOLD = 0.5;             // y lo que se dobla la espalda (radianes)
 export const ARM_SWING = 0.5;                 // cuánto se balancean los brazos al andar (ángulo máximo, en radianes)
 export const ARM_ELBOW = 0.15;                // flexión del codo parado; al ir hacia delante se dobla más
-export const ARM_AIR_RISE = -0.5;             // ángulo de los brazos al subir (negativo = hacia atrás)
-export const ARM_AIR_FALL = 0.35;             // y al caer (positivo = hacia delante)
 export const SLOPE_TILT = 0.25;                // cuánto se inclina la parte de arriba del cuerpo hacia la cuesta (radianes por cada 1.0 de pendiente)
 export const SLOPE_TILT_MAX = 0.2;            // inclinación máxima (radianes, ~11°)
 export const HEAD_LAG = 0.06;                 // la cabeza sigue al cuerpo con este retraso (s): rebote más vivo al trotar y al aterrizar
@@ -390,15 +422,10 @@ export const JET_SIDE_ACCEL = 260;            // empuje de lado (con A / D)
 export const JET_MAX_RISE = 140;              // velocidad máxima subiendo
 export const JET_MAX_SIDE = 100;              // velocidad máxima de lado
 export const JET_SPOOL = 0.15;                // lo que tarda el motor en llegar a tope al encenderlo (segundos)
-export const JET_WOBBLE_STIFF = 55;          // jetpack: fuerza con la que el cuerpo vuelve a su inclinación (más bajo = más flojo)
-export const JET_WOBBLE_DAMP = 3.2;           // amortiguación del bamboleo (más bajo = rebota más)
-export const JET_SWAY = 0.004;                // cuánto se queda atrás el cuerpo al acelerar de lado
 // Cabeza: mira hacia el ratón (sumado a lo que ya hace con el cuerpo), con límites para no romper el cuello
 export const HEAD_LOOK_UP = 0.5;              // lo más que gira hacia arriba (radianes)
 export const HEAD_LOOK_DOWN = 0.45;           // lo más que gira hacia abajo
 export const HEAD_LOOK_SPEED = 6;             // lo rápido que sigue al ratón (más = más rápido)
-export const JET_TURBULENCE = 1.5;              // sacudidas mientras el motor empuja
-export const JET_TILT = 0.4;                  // inclinación del cuerpo hacia donde empuja (radianes)
 
 // ── Criaturas: cochinillas ──
 // Andan pegadas a la roca (suelos, paredes y techos), vagan sin rumbo y se apartan si el jugador se acerca muchísimo.

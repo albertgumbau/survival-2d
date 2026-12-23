@@ -22,7 +22,7 @@ src/
       lightmaps.ts   mapa de luz, sombras de luces, mapa de formación
       sprite.ts      luz de los sprites
       shaft.ts       haces de luz (godrays)
-  entities/          player, character, critters, props
+  entities/          player, character, balance y flesh (física del cuerpo), critters, props
   fx/                water, heat, dust
   dev/animProbe.ts   solo en desarrollo
 deprecated/          código desactivado guardado "por si acaso" (deprecated.md) y sus assets
@@ -151,10 +151,46 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 - El dibujo no ve la caja tal cual, sino `view()`: los saltos de la caja en el aire se desvanecen (`offX`, `offY`) y un bache de
   unos fotogramas en el aire cuenta como suelo (`skimming`).
 - Tumba aterrizar a más de `RAGDOLL_FALL_VY` (o a `RAGDOLL_EDGE_VY` si es en un canto o una ladera muy empinada: `badFooting`) o, cayendo, darse contra la roca con fuerza (`RAGDOLL_HIT`; con la cabeza basta menos).
+- Cámara (`main.ts`): va desvinculada del personaje, con un muelle propio sin rebote (`CAMERA_FOLLOW_X/Y`) que aprieta con la distancia (`CAMERA_REACH`).
+  La mirada con el ratón se suma aparte. Si el personaje aparece lejos (> 500 px), salta con él.
 - Ragdoll: tumbado, la caja no existe y manda el cuerpo (`followBody`; la cámara va con él). Cuando se para (`bodyCalm`, o
   `RAGDOLL_MAX`), `settle` pone la caja en el sitio libre más cercano al cuerpo y ahí se levanta. Las teclas no cuentan hasta el
   final; las de saltar y agacharse hay que volver a pulsarlas, y el control vuelve poco a poco (`RAGDOLL_RECOVER`).
 - `settlePose` borra lo que la animación recordaba del sitio anterior. Hay que llamarla siempre que el cuerpo aparezca en otro lado.
+
+### Movimiento físico (el clásico está en `deprecated/movimiento-clasico/`)
+
+- La caja sigue siendo la única que choca con el terreno. Cambia de dónde sale su velocidad y que el cuerpo le devuelve cosas:
+  - `balance.ts`: el cuerpo es un péndulo invertido (`angle`, `vel`). Lo inclinan acelerar, frenar, los golpes y el peso fuera de sitio; los
+    músculos lo enderezan con fuerza limitada. Muy inclinado da pasos hacia ahí (`FEEL_STAGGER`) y más allá se cae (`FEEL_FALL`).
+  - `flesh.ts`: lo que gira cada parte respecto a la pose por su inercia, el aire y la roca (huesos fijos; codos y rodillas doblan solo hacia su lado). Quieto vale cero: se ve igual que en el
+    clásico. Su centro de gravedad (`com`) vuelve a `Balance` por `player.feelBody`.
+- `player.drive` es el movimiento de lado con fuerzas. Los empujones externos van por `player.shove(dv, altura)` y los propios (puñetazo) por `player.lunge`, que no acumula velocidad; no tocar `vx`.
+- En el aire gira sobre su centro de gravedad (`COM_H`) y lo tuerce el aire: `flesh.airTwist` empuja cada trozo según su superficie, su
+  orientación y su velocidad (`BODY`: peso y ancho). Nada de ondulaciones inventadas. Bajo el umbral de batacazo nunca se cae (`saved`).
+- Cayendo pasa por tres fases (`Balance.air`): normal, pelea por no volcar (`fight` desde `FEEL_FIGHT`: brazos, pies y espalda reaccionan a
+  `steer`, lo que intenta corregir) y suelto (`lost` desde `FEEL_LOSE`).
+- Transiciones: si la pose de la animación cambia de ritmo de golpe (`SMOOTH`, `SMOOTH_LEG`), `flesh.ts` guarda la diferencia en `ease` y la
+  desvanece sin rebote (`EASE`). Va aparte de `turn` (la inercia) a propósito: si se mezclan, los topes de `turn` lo cortan y sale un latigazo.
+- Girarse: el cuerpo entero se refleja a la vez, de una pieza (nada de cruzar hombros ni barrer cada parte: parecía que se rompía el cuello). Lo suave lo pone el
+  peso: el cuerpo se queda atrás y vuelve sin pasarse (`FEEL_TURN_LEAN`), y los brazos un poco (`TURN_LAG`). Solo se gira por la tecla (o al pegar quieto), nunca por la velocidad.
+- Salto: flexiona un instante (`FEEL_JUMP_LOAD`), despega y baja con más peso que sube (`FEEL_JUMP_HEAVY`; el golpe se sigue midiendo por altura).
+  Lo que gesticula (pecho, zancada, brazos, flexión) lo regula `JUMP_STYLE`, sin cambiar lo que salta. Justo antes de tocar, las piernas se
+  estiran a buscar el suelo (`reach`) y el pie apoyado se dibuja siempre en el suelo.
+  Saltando seguido cambia de pierna (`airFront`). La pose de pelear por el equilibrio no empieza si el suelo está a menos de 0,25 s.
+- Al saltar, el pecho se va hacia atrás (`JUMP_CHEST`) mientras sube y vuelve solo.
+- Pegar tiene su propio lado (`punch(side)`): en movimiento gira solo de cintura para arriba (`top`) y las piernas siguen con `facing`; quieto se gira entero.
+- `impact` es la velocidad que tendría sin aire, según la altura caída: los umbrales del ragdoll son los mismos en los dos modos.
+- Hombros: nunca giran hacia atrás más de `SHOULDER_BACK` (nada de brazos a crol). Es lo último que se aplica en `flesh.step`, y en el ragdoll en `Character.limb`,
+  que además limita lo rápido que se ve girar cada miembro (`LIMB_TURN`): tumbado y levantándose no hay saltos aunque la física los dé.
+- Caer de altura sin llegar a batacazo (`HARD_LAND_*`): se encoge, dobla la espalda y adelanta los brazos, y luego se recompone. Un salto normal no llega (`HARD_LAND_VY`).
+- El tobillo se queda siempre por debajo de la cadera (`LEG_FOLD`): si no, el muslo daba la vuelta por arriba al plegar la pierna.
+- Pegando, los dos brazos quedan fuera de la física: son solo de la animación. El golpe va en ángulos seguidos (nada de "el camino más corto", que cambiaba de lado a mitad), y uno
+  encadenado sale de donde estaban los brazos (`armGap`).
+- Píxeles: `Character.snap` coloca cada pieza una sola vez, al final, a partir de los giros ya decididos y con histéresis (`STICK`). No redondear antes por el camino: cada redondeo de más hace temblar las piezas.
+- Cuestas: la altura del cuerpo sigue la media del suelo de alrededor (`groundAround`) y pasa por un último filtro (`bodyH`); los pies sí pisan el suelo exacto. Caer más lento que `BUMP_VY` es un bache:
+  ni flexión, ni golpe al equilibrio, ni sacudida. En el suelo, brazos y piernas los aparta y los lleva la animación, como en el clásico; la física no los corrige encima.
+- El ragdoll arranca desde la postura y el giro exactos que llevaba.
 
 ## Rendimiento
 
@@ -164,5 +200,6 @@ Casi todo el coste es de la gráfica, y lo más caro son las cuevas (rayos de so
   ramas ni cortar los bucles. Una textura con versiones reducidas (mipmaps) se lee con `textureLod` y su `lod`.
 - Los rayos (`shadowTo`, `skyRay`) paran en cuanto han cruzado `SHADOW_SOFT` px de roca: ya no llega luz.
 - El terreno no calcula la luz del cielo ni del interior de la roca (sale siempre vacío o negro).
+- Lo lento de una sola vez se hace al cargar: compilar el calor del jetpack (`main.ts`) y ampliar los props para girarlos (`prepare`, rotsprite.ts). Antes daban un parón de 200-300 ms jugando.
 - No se dibujan los trozos fuera de la vista ni las capas de sprites vacías.
 - Generación: lo que solo depende de la columna se calcula una vez por columna (`Mountains.column`, `Surface.naturalHeightF`).

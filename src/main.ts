@@ -2,7 +2,7 @@ import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphi
 import {
   BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, SEED, NEW_SEED_KEY,
   CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
-  CAMERA_FOLLOW, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
+  CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
   PALETTE_COLORS, PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE,
 } from './config';
 import { World } from './world/world';
@@ -15,6 +15,7 @@ import { Palette } from './fx/palette';
 import { Critters } from './entities/critters';
 import { Props } from './entities/props';
 import { DebugCamera } from './core/camera';
+import { Spring } from './core/spring';
 import { measureScreen } from './core/screen';
 import { Player } from './entities/player';
 import { Character, CHAR_PARTS } from './entities/character';
@@ -178,8 +179,10 @@ async function start() {
     if (e.button === 0 && !mapMode && !player.knocked) {                     // clic izquierdo: puñetazo (si el ratón está detrás, se gira)
       const dpr = window.devicePixelRatio || 1;
       const mx = lastView.x + (e.clientX * dpr) / lastView.ppu;
-      if ((mx - player.x) * player.facing < -2 && Math.abs(player.vx) < 30) player.facing = Math.sign(mx - player.x);
-      character.punch();
+      // Quieto se gira entero; corriendo o volando gira solo de cintura para arriba y las piernas siguen a lo suyo
+      const side = Math.abs(mx - player.x) < 2 ? player.facing : Math.sign(mx - player.x);
+      if (Math.abs(player.vx) < 30 && player.steering === 0) player.facing = side;
+      character.punch(side);
     }
   });
   window.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
@@ -216,11 +219,11 @@ async function start() {
   });
 
   // Al soltar el puñetazo el cuerpo se lanza un poco hacia delante (solo en el suelo)
-  character.onPunch = (dir) => { if (player.onGround) player.vx += dir * PUNCH_PUSH; };
+  character.onPunch = (dir) => { if (player.onGround && dir * player.vx > -30) player.lunge(dir, PUNCH_PUSH); };
   // El puño choca: polvo donde da y el cuerpo retrocede un poco; a las criaturas las lanza
   character.punchProbe = (x, y, dx, dy) => critters.hitAt(x, y, dx, dy, PUNCH_KNOCK);
   character.onPunchHit = (x, y, dx) => {
-    player.vx -= dx * PUNCH_RECOIL;
+    player.shove(-dx * PUNCH_RECOIL, 0.8);
     dust.step(x, y, (dx >= 0 ? -1 : 1) * 160);
   };
   // Cada paso levanta polvo
@@ -293,14 +296,20 @@ async function start() {
     heat.draw(app.renderer, character.container, viewX + offX / ppu, viewY + offY / ppu, ppu, viewX, viewY, lowRes.width, lowRes.height);
   }
 
-  // Carga todo lo que se ve de golpe antes de empezar, para que no salga a trozos
+  // Carga todo lo que se ve de golpe antes de empezar, para que no salga a trozos. Con el calor del jetpack encendido un
+  // instante: así su shader se compila ahora y no da un parón la primera vez que se vuela
+  heat.update(0, 0, 0, 0, 1, 1, 1);
   draw(Infinity);
+  app.render();
+  heat.update(0, 0, 0, 0, 1, 1, 0);
 
+  const camX = new Spring(camera.x), camY = new Spring(camera.y);          // dónde está la cámara siguiendo al personaje (sin el ratón)
   function tick(dt: number) {
     frameDt = dt;
     player.update(dt, !mapMode);
     character.lookAt = mouse.moved && !mapMode ? { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu } : null;
     character.update(dt, player.view());
+    player.feelBody(character.flesh.com, character.flesh.twist);
     if (character.ragdolling) player.followBody(character.bodyX, character.bodyY, character.bodyCalm);
     if (character.standFace !== null) player.facing = character.standFace;
     // Jetpack: el chorro (cono de calor) va de la boquilla hasta el suelo; donde lo toca, levanta humo a los lados
@@ -325,6 +334,15 @@ async function start() {
     dust.update(dt, player.x, player.y);
     world.updateFootprints(dt, character.feet(player.onGround && !player.knocked));
     props.animate(dt, player.view());
+    // La cámara persigue al personaje a su aire (muelle sin rebote, más firme cuanto más lejos). Si aparece en otro sitio, salta con él
+    {
+      const tx = player.view().x, ty = player.camY - 36;
+      let far = Math.hypot(tx - camX.value, ty - camY.value);
+      if (far > 500) { camX.set(tx); camY.set(ty); far = 0; }
+      const firm = 1 + (far / CAMERA_REACH) ** 2;
+      camX.step(dt, tx, CAMERA_FOLLOW_X / firm);
+      camY.step(dt, ty, CAMERA_FOLLOW_Y / firm);
+    }
     if (mapMode) {
       camera.update(dt, mapMode ? MAP_ZOOM : 1);
     } else {
@@ -341,9 +359,8 @@ async function start() {
       const lk = 1 - Math.exp(-CAMERA_LOOK_SMOOTH * dt);
       look.x += (gx - look.x) * lk;
       look.y += (gy - look.y) * lk;
-      const k = 1 - Math.exp(-CAMERA_FOLLOW * dt);
-      camera.x += (player.view().x + look.x - camera.x) * k;   // la posición suave (la caja va de píxel en píxel)
-      camera.y += (player.camY - 36 + look.y - camera.y) * k;
+      camera.x = camX.value + look.x;
+      camera.y = camY.value + look.y;
     }
     draw(mapMode ? MAP_CHUNKS_PER_FRAME : CHUNKS_PER_FRAME);
   }

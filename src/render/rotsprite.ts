@@ -11,9 +11,9 @@ const STEPS_DEFAULT = 96;                          // ángulos por vuelta (3.75�
 function scale2x(src: Uint32Array, w: number, h: number): Uint32Array {
   // (las piezas son diminutas: 3 pasadas = 8x, se hace una vez al cargar)
   const out = new Uint32Array(w * 2 * h * 2);
-  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : src[y * w + x]);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const P = at(x, y), A = at(x, y - 1), B = at(x + 1, y), C = at(x - 1, y), D = at(x, y + 1);
+    const i = y * w + x, P = src[i];
+    const A = y > 0 ? src[i - w] : 0, B = x < w - 1 ? src[i + 1] : 0, C = x > 0 ? src[i - 1] : 0, D = y < h - 1 ? src[i + w] : 0;
     const o = (y * 2) * (w * 2) + x * 2;
     out[o] = C === A && C !== D && A !== B ? A : P;
     out[o + 1] = A === B && A !== C && B !== D ? B : P;
@@ -74,6 +74,9 @@ function build(key: string, texture: Texture, ax: number, ay: number, STEPS = ST
   return set;
 }
 
+/** Deja hecha la ampliación (lo lento) de una textura que se pedirá con rotated(): al cargar, no a mitad de partida */
+export const prepare = (key: string, texture: Texture, ax: number, ay: number) => { build(key, texture, ax, ay); };
+
 /** Textura girada con RotSprite (el ángulo se redondea al paso más cercano) y su anclaje */
 export function rotated(key: string, texture: Texture, ax: number, ay: number, angle: number, steps = STEPS_DEFAULT) {
   const set = build(key, texture, ax, ay, steps);
@@ -90,8 +93,8 @@ export class RotSprite {
     this.set = build(key, texture, ax, ay, steps);
   }
 
-  /** Cambia la rotación del sprite por la imagen ya girada más cercana (con histéresis) */
-  apply() {
+  /** Cambia la rotación del sprite por la imagen ya girada más cercana (stick = pasos que se tiene que apartar para cambiar) */
+  apply(stick = 0.65) {
     const s = this.sprite;
     // Con el sprite reflejado (scale.x < 0), girar la imagen al revés equivale a lo que hacía la rotación
     const a = s.rotation * (s.scale.x < 0 ? -1 : 1);
@@ -100,7 +103,7 @@ export class RotSprite {
     const cur = this.idx * step;
     let d = a - cur;
     d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2;
-    if (Math.abs(d) > step * 0.65) this.idx = ((Math.round(a / step) % STEPS) + STEPS) % STEPS;
+    if (Math.abs(d) > step * stick) this.idx = ((Math.round(a / step) % STEPS) + STEPS) % STEPS;
     s.texture = this.set.get(this.idx);
     s.anchor.set(this.set.anchorX, this.set.anchorY);
     s.rotation = 0;

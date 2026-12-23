@@ -1,14 +1,16 @@
 import { World } from '../world/world';
 import { Tile, isSolid, isPlatform } from '../world/tiles';
 import {
-  PLAYER_SPEED, RUN_SPEED_MULT, RUN_MAX_SLOPE, PLAYER_ACCEL, PLAYER_AIR_ACCEL, PLAYER_FRICTION, GRAVITY, JUMP_SPEED, JUMP_HORIZONTAL, MAX_FALL_SPEED,
+  PLAYER_SPEED, RUN_SPEED_MULT, RUN_MAX_SLOPE, PLAYER_AIR_ACCEL, GRAVITY, JUMP_SPEED, MAX_FALL_SPEED,
   PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_CROUCH_HEIGHT, PLAYER_CROUCH_MIN, PLAYER_CROUCH_SPEED, SLOPE_SLOWDOWN, SLOPE_SPEED_MIN, PLAYER_STEP_UP, PLATFORM_DROP_TIME, PLAYER_AIR_STEP, PLAYER_CORNER_NUDGE,
   PLAYER_LEDGE, PLAYER_STEP_DOWN, JUMP_MIN_HEADROOM,
-  STUMBLE_AT, BALANCE_RECOVER, STUMBLE_SLOPE, STUMBLE_SLOPE_RATE, STUMBLE_LAND_VY, STUMBLE_LAND_RANGE,
-  STUMBLE_HIT_SPEED, STUMBLE_HIT_RANGE, STUMBLE_STEP, STUMBLE_TIME, STUMBLE_SPEED_LOSS,
+  STUMBLE_STEP,
   JET_ACCEL, JET_BRAKE, JET_SIDE_ACCEL, JET_MAX_RISE, JET_MAX_SIDE, JET_SPOOL, RAGDOLL_FALL_VY, RAGDOLL_TIME, RAGDOLL_GETUP, RAGDOLL_MAX, RAGDOLL_RECOVER, RAGDOLL_HIT, RAGDOLL_HIT_HEAD, RAGDOLL_HIT_BODY, RAGDOLL_EDGE_VY,
-  PLAYER_CLIMB_SPEED, PLAYER_DUCK } from '../config';
+  PLAYER_CLIMB_SPEED, PLAYER_DUCK, FEEL_JET_LEAN,
+  FEEL_ACCEL, FEEL_TURN, FEEL_TURN_LEAN, FEEL_LAND_TWIST, FEEL_FRICTION, FEEL_SLOPE, FEEL_DOWNHILL, FEEL_SAND, FEEL_JUMP_RUNUP, FEEL_JUMP_MAX, FEEL_JUMP_LOAD, FEEL_JUMP_HEAVY, FEEL_DRAG, FEEL_BOUNCE,
+  FEEL_STAGGER, FEEL_FALL, FEEL_BASE, FEEL_STIFF, FEEL_RUN_LEAN, FEEL_AIR_LEAN } from '../config';
 import { BodyState } from './character';
+import { Balance } from './balance';
 
 // El cuerpo físico: una caja que anda y salta por el terreno. No sabe nada del dibujo (eso es character.ts).
 //
@@ -40,10 +42,6 @@ export class Player implements BodyState {
   running = false;
   /** pendiente del suelo bajo los pies (suavizada): 0 = llano, 1 = 45°. Positiva = baja hacia la derecha */
   slope = 0;
-  /** equilibrio perdido: 0 = estable, STUMBLE_AT = tropieza. Sube con lo que desestabiliza y baja solo */
-  balance = 0;
-  /** tiempo desde que empezó el tropiezo (< 0 = no está tropezando) */
-  stumbleT = -1;
   /** jetpack encendido, y hacia qué lado empuja (-1, 0, 1) */
   jetting = false;
   jetX = 0;
@@ -51,6 +49,11 @@ export class Player implements BodyState {
   private jetReady = false;
   private remX = 0;          // lo que falta por mover que aún no llega a un píxel
   private remY = 0;
+  private wasFacing = 1;
+  private turnT = 0;                   // s que lleva dándose la vuelta (cuenta atrás)
+  private loadT = 0;                   // s cogiendo impulso para saltar
+  /** hacia dónde se pulsa (-1, 0, 1) */
+  steering = 0;
   private keys = new Set<string>();
   private stale = new Set<string>();   // teclas que ya estaban pulsadas al levantarse: no valen para saltar ni agacharse hasta soltarlas
   private recover = 0;                 // acaba de levantarse: s que faltan para tener todo el control
@@ -59,18 +62,24 @@ export class Player implements BodyState {
   private impact = 0;                  // velocidad de caída sin el tope: lo fuerte que sería el golpe
   private downT = 0;                   // s que lleva tumbado
   private body: { x: number; y: number; calm: boolean } | null = null;   // el cuerpo tumbado (lo dice character.ts)
+  // Movimiento físico: el cuerpo tiene peso y equilibrio, y se notan al moverse
+  readonly lean = new Balance();
+  private com = 0;                     // peso fuera de sitio (lo dice el cuerpo, flesh.ts)
+  private twist = 0;                   // lo que lo hace girar el aire (ídem)
+  private jolt = 0;                    // recién aterrizado de golpe: s que las piernas aún están amortiguando
+  private saved = 0;                   // recién aterrizado sin llegar a batacazo: s en los que se tambalea, pero no se cae
+  private prevCrouch = 0;
+  get pitch() { return this.lean.angle; }
   private airT = 0;                    // s en el aire
   private jumped = false;              // está en el aire por un salto (no por un bache)
   private offX = 0;                    // lo que falta por ver de un salto de la caja en el aire (se desvanece)
   private offY = 0;
   private spawned = false;
-  private visual: BodyState = { x: 0, y: 0, vx: 0, vy: 0, onGround: false, facing: 1, crouch: 0, run: false, stumble: 0 };
+  private visual: BodyState = { x: 0, y: 0, vx: 0, vy: 0, onGround: false, facing: 1, crouch: 0, run: false, stumble: 0, pitch: 0 };
 
-  /** Peso del tropiezo para el dibujo: sube deprisa y baja despacio (0 = nada, 1 = a tope) */
+  /** Cuánto se tambalea, según lo inclinado que vaya (0 = nada, 1 = a tope) */
   private stumbleWeight() {
-    if (this.stumbleT < 0) return 0;
-    const u = Math.min(this.stumbleT / STUMBLE_TIME, 1);
-    return Math.sin(Math.PI * Math.pow(u, 0.55));
+    return this.onGround ? Math.min(1, Math.max(0, (Math.abs(this.lean.angle) - FEEL_STAGGER) / 0.4)) : 0;
   }
 
   /**
@@ -84,8 +93,11 @@ export class Player implements BodyState {
     const v = this.visual;
     v.x = this.x + this.remX + this.offX; v.y = this.y + this.offY; v.vx = this.vx; v.vy = this.vy;
     v.onGround = this.onGround || this.skimming; v.facing = this.facing; v.crouch = this.crouch; v.run = this.running;
-    v.stumble = this.stumbleWeight();
+    v.stumble = this.stumbleWeight(); v.load = this.loadT > 0 ? 1 : 0;
     v.jet = this.jetting ? 1 : 0; v.jetX = this.jetX;
+    v.pitch = this.lean.angle; v.spin = this.lean.vel;
+    v.wild = this.onGround || this.jetting ? 0 : this.lean.lost;
+    v.fight = this.onGround ? 0 : this.lean.fight; v.steer = this.lean.steer;
     if (this.body) { v.x = this.body.x; v.y = this.body.y + 6; }
     v.knock = this.knockT > RAGDOLL_GETUP ? { id: this.knockId, t: this.knockT, vx: this.knockVx, vy: this.knockVy, hit: this.knockHit } : null;
     return v;
@@ -101,6 +113,18 @@ export class Player implements BodyState {
 
   /** A qué altura mira la cámara: la de los pies, o la del cuerpo si está tumbado */
   get camY() { return this.body ? this.body.y + 12 : this.y + this.offY; }
+
+  /** Empujón de lado dado a esa altura del cuerpo (1 = la cabeza, 0 = el centro, -1 = los pies) */
+  shove(dv: number, height: number) { this.vx += dv; this.lean.hit(dv, height); }
+
+  /** Impulso propio (un puñetazo): echa el cuerpo hacia delante, pero no suma velocidad a la que ya se lleva */
+  lunge(dir: number, v: number) {
+    this.vx = dir * Math.max(this.vx * dir, Math.min(v, this.vx * dir + v));
+    this.lean.hit(dir * v, 0.25);
+  }
+
+  /** El cuerpo dice cuánto se ha ido su peso hacia un lado (px) y cuánto lo hace girar el aire */
+  feelBody(com: number, twist: number) { this.com = com; this.twist = twist; }
 
   /** Tumbado: dónde está el cuerpo y si ya se ha parado. La cámara lo sigue y ahí se levantará */
   followBody(x: number, y: number, calm: boolean) { if (this.knockT > RAGDOLL_GETUP) this.body = { x, y, calm }; }
@@ -238,30 +262,76 @@ export class Player implements BodyState {
     while (n !== 0) {
       const s = this.step(dir);
       if (!s) {
-        // Chocar contra la roca yendo rápido desequilibra
-        if (this.onGround) this.balance += Math.max(0, Math.abs(this.vx) - STUMBLE_HIT_SPEED) / STUMBLE_HIT_RANGE;
         // Cayendo deprisa, un golpe contra la pared lo tumba (con la cabeza, antes)
-        else if (this.vy > 0) {
+        if (!this.onGround && this.vy > 0) {
           const e = this.x + (dir > 0 ? PLAYER_WIDTH / 2 : -PLAYER_WIDTH / 2 - 1), top = this.y - this.height;
           let head = false;
           for (let py = top; py < top + 22 && !head; py++) head = this.solid(e, py);
           if (Math.hypot(this.vx, this.impact * (head ? RAGDOLL_HIT_HEAD : RAGDOLL_HIT_BODY)) >= RAGDOLL_HIT) { this.hit = dir; this.knockVx = this.vx; }
         }
-        this.vx = 0; this.remX = 0; return;
+        this.remX = 0;
+        const v = this.vx;
+        this.vx = 0;
+        // El golpe lo para, rebota un poco y lo inclina según dónde le haya dado: abajo, de bruces; arriba, de espaldas
+        const force = Math.min(1, (Math.abs(v) - 50) / 64);        // andando apenas se nota; a la carrera, entero
+        if (this.hit === 0 && force > 0) {
+          this.vx = -v * FEEL_BOUNCE * force * (this.onGround ? 1 : 0.5);
+          const at = this.contact(dir);
+          this.lean.hit(-v * force * (this.onGround ? 1 : 0.5), at < 0 ? at * 3 + 0.9 : 0.9);    // en la cabeza no más que contra una pared entera
+        }
+        return;
       }
       this.height = s.h;
       this.x += dir; this.y -= s.up;
       if (!this.onGround) this.offY += s.up;                      // (en el suelo ya lo suaviza el dibujo)
-      // Corriendo, subir de golpe un escalón alto desequilibra un poco
-      if (this.running && this.onGround && s.up > STUMBLE_STEP) this.balance += (s.up - STUMBLE_STEP) * 0.08;
+      // Un escalón frena los pies y el cuerpo sigue
+      if (this.onGround && s.up > STUMBLE_STEP) { this.lean.hit(dir * s.up * 5, 1); this.vx *= 1 - s.up * 0.02; }
       n -= dir;
     }
+  }
+
+  /** A qué altura del cuerpo da la pared que tiene delante: -1 = en los pies, 1 = en la cabeza, 0 = por igual */
+  private contact(dir: number) {
+    const e = this.x + (dir > 0 ? PLAYER_WIDTH / 2 : -PLAYER_WIDTH / 2 - 1), h = this.height;
+    let n = 0, sum = 0;
+    for (let d = 1; d <= h; d++) if (this.solid(e, this.y - d)) { n++; sum += d; }
+    return n ? (sum / n / h) * 2 - 1 : 0;
+  }
+
+  /** Lo que agarra el suelo que pisa */
+  private grip() { return this.world.getTile(this.x + 0.5, this.y + 1.5) === Tile.Sand ? FEEL_SAND : 1; }
+
+  /**
+   * Movimiento físico, de lado: las piernas empujan con una fuerza limitada (target = a qué velocidad quiere ir). Torcido
+   * o amortiguando un golpe empujan menos, cuesta abajo cuesta parar, y si se está cayendo da pasos hacia ahí.
+   */
+  private drive(dt: number, dirIn: number, target: number, ready: number, slope: number) {
+    const v = this.vx, tilt = this.lean.angle;
+    if (!this.onGround) {
+      if (dirIn !== 0 && v * dirIn < Math.abs(target)) this.vx = dirIn * Math.min(Math.abs(target), v * dirIn + PLAYER_AIR_ACCEL * ready * dt);
+      this.vx -= Math.sign(this.vx) * Math.min(Math.abs(this.vx), FEEL_DRAG * this.vx * this.vx * dt);
+      return;
+    }
+    const steady = 1 - 0.6 * Math.min(1, Math.max(0, (Math.abs(tilt) - FEEL_STAGGER) / 0.5));
+    const legs = this.grip() * steady * ready * (1 - 0.6 * Math.min(1, this.jolt / 0.25));
+    const down = slope * Math.sign(v);                           // > 0 = va cuesta abajo
+    if (dirIn !== 0) target *= 1 + FEEL_DOWNHILL * Math.max(0, slope * dirIn);
+    let a: number;
+    if (dirIn !== 0 && v * dirIn >= 0 && Math.abs(v) <= Math.abs(target)) a = FEEL_ACCEL;
+    else a = Math.max(60, (dirIn !== 0 && v * dirIn < 0 ? FEEL_TURN : FEEL_FRICTION) - FEEL_SLOPE * down);
+    a *= legs * dt;
+    this.vx = v < target ? Math.min(target, v + a) : Math.max(target, v - a);
+    if (Math.abs(tilt) > FEEL_STAGGER) this.vx += (tilt - Math.sign(tilt) * FEEL_STAGGER) * 520 * dt;
   }
 
   /** Cuánto sube el suelo por cada píxel en los próximos hacia dir (lo que notan los pies de la caja, no el centro) */
   private steepness(dir: number): number {
     const e = this.x + (dir > 0 ? PLAYER_WIDTH / 2 - 1 : -PLAYER_WIDTH / 2);
     const at = (x: number) => { let y = this.y; for (let i = 0; i < 40 && this.solid(x, y - 1); i++) y--; return y; };
+    // Deprisa, si es un muro (sube de golpe) no se frena antes de llegar, se lo come
+    if (Math.abs(this.vx) > 60) {
+      for (let d = 1, last = this.y; d <= 8; d++) { const top = at(e + dir * d); if (last - top > PLAYER_LEDGE) return 0; last = top; }
+    }
     return Math.max(0, this.y - at(e + dir * 8)) / 8;
   }
 
@@ -317,8 +387,9 @@ export class Player implements BodyState {
     this.impact = 0;
     this.knockT = RAGDOLL_TIME + RAGDOLL_GETUP; this.knockVy = fallSpeed; this.knockVx = this.vx; this.knockId++;
     this.vx = this.vy = this.remX = this.remY = this.offX = this.offY = 0;
-    this.balance = 0; this.stumbleT = -1; this.downT = 0; this.body = null;
+    this.downT = 0; this.body = null;
     this.running = this.jetting = this.jetReady = false; this.jetPower = 0;
+    this.lean.reset(); this.com = this.twist = this.jolt = 0;
   }
 
   /** Tumbado: espera a que el cuerpo se pare, se coloca donde ha quedado y se levanta. Las teclas no cuentan */
@@ -428,28 +499,22 @@ export class Player implements BodyState {
     const slopeSpeed = Math.max(SLOPE_SPEED_MIN, 1 - uphill * SLOPE_SLOWDOWN);
 
     // Tropezando: no corre, apenas controla y no salta hasta recuperarse
-    const stumbling = this.stumbleT >= 0;
-    if (stumbling) { this.stumbleT += dt; if (this.stumbleT >= STUMBLE_TIME) this.stumbleT = -1; }
+    const stumbling = this.stumbleWeight() > 0.6;
 
     // Correr: shift mientras se anda, sin ir agachado. En el aire se conserva lo que se llevaba al saltar.
     if (this.onGround) this.running = !stumbling && dirIn !== 0 && (k.has('ShiftLeft') || k.has('ShiftRight')) && (ducked || this.crouch < 0.3) && uphill < RUN_MAX_SLOPE;
 
-    // Equilibrio: corriendo cuesta abajo por una pendiente fuerte se va perdiendo
-    const downhill = Math.max(0, this.slope * moveDir);
-    if (this.onGround && this.running && downhill > STUMBLE_SLOPE) {
-      this.balance += (downhill - STUMBLE_SLOPE) * STUMBLE_SLOPE_RATE * dt * Math.min(1, Math.abs(this.vx) / (PLAYER_SPEED * RUN_SPEED_MULT));
-    }
-
     // Horizontal
     const target = dirIn * PLAYER_SPEED * (this.running ? RUN_SPEED_MULT : 1) * slopeSpeed * (1 - (1 - PLAYER_CROUCH_SPEED) * (ducked ? 0 : this.crouch));
     const ready = 1 - this.recover / RAGDOLL_RECOVER;            // recién levantado, arranca suave
-    const accel = ready * (dirIn === 0 ? (this.onGround ? PLAYER_FRICTION : 0) : (this.onGround ? PLAYER_ACCEL : PLAYER_AIR_ACCEL)) * (stumbling ? 0.25 : 1);
-    if (!this.onGround && (dirIn === 0 || (Math.sign(this.vx) === dirIn && Math.abs(this.vx) > Math.abs(target)))) {
-      // En el aire se conserva el impulso: ni se frena solo ni se pierde el salto largo
-    } else if (this.vx < target) this.vx = Math.min(target, this.vx + accel * dt);
-    else if (this.vx > target) this.vx = Math.max(target, this.vx - accel * dt);
+    const v0 = this.vx;
+    this.drive(dt, dirIn, target, ready, this.slope);
+    let feet = (this.vx - v0) / dt;                            // lo que han acelerado los pies: el cuerpo se queda atrás
     if (dirIn !== 0) this.facing = dirIn;
-    else if (Math.abs(this.vx) > 10) this.facing = Math.sign(this.vx);
+
+    this.steering = dirIn;
+    this.turnT = this.facing !== this.wasFacing ? 0.35 : Math.max(0, this.turnT - dt);
+    this.wasFacing = this.facing;
 
     // En una pared muy empinada se trepa despacio: la velocidad de subida tiene tope (si no, cada píxel de lado lo lanzaba hacia arriba)
     if (this.onGround && this.vx !== 0) {
@@ -466,21 +531,26 @@ export class Player implements BodyState {
 
     // Salto: solo desde el suelo, con sitio sobre la cabeza y sin estar metiéndose agachado en un túnel
     let jumped = false;
-    if (jumpIn && !stumbling && this.onGround && !wantCrouch && this.height >= PLAYER_HEIGHT - PLAYER_DUCK && !this.collides(this.x, this.y - JUMP_MIN_HEADROOM)) {
+    const canJump = (jumpIn || this.loadT > 0) && !stumbling && this.onGround && !wantCrouch && this.height >= PLAYER_HEIGHT - PLAYER_DUCK && !this.collides(this.x, this.y - JUMP_MIN_HEADROOM);
+    // Antes de despegar flexiona las piernas un instante (corriendo, menos: ya lleva impulso)
+    this.loadT = canJump ? this.loadT + dt : 0;
+    if (canJump && this.loadT > FEEL_JUMP_LOAD * (1 - 0.4 * Math.min(1, Math.abs(this.vx) / 110))) {
+      this.loadT = 0;
       this.vy = -JUMP_SPEED;
       this.remY = 0;
       jumped = this.jumped = true;
-      if (dirIn !== 0) this.vx = dirIn * Math.max(Math.abs(this.vx), JUMP_HORIZONTAL);   // salto largo hacia donde se pulsa
+      if (dirIn !== 0) {
+        const v = this.vx * dirIn;
+        this.vx = dirIn * Math.max(v, Math.min(FEEL_JUMP_MAX, v + FEEL_JUMP_RUNUP));
+        this.lean.hit(dirIn * 6, 1);
+      }
     }
 
     // Bajadas: se queda pegado al suelo bajando píxel a píxel (si en STEP_DOWN no hay suelo, empieza a caer)
     if (wasGround && !jumped && this.vy >= 0 && !this.collides(this.x, this.y + 1, this.height, 1)) {
       let d = 1;
       while (d <= PLAYER_STEP_DOWN && !this.collides(this.x, this.y + d, this.height, 1)) d++;
-      if (d <= PLAYER_STEP_DOWN) {
-        this.y += d - 1;
-        if (this.running && d - 1 > STUMBLE_STEP) this.balance += (d - 1 - STUMBLE_STEP) * 0.08;
-      }
+      if (d <= PLAYER_STEP_DOWN) this.y += d - 1;
     }
 
     // Jetpack: en el aire, una pulsación nueva de W lo enciende (la del salto no cuenta: hay que soltarla y volver a
@@ -495,37 +565,58 @@ export class Player implements BodyState {
       // Arriba: si cae, frena con mucha más fuerza (así remonta enseguida). Nunca pasa de la velocidad máxima subiendo
       const up = (JET_ACCEL + (this.vy > 0 ? JET_BRAKE : 0)) * pw;
       if (this.vy > -JET_MAX_RISE) this.vy = Math.max(-JET_MAX_RISE, this.vy - up * dt);
-      // De lado: suave, hacia la velocidad máxima de lado (si ya va más rápido no empuja más, ni frena de golpe)
-      if (dirIn !== 0 && this.vx * dirIn < JET_MAX_SIDE) this.vx = dirIn * Math.min(JET_MAX_SIDE, this.vx * dirIn + JET_SIDE_ACCEL * pw * dt);
+      // De lado: el motor va en la espalda, empuja hacia donde apunta el cuerpo, así que para ir de lado hay que inclinarse
+      const a = Math.max(-1, Math.min(1, this.lean.angle / FEEL_JET_LEAN)), s = Math.sign(a);
+      if (a !== 0 && this.vx * s < JET_MAX_SIDE) this.vx = s * Math.min(JET_MAX_SIDE, this.vx * s + JET_SIDE_ACCEL * 1.3 * Math.abs(a) * pw * dt);
       this.jetX = dirIn;
     }
 
     // Vertical
-    this.vy = Math.min(MAX_FALL_SPEED, this.vy + GRAVITY * dt);
+    // El aire frena la caída: encogido cae más rápido y atravesado más lento. El golpe cuenta la altura de verdad
+    const top = MAX_FALL_SPEED * (1 + 0.15 * this.crouch - 0.2 * Math.abs(Math.sin(this.lean.angle)));
+    this.impact = this.vy <= 0 || this.jetting ? Math.max(0, this.vy + GRAVITY * dt) : Math.sqrt(this.impact ** 2 + 2 * GRAVITY * this.vy * dt);
+    // Bajando de un salto cae con más peso que subiendo (la altura del golpe es la misma)
+    const heavy = this.jumped && this.vy > 0 && !this.jetting ? FEEL_JUMP_HEAVY : 1;
+    this.vy += GRAVITY * heavy * (this.vy > 0 ? 1 - (this.vy / top) ** 2 : 1) * dt;
     const fallSpeed = this.vy;
-    this.impact = this.vy < MAX_FALL_SPEED ? this.vy : Math.max(this.impact, MAX_FALL_SPEED) + GRAVITY * dt;
     this.moveY(this.vy * dt);
     this.onGround = this.vy >= 0 && this.collides(this.x, this.y + 1, this.height, 1);
     if (this.onGround) { this.vy = 0; this.remY = 0; this.airT = 0; this.jumped = false; } else this.airT += dt;
 
+    this.jolt = Math.max(0, this.jolt - dt);
+    // Encogerse en el aire acelera el giro que se lleve (como un patinador) y estirarse lo frena
+    if (!this.onGround) this.lean.vel *= 1 + 0.8 * (this.crouch - this.prevCrouch);
+    this.prevCrouch = this.crouch;
+    // Al arrancar se echa hacia delante lo que hace falta para no irse de espaldas; a velocidad constante va casi recto
+    if (this.vx === 0 && dirIn !== 0) feet = 0;               // empujando una pared: los pies no van a ningún lado
+    if (dirIn !== 0 && this.vx * dirIn < 0) feet *= FEEL_TURN_LEAN;      // al darse la vuelta el peso se queda atrás, sin llegar a frenazo
+    const start = feet * this.vx > 0 ? feet / FEEL_BASE / FEEL_STIFF : 0;
+    if (this.onGround) this.lean.ground(dt, feet, this.vx * FEEL_RUN_LEAN + start * 1.3, this.com, 1 - 0.35 * Math.min(1, this.jolt / 0.25), this.turnT > 0);
+    else this.lean.air(dt, dirIn * (this.jetting ? FEEL_JET_LEAN : FEEL_AIR_LEAN), this.twist, this.impact, this.jetting, this.vy > 0 && this.collides(this.x, this.y + this.vy * 0.25));
+    if (wasGround && !this.onGround && !jumped && !this.skimming) this.lean.hit(this.vx, 0.2);   // se acaba el suelo: los pies caen antes
+    if (!wasGround && this.onGround) {
+      // Aterrizar: los pies se paran y el cuerpo sigue; torcido, la caída lo tuerce más
+      const hard = Math.min(1, this.impact / 600) * Math.min(1, Math.max(0, (this.impact - 120) / 120));   // un bache no cuenta
+      this.lean.hit(this.vx, 0.45 * hard);
+      this.lean.vel += Math.sin(this.lean.angle) * this.impact * FEEL_LAND_TWIST * Math.min(1, hard * 3);
+      this.vx *= 1 - 0.45 * hard * hard;
+      this.jolt = Math.max(0, this.impact - 260) / 1100;
+      this.saved = 0.8;
+    }
 
-    // Aterrizar fuerte desequilibra (corriendo, más)
+    // Aterrizar demasiado fuerte lo tumba
     if (!wasGround && this.onGround) {
       if (this.impact >= RAGDOLL_EDGE_VY) {
         const side = this.badFooting();
         if (side !== 0) { this.knockDown(fallSpeed, side); return; }
       }
       if (this.impact >= RAGDOLL_FALL_VY) { this.knockDown(fallSpeed); return; }
-      this.balance += Math.max(0, fallSpeed - STUMBLE_LAND_VY) / STUMBLE_LAND_RANGE * (this.running ? 1.6 : 1);
     }
-    // Se recupera solo; si pasa del límite, tropieza: pierde velocidad y se queda medio equilibrado
-    if (this.stumbleT < 0) this.balance = Math.max(0, this.balance - BALANCE_RECOVER * dt);
-    this.balance = Math.min(this.balance, 1);
-    if (this.stumbleT < 0 && this.onGround && this.balance >= STUMBLE_AT) {
-      this.stumbleT = 0;
-      this.vx *= 1 - STUMBLE_SPEED_LOSS;
-      this.running = false;
-      this.balance = 0.25;
-    }
+    // De una caída que no es batacazo se sale siempre de pie, aunque llegue torcido
+    this.saved = Math.max(0, this.saved - dt);
+    if (this.saved > 0 && this.onGround && Math.abs(this.lean.angle) > 0.85) {
+      this.lean.angle -= (this.lean.angle - Math.sign(this.lean.angle) * 0.85) * (1 - Math.exp(-dt / 0.05));
+      if (this.lean.vel * this.lean.angle > 0) this.lean.vel *= 0.5;
+    } else if (this.onGround && Math.abs(this.lean.angle) > FEEL_FALL) { this.vx += Math.sign(this.lean.angle) * 60; this.knockDown(60); }
   }
 }
