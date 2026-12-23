@@ -1,46 +1,62 @@
 import { Assets, Container, Sprite, Texture } from 'pixi.js';
 import { World } from '../world/world';
 import { isGround } from '../world/tiles';
-import { RotSprite } from '../render/rotsprite';
+import { RotSprite, prepare } from '../render/rotsprite';
 import { BodyState } from './character';
+import { Toucher } from './props';
 import {
-  CRITTER_CELL, CRITTER_CHANCE, CRITTER_SPEED, CRITTER_FLEE_SPEED, CRITTER_FLEE_DIST, CRITTER_GRAVITY, CRITTER_BOUNCE, CRITTER_SLIDE, CRITTER_HIT_LIFT,
-  CRITTER_CEILING_DROP, CRITTER_MAX, CRITTER_CAVE_DEPTH, CRITTER_CEILING_SPAWN, CRITTER_PUSH,
+  CRITTER_CELL, CRITTER_CHANCE, CRITTER_SPEED, CRITTER_FLEE_SPEED, CRITTER_FLEE_DIST, CRITTER_GRAVITY, CRITTER_BOUNCE, CRITTER_ROLL_DRAG, CRITTER_HIT_LIFT,
+  CRITTER_CEILING_DROP, CRITTER_MAX, CRITTER_CAVE_DEPTH, CRITTER_CEILING_SPAWN, CRITTER_PUSH, CRITTER_BALL_TIME, CRITTER_FEET_COLOR, CRITTER_PLATE_ARCH,
 } from '../config';
 
-// Cochinillas: tres segmentos (cabeza, cuerpo, culo) unidos como una cadena.
-//   - Andando: la cabeza avanza por la superficie de la roca siguiendo su normal (sube paredes, anda por el techo)
-//     y los otros dos la siguen, cada uno pegado a la superficie que tiene debajo.
-//   - Ragdoll: si pierde el suelo (o el jugador le da una patada) cada segmento es un punto con gravedad (Verlet),
-//     unidos por distancias fijas y chocando con la roca. Cuando se queda quieta junto a una superficie, se agarra otra vez.
-// IA: totalmente inofensiva. Vaga, se para a ratos, y si el jugador se acerca muchísimo se aparta (en el techo, a veces
-// del susto se suelta y cae).
+// Cochinillas: siete placas que andan pegadas a la roca (suelos, paredes y techos) y se hacen una bola que rueda.
+//   - Andando: por delante de la cabeza se va siguiendo el contorno de la roca y se guarda el camino, un punto cada STEP px. Cada placa
+//     va sobre ese camino, a su distancia: el cuerpo entero se amolda a las curvas, sin tirones. La que manda es la cabeza.
+//   - Patas: una por placa y lado, en ola de atrás adelante, como los isópodos. La que apoya se queda clavada en la roca.
+//   - Bola: si le pegan, la chutan o se suelta del techo, se enrolla (las placas por fuera) y es un disco con masa, giro y rozamiento.
+//     Cuando lleva un rato quieta, se pone derecha y se abre.
+// IA: totalmente inofensiva. Vaga, se para a ratos, y si el jugador se acerca muchísimo se aparta (en el techo, a veces del susto se suelta).
 
-interface Seg {
-  x: number; y: number;          // centro
-  px: number; py: number;        // posición anterior (Verlet)
-  nx: number; ny: number;        // normal de la superficie en la que se apoya
-  r: number;                     // distancia del centro a la superficie (las patas tocan)
-  angle: number;                 // giro dibujado (suavizado)
-  sprite: Sprite; rot: RotSprite;
-}
+// Las placas, de la cola a la cabeza: imagen, apoyo (centro de su base, en la imagen), alto y a qué distancia del centro del cuerpo va
+const PLATES = [
+  { tex: 0, w: 6, h: 9, px: 3, py: 9, s: -13 },
+  { tex: 1, w: 7, h: 13, px: 4, py: 13, s: -9.5 },
+  { tex: 2, w: 8, h: 15, px: 4, py: 15, s: -4.5 },
+  { tex: 2, w: 8, h: 15, px: 4, py: 15, s: 1.5 },
+  { tex: 3, w: 7, h: 14, px: 4, py: 14, s: 6.5 },
+  { tex: 3, w: 7, h: 14, px: 4, py: 13, s: 10.5 },
+  { tex: 4, w: 8, h: 8, px: 4, py: 8, s: 13 },
+];
+const ORDER = [6, 0, 1, 2, 3, 4, 5];      // de atrás adelante: cada placa monta sobre la de atrás, y la cabeza se mete debajo
+const WRAP = PLATES.map((_, i) => (i - 3) * ((Math.PI * 2) / 7));   // en bola: a qué ángulo queda cada placa (0 = la del medio)
+const STEP = 1.5, MID = 18, POINTS = 2 * MID + 3;  // el camino: separación, qué punto cae bajo el centro del cuerpo y cuántos se guardan
+const SPINE = 6;                          // a qué altura del cuerpo se mide la distancia entre placas
+const BEND = 0.26;                        // lo que se dobla como mucho una placa respecto a la de al lado (radianes)
+const LIFT = 2;                           // lo que el cuerpo va por encima de la roca: ahí se ven las patas
+const R = 9.5;                            // radio de la bola
+// Entre placa y placa asoma otra por debajo, más oscura: tapa el hueco cuando el cuerpo se dobla (la última, solo en bola)
+const UNDER = [0, 1, 2, 4, 5, 6, 0], UNDER_TINT = 0xa8a8a8;
+const CYCLE = 6;                          // lo que avanza el cuerpo en un ciclo de patas (px)
+const CURL = 0.13, OPEN = 0.75;           // lo que tarda en hacerse bola y en abrirse (s)
 
+interface Spot { x: number; y: number; nx: number; ny: number }     // un punto de la superficie y hacia dónde está el aire
+interface Plate { sprite: Sprite; rot: RotSprite; s: number; x: number; y: number; a: number; rx: number; ry: number; dx: number; dy: number }
+interface Under { sprite: Sprite; rot: RotSprite; dx: number; dy: number }
+interface Foot { sprite: Sprite; plate: number; phase: number; far: boolean }
+type Mode = 'crawl' | 'ball' | 'open';
 interface Critter {
-  key: string;
-  segs: Seg[];                   // 0 = cabeza, 1 = cuerpo, 2 = culo
-  dist: number[];                // distancia cabeza-cuerpo y cuerpo-culo
-  dir: number;                   // hacia qué lado anda sobre la superficie (1 / -1)
-  mode: 'crawl' | 'ragdoll';
-  speed: number;
-  think: number;                 // tiempo hasta la próxima decisión
-  flee: number;                  // tiempo que le queda huyendo
-  still: number;                 // tiempo que lleva quieto en ragdoll
-  phase: number;                 // ciclo de las patas
+  key: string; view: Container; touch: Toucher;
+  mode: Mode; t: number;                  // s en este modo
+  path: Spot[]; off: number;              // el camino, de la cola a la cabeza, y cuánto ha avanzado hacia el punto siguiente (0..1)
+  dir: number;                            // hacia qué lado anda sobre la superficie (1 / -1)
+  speed: number; goal: number;            // a cuánto va y a cuánto quiere ir
+  think: number; flee: number; walk: number;                        // s hasta decidir, s que le quedan huyendo, y px andados
+  plates: Plate[]; unders: Under[]; feet: Foot[];
+  x: number; y: number; vx: number; vy: number;                     // centro (en bola, el del disco)
+  ox: number; oy: number;                 // y el píxel en el que se dibuja
+  turn: number; spin: number;             // giro de la bola y su velocidad (rad/s)
+  curl: number; air: number; still: number; wait: number; from: number;          // lo enrollada que está (0..1), s que lleva en el aire, s que lleva quieta, s que espera, giro al abrirse
 }
-
-const PARTS = ['head', 'body', 'butt'] as const;
-const RADIUS = [9, 9, 6];        // centro → patas, para cada segmento
-const LINKS = [13, 11];          // distancia entre centros (se solapan un poco)
 
 function hash(a: number, b: number, c: number): number {
   let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35) ^ Math.imul(c + 0x1b873593, 0x27d4eb2d);
@@ -48,279 +64,328 @@ function hash(a: number, b: number, c: number): number {
   h ^= h >>> 13;
   return (h >>> 0) / 4294967296;
 }
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+const smooth = (v: number) => { v = clamp(v, 0, 1); return v * v * (3 - 2 * v); };
+const wrap = (a: number) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2;
+/** Redondea sin dudar entre dos píxeles: solo cambia si se ha apartado de verdad */
+const hold = (cur: number, v: number) => (Math.abs(v - cur) > 0.65 ? Math.round(v) : cur);
+
+/** Abomba una placa: el dibujo es de un color liso, así que se aclara por el centro y se oscurece hacia las juntas y la base.
+ *  De ahí saca la luz el relieve de cada una (CRITTER_PLATE_ARCH) */
+function arch(t: Texture): Texture {
+  const cv = document.createElement('canvas'), w = (cv.width = t.width), h = (cv.height = t.height), g = cv.getContext('2d')!;
+  g.drawImage(t.source.resource as CanvasImageSource, 0, 0);
+  const img = g.getImageData(0, 0, w, h), px = img.data;
+  const plate = (x: number, y: number) => x >= 0 && x < w && px[(y * w + x) * 4 + 3] > 127 && lit[y * w + x];
+  const lit = Array.from({ length: w * h }, (_, i) => px[i * 4] > 25);         // lo claro; lo oscuro son las juntas
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (!plate(x, y)) continue;
+    let a = x, b = x;
+    while (plate(a - 1, y)) a--;
+    while (plate(b + 1, y)) b++;
+    const across = Math.sin((Math.PI * (x - a + 0.5)) / (b - a + 1)), k = 1 + CRITTER_PLATE_ARCH * (across - 0.6 + 0.35 * (0.5 - y / h));
+    for (let c = 0; c < 3; c++) px[(y * w + x) * 4 + c] *= k;
+  }
+  g.putImageData(img, 0, 0);
+  const out = Texture.from(cv);
+  out.source.scaleMode = 'nearest';
+  return out;
+}
 
 export class Critters {
   readonly container = new Container();
+  /** Las criaturas, tal como las notan los props */
+  readonly touchers: Toucher[] = [];
   private list: Critter[] = [];
   private cells = new Set<string>();
   private time = 0;
 
-  private constructor(private world: World, private seed: number, private tex: Record<string, Texture>) {}
+  private constructor(private world: World, private seed: number, private tex: Texture[], readonly paletteTextures: Texture[]) {}
 
   static async create(world: World, seed: number): Promise<Critters> {
-    const tex: Record<string, Texture> = {};
-    for (const p of PARTS) {
-      const t = await Assets.load<Texture>(`./assets/critters/cochineal_${p}.png`);
-      t.source.scaleMode = 'nearest';
-      tex[p] = t;
+    const tex: Texture[] = [];
+    for (let i = 0; i < 5; i++) {
+      const t = await Assets.load<Texture>(`./assets/critters/cochineal_${i}.png`);
+      tex.push(arch(t));
     }
-    return new Critters(world, seed, tex);
+    PLATES.forEach((p, i) => prepare(`critter:${i}`, tex[p.tex], p.px / p.w, p.py / p.h));
+    // Los 64 colores del juego salieron contando con los dibujos antiguos: se siguen usando para eso, y solo para eso
+    const old: Texture[] = [];
+    for (const n of ['head', 'body', 'butt']) old.push(await Assets.load<Texture>(`./assets/critters/cochineal_${n}.png`));
+    return new Critters(world, seed, tex, old);
   }
-
-  get textures(): Texture[] { return Object.values(this.tex); }
 
   private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)); }
 
-  /** Normal de la superficie cerca de (x, y): apunta hacia el aire. null = no hay roca cerca (está en el aire) */
-  private normal(x: number, y: number, reach: number): [number, number] | null {
-    let sx = 0, sy = 0;
-    for (let k = 0; k < 16; k++) {
-      const a = (k / 16) * Math.PI * 2, dx = Math.cos(a), dy = Math.sin(a);
-      for (let d = 1; d <= reach; d++) {
-        if (this.solid(x + dx * d, y + dy * d)) { const w = reach + 1 - d; sx -= dx * w; sy -= dy * w; break; }
-      }
-    }
-    const l = Math.hypot(sx, sy);
-    return l < 1e-3 ? null : [sx / l, sy / l];
+  // ── El contorno de la roca ──
+
+  /** El punto siguiente del contorno, a STEP px hacia dir. Gira alrededor de q desde la roca hasta dar con el aire. null = no hay por dónde */
+  private march(q: Spot, dir: number): Spot | null {
+    if (!this.world.isLoaded(q.x, q.y)) return null;
+    const a0 = Math.atan2(-q.ny, -q.nx), turn = -dir * (Math.PI / 12);
+    const hit = (a: number) => this.solid(q.x + Math.cos(a) * STEP, q.y + Math.sin(a) * STEP);
+    let k = 0;
+    while (k < 8 && !hit(a0 + turn * k)) k++;                 // (en una punta muy fina, la roca puede no estar justo debajo)
+    if (k === 8) return null;
+    while (k < 23 && hit(a0 + turn * k)) k++;
+    if (k === 23) return null;
+    let lo = a0 + turn * (k - 1), hi = a0 + turn * k;
+    for (let i = 0; i < 5; i++) { const m = (lo + hi) / 2; if (hit(m)) lo = m; else hi = m; }
+    const tx = Math.cos(hi), ty = Math.sin(hi);
+    return { x: q.x + tx * STEP, y: q.y + ty * STEP, nx: ty * dir, ny: -tx * dir };
   }
 
-  /** Pega el segmento a la superficie: a distancia r de la roca a lo largo de su normal. false = no hay superficie */
-  private snap(s: Seg, reach = s.r + 6): boolean {
-    // Si está metido en la roca, primero sale hacia el aire
-    for (let i = 0; i < 12 && this.solid(s.x, s.y); i++) { s.x += s.nx; s.y += s.ny; }
-    for (let d = 0; d <= reach; d += 0.5) {
-      if (this.solid(s.x - s.nx * d, s.y - s.ny * d)) {
-        const k = d - s.r;
-        s.x -= s.nx * k; s.y -= s.ny * k;
-        return true;
-      }
-    }
-    return false;
+  /** El camino de un cuerpo entero con el centro en q. null = no cabe */
+  private lay(q: Spot, dir: number): Spot[] | null {
+    const path = [q];
+    for (let i = 0; i < MID; i++) { const p = this.march(path[0], -dir); if (!p) return null; path.unshift(p); }
+    while (path.length < POINTS) { const p = this.march(path[path.length - 1], dir); if (!p) return null; path.push(p); }
+    return path;
   }
 
-  private updateNormal(s: Seg): boolean {
-    const n = this.normal(s.x, s.y, s.r + 5);
-    if (!n) return false;
-    // Se suaviza un poco (si no, en las esquinas de píxel tiembla)
-    const nx = s.nx * 0.4 + n[0] * 0.6, ny = s.ny * 0.4 + n[1] * 0.6, l = Math.hypot(nx, ny) || 1;
-    s.nx = nx / l; s.ny = ny / l;
+  /** Avanza por el contorno. false = no puede seguir */
+  private advance(c: Critter, dist: number): boolean {
+    c.off += dist / STEP;
+    while (c.off >= 1) {
+      const p = this.march(c.path[POINTS - 1], c.dir), old = c.path[POINTS - 3];
+      if (!p || Math.hypot(p.x - old.x, p.y - old.y) < 0.6) { c.off = 0.99; return false; }     // sin salida, o una grieta sin fondo
+      c.path.push(p); c.path.shift();
+      c.off -= 1;
+    }
     return true;
   }
+
+  private spot(c: Critter, s: number): Spot {
+    const k = clamp(s / STEP + MID + c.off, 0, POINTS - 1.001), i = Math.floor(k), f = k - i, a = c.path[i], b = c.path[i + 1];
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, nx: a.nx + (b.nx - a.nx) * f, ny: a.ny + (b.ny - a.ny) * f };
+  }
+
+  /** Un punto del camino suavizado: la media de lo que hay `w` px a cada lado (el cuerpo es rígido: no copia cada bache), y la
+   *  normal de la cuerda entre los dos extremos */
+  private rest(c: Critter, s: number, w: number): Spot {
+    let x = 0, y = 0;
+    for (let k = -1; k <= 1; k++) { const p = this.spot(c, s + k * w * 0.6); x += p.x / 3; y += p.y / 3; }
+    const a = this.spot(c, s - w), b = this.spot(c, s + w), l = Math.hypot(b.x - a.x, b.y - a.y);
+    if (l < 1) { const p = this.spot(c, s), m = Math.hypot(p.nx, p.ny) || 1; return { x, y, nx: p.nx / m, ny: p.ny / m }; }
+    return { x, y, nx: ((b.y - a.y) / l) * c.dir, ny: (-(b.x - a.x) / l) * c.dir };
+  }
+
+  /** Coloca las placas sobre la roca, de la del medio hacia las puntas. La distancia entre ellas se mide a media altura del cuerpo:
+   *  así no se abren en las crestas ni se amontonan en los hoyos */
+  private chain(c: Critter) {
+    const set = (i: number, s: number, x: number, y: number, a: number) => {
+      const p = c.plates[i];
+      p.s = s; p.a = a;
+      p.x = x - Math.sin(a) * (SPINE - LIFT); p.y = y + Math.cos(a) * (SPINE - LIFT);
+    };
+    const s0 = PLATES[3].s, g0 = this.rest(c, s0, 8), a0 = Math.atan2(g0.nx, -g0.ny);
+    const x0 = g0.x + g0.nx * SPINE, y0 = g0.y + g0.ny * SPINE;
+    set(3, s0, x0, y0, a0);
+    for (const way of [-1, 1]) {
+      let s = s0, a = a0, fx = x0, fy = y0;
+      for (let i = 3 + way; i >= 0 && i < PLATES.length; i += way) {
+        const want = Math.abs(PLATES[i].s - PLATES[i - way].s), from = s;
+        let d = 0, before = 0, g = g0;
+        while (d < want && Math.abs(s - from) < want * 2) {
+          before = d; s += way * 0.75; g = this.rest(c, s, 8);
+          d = Math.hypot(g.x + g.nx * SPINE - fx, g.y + g.ny * SPINE - fy);
+        }
+        if (d > want) { s -= way * 0.75 * ((d - want) / (d - before)); g = this.rest(c, s, 8); }
+        const last = a;
+        a += clamp(wrap(Math.atan2(g.nx, -g.ny) - a), -BEND, BEND);
+        // Hacia la roca, pero siempre a su distancia y sin doblarse más de la cuenta (en un rincón cerrado, el cuerpo hace puente)
+        const side = c.dir * way, ahead = Math.atan2(Math.sin(last) * side, Math.cos(last) * side);
+        const to = d > 0.5 ? Math.atan2(g.y + g.ny * SPINE - fy, g.x + g.nx * SPINE - fx) : ahead;
+        const go = ahead + clamp(wrap(to - ahead), -BEND * 1.6, BEND * 1.6);
+        fx += Math.cos(go) * want; fy += Math.sin(go) * want;
+        set(i, s, fx, fy, a);
+      }
+    }
+  }
+
+  /** Darse la vuelta: el cuerpo se queda en el mismo sitio y la cabeza pasa a donde estaba la cola */
+  private flip(c: Critter) {
+    c.path.reverse();
+    c.dir = -c.dir;
+    c.off = 2 - c.off;
+    c.speed = 0;
+    if (!this.advance(c, 0)) c.goal = 0;
+  }
+
+  // ── Aparecer y desaparecer ──
 
   /** Intenta poner una cochinilla en la celda (si toca por el hash y hay una superficie donde agarrarse) */
   private spawn(cx: number, cy: number) {
     const key = `${cx},${cy}`;
     if (hash(this.seed, cx, cy) > CRITTER_CHANCE) return;
     // La mayoría en el techo; el resto en el suelo
-    const ceiling = hash(this.seed, cx * 11 + 3, cy * 17 + 5) < CRITTER_CEILING_SPAWN;
+    const ceiling = hash(this.seed, cx * 11 + 3, cy * 17 + 5) < CRITTER_CEILING_SPAWN, step = ceiling ? -1 : 1;
+    const dir = hash(this.seed, cx + 5, cy) < 0.5 ? -1 : 1;
     for (let a = 0; a < 24; a++) {
       const x = (cx + hash(this.seed + a, cx, cy * 3 + 1)) * CRITTER_CELL;
       let y = (cy + hash(this.seed + a, cx * 7 + 2, cy)) * CRITTER_CELL;
       if (this.solid(x, y)) continue;
       // Desde un hueco de aire, hacia arriba hasta el techo (o hacia abajo hasta el suelo)
-      const step = ceiling ? -1 : 1;
       let d = 0;
       while (d < 220 && !this.solid(x, y + step * d)) d++;
       if (d >= 220 || d < 4) continue;
-      y += step * (d - 8);
+      y += step * d;
       // Solo en cuevas: bajo la superficie
       if (y < this.world.surfaceHeight(x) + CRITTER_CAVE_DEPTH) continue;
-      const n = this.normal(x, y, 30);
-      if (!n) continue;
-      const dir = hash(this.seed, cx + 5, cy) < 0.5 ? -1 : 1;
-      const segs: Seg[] = [];
-      let ok = true;
-      for (let i = 0; i < 3; i++) {
-        const sprite = new Sprite(this.tex[PARTS[i]]);
-        sprite.anchor.set(0.5);
-        const s: Seg = { x, y, px: x, py: y, nx: n[0], ny: n[1], r: RADIUS[i], angle: 0, sprite,
-          rot: new RotSprite(sprite, `critter:${PARTS[i]}`, this.tex[PARTS[i]], 0.5, 0.5) };
-        if (i > 0) {
-          // Detrás del anterior, a lo largo de la superficie
-          const prev = segs[i - 1], tx = -prev.ny * dir, ty = prev.nx * dir;
-          s.x = prev.x - tx * LINKS[i - 1]; s.y = prev.y - ty * LINKS[i - 1];
-          s.nx = prev.nx; s.ny = prev.ny;
-        }
-        if (!this.snap(s, 40) || !this.updateNormal(s) || !this.snap(s)) { ok = false; break; }
-        s.px = s.x; s.py = s.y;
-        segs.push(s);
-      }
-      if (!ok) continue;
+      const path = this.lay(this.edge(x, y, 0, -step), dir);
+      if (!path) continue;
+      const c = this.make(key, path, dir);
       // Tiene que haber quedado de verdad en un techo (o en un suelo): si es una pared, se prueba otro sitio
-      if (ceiling ? segs[1].ny < 0.5 : segs[1].ny > -0.5) { for (const s of segs) s.sprite.destroy(); continue; }
-      const c: Critter = { key, segs, dist: [...LINKS], dir, mode: 'crawl', speed: CRITTER_SPEED, think: 1 + hash(this.seed, cx, cy + 9) * 3, flee: 0, still: 0, phase: 0 };
-      // Orden de dibujo: el culo detrás y la cabeza delante
-      for (let i = 2; i >= 0; i--) this.container.addChild(segs[i].sprite);
+      const n = this.rest(c, 0, 12);
+      if (ceiling ? n.ny < 0.5 : n.ny > -0.5) { c.view.destroy({ children: true }); continue; }
+      c.think = 1 + hash(this.seed, cx, cy + 9) * 3;
+      this.container.addChild(c.view);
       this.list.push(c);
+      this.touchers.push(c.touch);
       return;
     }
   }
 
+  /** El borde exacto de la roca cerca de (x, y), que está dentro o pegado a ella, yendo hacia el aire (nx, ny) */
+  private edge(x: number, y: number, nx: number, ny: number): Spot {
+    let lo = -2, hi = 3;
+    for (let i = 0; i < 8; i++) { const m = (lo + hi) / 2; if (this.solid(x + nx * m, y + ny * m)) lo = m; else hi = m; }
+    return { x: x + nx * lo, y: y + ny * lo, nx, ny };
+  }
+
+  private make(key: string, path: Spot[], dir: number): Critter {
+    const view = new Container();
+    const piece = (i: number) => {
+      const p = PLATES[i], sprite = new Sprite(this.tex[p.tex]);
+      sprite.anchor.set(p.px / p.w, p.py / p.h);
+      return { sprite, rot: new RotSprite(sprite, `critter:${i}`, this.tex[p.tex], p.px / p.w, p.py / p.h), dx: 1e6, dy: 1e6 };
+    };
+    const plates = PLATES.map((_, i): Plate => ({ ...piece(i), s: 0, x: 0, y: 0, a: 0, rx: 0, ry: 0 }));
+    const unders = UNDER.map(piece);
+    for (const u of unders) u.sprite.tint = UNDER_TINT;
+    const feet: Foot[] = [];
+    for (const far of [true, false]) for (let i = 0; i < PLATES.length; i++) {
+      const sprite = new Sprite(Texture.WHITE);
+      sprite.tint = CRITTER_FEET_COLOR[far ? 1 : 0];
+      feet.push({ sprite, plate: i, phase: i * 0.16 + (far ? 0.5 : 0), far });
+      view.addChild(sprite);
+    }
+    for (const u of unders) view.addChild(u.sprite);
+    for (const i of ORDER) view.addChild(plates[i].sprite);
+    return {
+      key, view, touch: { x: 0, y: 0, vx: 0, vy: 0, parts: PLATES.map(() => ({ x: 0, y: 0, r: 7 })) }, mode: 'crawl', t: 0, path, off: 0, dir,
+      speed: 0, goal: CRITTER_SPEED, think: 1, flee: 0, walk: 0, plates, unders, feet, x: path[MID].x, y: path[MID].y, vx: 0, vy: 0, ox: 1e6, oy: 1e6, turn: 0, spin: 0,
+      curl: 0, air: 0, still: 0, wait: 0, from: 0,
+    };
+  }
+
   private remove(c: Critter) {
-    for (const s of c.segs) { this.container.removeChild(s.sprite); s.sprite.destroy(); }
+    c.view.destroy({ children: true });
     this.list.splice(this.list.indexOf(c), 1);
+    this.touchers.splice(this.touchers.indexOf(c.touch), 1);
     this.cells.delete(c.key);
   }
 
-  /** Darse la vuelta: los segmentos se reflejan alrededor del cuerpo a lo largo de la superficie (la cabeza pasa al
-   *  otro lado de golpe, como el giro del personaje). Así nunca anda hacia atrás ni se pone del revés. */
-  private turn(c: Critter) {
-    c.dir = -c.dir;
-    if (c.mode !== 'crawl') return;
-    const m = c.segs[1], tx = -m.ny, ty = m.nx;
-    for (const s of c.segs) {
-      const along = (s.x - m.x) * tx + (s.y - m.y) * ty;
-      s.x -= 2 * along * tx; s.y -= 2 * along * ty;
-      if (s !== m) { s.nx = m.nx; s.ny = m.ny; this.snap(s, s.r + 10); this.updateNormal(s); }
-      s.px = s.x; s.py = s.y;
-    }
-  }
+  // ── Hacerse bola ──
 
-  /** Un golpe en (x, y): si hay una criatura ahí, sale despedida en la dirección (dx, dy). true = le ha dado */
+  /** Un golpe en (x, y): si hay una criatura ahí, se hace bola y sale despedida en la dirección (dx, dy). true = le ha dado */
   hitAt(x: number, y: number, dx: number, dy: number, force: number): boolean {
     for (const c of this.list) {
-      if (!c.segs.some((s) => Math.hypot(s.x - x, s.y - y) < s.r + 4)) continue;
-      // Sale despedida en la dirección del golpe y siempre algo hacia arriba (vuela un poco); la cabeza más que la cola,
-      // así gira en el aire
-      const kx = dx * force, ky = dy * force * 0.6 - CRITTER_HIT_LIFT;
-      c.mode = 'ragdoll'; c.still = 0;
-      c.segs.forEach((s, i) => { const f = 1.2 - i * 0.2; s.px = s.x - (kx * f) / 60; s.py = s.y - (ky * f) / 60; });
-      c.flee = 1.5;
+      const hit = c.mode === 'crawl' ? c.touch.parts.some((s) => Math.hypot(s.x - x, s.y - y) < s.r + 4) : Math.hypot(c.x - x, c.y - y) < R + 5;
+      if (!hit) continue;
+      this.toBall(c, dx * force * 1.5, dy * force * 0.5 - CRITTER_HIT_LIFT);
       return true;
     }
     return false;
   }
 
-  private toRagdoll(c: Critter, kx = 0, ky = 0) {
-    c.mode = 'ragdoll'; c.still = 0;
-    for (const s of c.segs) { s.px = s.x - kx / 60; s.py = s.y - ky / 60; }
+  /** Se enrolla y sale con esa velocidad */
+  private toBall(c: Critter, vx: number, vy: number) {
+    c.still = 0; c.air = 1; c.wait = CRITTER_BALL_TIME[0] + Math.random() * (CRITTER_BALL_TIME[1] - CRITTER_BALL_TIME[0]);
+    c.vx = vx; c.vy = vy;
+    if (c.mode === 'ball') return;
+    if (c.mode === 'crawl') {
+      // El disco nace pegado a donde estaba el cuerpo; las placas se guardan respecto a él, para cerrarse sobre la marcha
+      const m = this.rest(c, 0, 6);
+      c.x = m.x + m.nx * (R + 0.5); c.y = m.y + m.ny * (R + 0.5);
+      c.turn = Math.atan2(m.nx, -m.ny); c.spin = 0; c.curl = 0;
+    }
+    c.from = c.turn;
+    for (const p of c.plates) { p.rx = p.x - c.x; p.ry = p.y - c.y; }
+    c.mode = 'ball'; c.t = 0;
   }
 
-  /** Un paso de la cabeza por la superficie (1 píxel o menos). false = se ha quedado sin suelo */
-  private crawlStep(c: Critter, step: number): boolean {
-    const h = c.segs[0];
-    if (!this.updateNormal(h)) return false;
-    h.x += -h.ny * c.dir * step; h.y += h.nx * c.dir * step;
-    if (!this.updateNormal(h) || !this.snap(h)) return false;
-    // El resto sigue al de delante a su distancia, y se pega a su superficie
-    for (let i = 1; i < 3; i++) {
-      const a = c.segs[i - 1], s = c.segs[i];
-      const dx = s.x - a.x, dy = s.y - a.y, l = Math.hypot(dx, dy) || 1;
-      s.x = a.x + (dx / l) * c.dist[i - 1]; s.y = a.y + (dy / l) * c.dist[i - 1];
-      // Si pierde la superficie o se ha doblado por delante del anterior, vuelve a su sitio detrás de él
-      const ahead = ((s.x - a.x) * -a.ny + (s.y - a.y) * a.nx) * c.dir > 0;
-      if (ahead || !this.updateNormal(s) || !this.snap(s)) this.layBehind(c, i);
+  /** La bola: un disco que cae, rebota y rueda. Con la roca comparte velocidad y giro según el rozamiento */
+  private roll(c: Critter, dt: number) {
+    c.t += dt;
+    c.curl = Math.min(1, c.curl + dt / CURL);
+    if (c.still > 0.3 && c.vx === 0 && c.vy === 0) { c.still += dt; return; }           // parada: ni se mira la roca
+    const sub = clamp(Math.ceil((Math.hypot(c.vx, c.vy) * dt) / 2), 1, 10), h = dt / sub;
+    let touching = false;
+    for (let k = 0; k < sub; k++) {
+      c.vy = Math.min(c.vy + CRITTER_GRAVITY * h, 620);
+      c.x += c.vx * h; c.y += c.vy * h;
+      c.turn += c.spin * h;
+      for (let pass = 0; pass < 3; pass++) {
+        let nx = 0, ny = 0;
+        for (let i = 0; i < 16; i++) {
+          const a = i * (Math.PI / 8), ux = Math.cos(a), uy = Math.sin(a);
+          if (this.solid(c.x + ux * R, c.y + uy * R)) { nx -= ux; ny -= uy; }
+        }
+        const l = Math.hypot(nx, ny);
+        if (l < 0.01) { if (this.solid(c.x, c.y)) c.y -= 1; break; }
+        nx /= l; ny /= l;
+        touching = true;
+        for (let i = 0; i < 6 && this.solid(c.x - nx * R, c.y - ny * R); i++) { c.x += nx * 0.35; c.y += ny * 0.35; }
+        const vn = c.vx * nx + c.vy * ny;
+        if (vn >= 0) continue;
+        const push = -vn * (vn < -70 ? 1 + CRITTER_BOUNCE : 1);
+        c.vx += push * nx; c.vy += push * ny;
+        // Rozamiento: iguala lo que corre el borde del disco con lo que corre el centro (un tercio de uno, dos tercios del otro)
+        const tx = -ny, ty = nx, slip = c.vx * tx + c.vy * ty - c.spin * R, grip = clamp(slip / 3, -push, push);
+        c.vx -= tx * grip; c.vy -= ty * grip;
+        c.spin += (2 * grip) / R;
+      }
     }
+    const v = Math.hypot(c.vx, c.vy);
+    if (touching) {
+      const k = Math.max(0, 1 - (CRITTER_ROLL_DRAG * dt) / Math.max(v, 1));
+      c.vx *= k; c.vy *= k; c.spin *= k;
+    }
+    // Quieta de verdad (parada da botes de menos de un píxel: hasta que no lleva un rato en el aire, cuenta como apoyada)
+    c.air = touching ? 0 : c.air + dt;
+    if (c.air < 0.1 && v < 16) { c.still += dt; if (c.still > 0.3) c.vx = c.vy = c.spin = 0; } else c.still = 0;
+  }
+
+  /** Se agarra a la roca que tiene debajo y empieza a abrirse. false = aquí no puede */
+  private open(c: Critter, p: BodyState): boolean {
+    let best: Spot | null = null, far = R + 5;
+    for (let i = 0; i < 16; i++) {
+      const a = i * (Math.PI / 8), ux = Math.cos(a), uy = Math.sin(a);
+      for (let d = 2; d < far; d += 0.5) if (this.solid(c.x + ux * d, c.y + uy * d)) { far = d; best = this.edge(c.x + ux * d, c.y + uy * d, -ux, -uy); break; }
+    }
+    const dir = p.x < c.x ? 1 : -1, path = best && this.lay(best, dir);
+    if (!path) return false;
+    c.path = path; c.dir = dir; c.off = 0;
+    const m = this.rest(c, 0, 6);
+    if (m.ny > 0) c.dir = dir;
+    c.turn = Math.atan2(m.nx, -m.ny) + wrap(c.turn - Math.atan2(m.nx, -m.ny));          // el giro que le falta para quedar derecha
+    c.from = c.turn;
+    c.mode = 'open'; c.t = 0;
     return true;
   }
 
-  /** Pone el segmento i detrás del anterior, a su distancia, a lo largo de la superficie, y lo pega a ella */
-  private layBehind(c: Critter, i: number): boolean {
-    const a = c.segs[i - 1], s = c.segs[i];
-    s.x = a.x + a.ny * c.dir * c.dist[i - 1]; s.y = a.y - a.nx * c.dir * c.dist[i - 1];
-    s.nx = a.nx; s.ny = a.ny;
-    return this.snap(s, s.r + 10) && this.updateNormal(s) && this.snap(s);
-  }
-
-  private ragdoll(c: Critter, dt: number) {
-    const g = CRITTER_GRAVITY * dt * dt;
-    let moving = 0;
-    // Velocidad del fotograma (con gravedad). Si va rápida, el movimiento se parte en pasos de 1.5 px como mucho y en
-    // cada uno se mira el choque: si no, cayendo de muy alto atravesaría el suelo
-    let maxV = 0;
-    for (const s of c.segs) {
-      const vx = (s.x - s.px) * 0.995, vy = (s.y - s.py) * 0.995 + g;
-      s.px = s.x - vx; s.py = s.y - vy;
-      moving = Math.max(moving, Math.hypot(vx, vy) / dt);
-      maxV = Math.max(maxV, Math.hypot(vx, vy));
-    }
-    const sub = Math.min(12, Math.max(1, Math.ceil(maxV / 1.5)));
-    for (let k = 0; k < sub; k++) {
-    for (const s of c.segs) {
-      const mx = (s.x - s.px) / sub, my = (s.y - s.py) / sub;
-      s.x += mx; s.y += my; s.px += mx; s.py += my;
-    }
-    for (let it = 0; it < (sub > 1 ? 2 : 4); it++) {
-      // Distancias fijas entre segmentos
-      for (let i = 0; i < 2; i++) {
-        const a = c.segs[i], b = c.segs[i + 1];
-        const dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1, k = (l - c.dist[i]) / l / 2;
-        a.x += dx * k; a.y += dy * k; b.x -= dx * k; b.y -= dy * k;
-      }
-      // Choque con la roca: cada segmento es un círculo; si toca, sale por la normal y pierde velocidad (rozamiento)
-      for (const s of c.segs) {
-        const rr = s.r * 0.75;
-        const n = this.normal(s.x, s.y, Math.ceil(rr));
-        if (!n) continue;
-        // Velocidad antes de sacarlo de la roca (para el rebote)
-        const vx0 = s.x - s.px, vy0 = s.y - s.py;
-        let pushed = false;
-        for (let i = 0; i < 6; i++) {
-          let hit = false;
-          for (let k = 0; k < 8 && !hit; k++) { const a = (k / 8) * Math.PI * 2; hit = this.solid(s.x + Math.cos(a) * rr, s.y + Math.sin(a) * rr); }
-          if (!hit) break;
-          s.x += n[0] * 0.5; s.y += n[1] * 0.5;
-          pushed = true;
-        }
-        if (pushed) {
-          // Rebota: lo que iba contra la roca sale hacia fuera (con pérdida) y lo que iba a lo largo roza
-          const vn = vx0 * n[0] + vy0 * n[1];
-          let vx = vx0, vy = vy0;
-          if (vn < 0) { vx -= (1 + CRITTER_BOUNCE) * vn * n[0]; vy -= (1 + CRITTER_BOUNCE) * vn * n[1]; }
-          const vt = vx * -n[1] + vy * n[0], vn2 = vx * n[0] + vy * n[1];
-          vx = n[0] * vn2 - n[1] * vt * CRITTER_SLIDE; vy = n[1] * vn2 + n[0] * vt * CRITTER_SLIDE;
-          s.px = s.x - vx; s.py = s.y - vy;
-        }
-        s.nx = n[0]; s.ny = n[1];
-      }
-    }
-    }
-    // Rozamiento estático: apoyada en la roca y yendo despacio, se queda quieta (si no, resbala sin fin por las cuestas)
-    for (const s of c.segs) {
-      const touching = !!this.normal(s.x, s.y, Math.ceil(s.r * 0.75) + 1);
-      if (touching && Math.hypot(s.x - s.px, s.y - s.py) / dt < 30) { s.px = s.x; s.py = s.y; }
-    }
-    // Quieto y apoyado: se da la vuelta y vuelve a andar
-    c.still = moving < 12 ? c.still + dt : 0;
-    if (c.still > 0.5) {
-      // Se agarra con la cabeza y el cuerpo, y el resto se recoloca en fila detrás de la cabeza (si no, un segmento
-      // que ha caído doblado se queda girado para siempre)
-      const saved = c.segs.map((s) => [s.x, s.y, s.nx, s.ny]);
-      const h = c.segs[0], m = c.segs[1];
-      let ok = this.updateNormal(h) && this.snap(h) && this.updateNormal(m);
-      if (ok) {
-        // Anda hacia donde ha quedado la cabeza
-        c.dir = (h.x - m.x) * -m.ny + (h.y - m.y) * m.nx >= 0 ? 1 : -1;
-        m.nx = h.nx; m.ny = h.ny;
-        ok = this.layBehind(c, 1) && this.layBehind(c, 2);
-      }
-      if (ok) {
-        for (const s of c.segs) { s.px = s.x; s.py = s.y; }
-        c.mode = 'crawl'; c.think = 0.6;
-      } else {
-        c.segs.forEach((s, i) => { [s.x, s.y, s.nx, s.ny] = saved[i]; });
-        c.still = 0;
-      }
-    }
-  }
-
-  /** En ragdoll, el cuerpo del jugador (su caja) la aparta y le pasa su velocidad: se la puede empujar y patear */
-  private pushOut(c: Critter, p: BodyState, pcx: number, pcy: number, dt: number) {
-    for (const s of c.segs) {
-      const rr = s.r * 0.75;
-      const qx = Math.max(pcx - 7, Math.min(pcx + 7, s.x)), qy = Math.max(pcy - 35, Math.min(pcy + 35, s.y));
-      let dx = s.x - qx, dy = s.y - qy, d = Math.hypot(dx, dy);
-      if (d >= rr) continue;
-      if (d < 1e-3) { dx = s.x >= pcx ? 1 : -1; dy = 0; d = 1; }   // el centro dentro de la caja: sale por el lado
-      const k = (rr - d) / d;
-      s.x += dx * k; s.y += dy * k;
-      // Hereda la velocidad del jugador (si va hacia ella), con un poco de pérdida
-      const vx = (s.x - s.px) / dt, vy = (s.y - s.py) / dt;
-      const nvx = Math.abs(p.vx) > Math.abs(vx) && p.vx * dx >= 0 ? p.vx * CRITTER_PUSH : vx;
-      const nvy = p.vy < vy && dy < 0 ? Math.min(p.vy, 0) * 0.5 - 20 : vy;
-      s.px = s.x - nvx * dt; s.py = s.y - nvy * dt;
-      c.still = 0;
-    }
+  /** El cuerpo del jugador empuja la bola: le pasa su velocidad */
+  private kick(c: Critter, p: BodyState, pcx: number, pcy: number) {
+    const qx = clamp(c.x, pcx - 7, pcx + 7), qy = clamp(c.y, pcy - 35, pcy + 35);
+    let dx = c.x - qx, dy = c.y - qy, d = Math.hypot(dx, dy);
+    if (d >= R || Math.hypot(p.vx, p.vy) < 5) return;
+    if (d < 1e-3) { dx = p.vx >= 0 ? 1 : -1; dy = 0; d = 1; }
+    if (p.vx * dx > 0 && Math.abs(c.vx) < Math.abs(p.vx) * CRITTER_PUSH) { c.vx = p.vx * CRITTER_PUSH; if (p.run && c.vy > -20) c.vy -= 45; }
+    if (dy < 0 && p.vy < c.vy) c.vy = p.vy;
+    const x = c.x + (dx / d) * (R - d), y = c.y + (dy / d) * (R - d);
+    if (!this.solid(x + Math.sign(dx) * (R - 1), y - 2)) { c.x = x; if (dy < 0) c.y = y; }
+    c.still = 0;
   }
 
   update(dt: number, viewX: number, viewY: number, viewW: number, viewH: number, p: BodyState) {
@@ -338,8 +403,7 @@ export class Critters {
       }
     }
     for (const c of [...this.list]) {
-      const h = c.segs[0];
-      if (Math.abs(h.x - (viewX + viewW / 2)) > viewW * 1.6 || Math.abs(h.y - (viewY + viewH / 2)) > viewH * 1.6) this.remove(c);
+      if (Math.abs(c.x - (viewX + viewW / 2)) > viewW * 1.6 || Math.abs(c.y - (viewY + viewH / 2)) > viewH * 1.6 || !this.world.isLoaded(c.x, c.y)) this.remove(c);
     }
     for (const k of [...this.cells]) {
       const [cx, cy] = k.split(',').map(Number);
@@ -350,70 +414,123 @@ export class Critters {
 
     const pcx = p.x, pcy = p.y - 35;
     for (const c of this.list) {
-      const h = c.segs[0];
-      // El jugador: si le pasa por encima deprisa, le da una patada (ragdoll); si se acerca muchísimo, huye
       let near = Infinity;
-      for (const s of c.segs) near = Math.min(near, Math.hypot(Math.max(0, Math.abs(s.x - pcx) - 7), Math.max(0, Math.abs(s.y - pcy) - 35)));
-      const pspeed = Math.hypot(p.vx, p.vy);
-      // Solo corriendo se las patea; andando o agachado se pasa sin tocarlas
-      const kicks = !!p.run && (p.crouch ?? 0) < 0.3;
-      if (near <= 1 && pspeed > 8 && c.mode === 'crawl' && kicks) {
-        // Choca con el cuerpo del jugador: sale empujada (más fuerte cuanto más deprisa va), un poco hacia arriba
-        this.toRagdoll(c, p.vx * CRITTER_PUSH, Math.min(p.vy, 0) * 0.5 - 30 - Math.abs(p.vx) * 0.35);
-      } else if (near < CRITTER_FLEE_DIST && c.mode === 'crawl') {
-        if (c.flee <= 0) {
-          // Hacia el lado de la superficie que le aleja del jugador
-          const tx = -h.ny, ty = h.nx;
-          const want = (tx * (h.x - pcx) + ty * (h.y - pcy)) >= 0 ? 1 : -1;
-          if (want !== c.dir) this.turn(c);
-          // En el techo, del susto a veces se suelta
-          if (h.ny > 0.6 && hash(this.seed, Math.floor(this.time * 3), c.segs.length) < CRITTER_CEILING_DROP) this.toRagdoll(c, 0, 20);
-        }
-        c.flee = 1.5;
+      for (const s of c.touch.parts) near = Math.min(near, Math.hypot(Math.max(0, Math.abs(s.x - pcx) - 7), Math.max(0, Math.abs(s.y - pcy) - 35)));
+      // Solo corriendo se las patea; andando o agachado se pasa sin tocarlas (la bola sí se empuja andando)
+      const low = (p.crouch ?? 0) >= 0.3;
+      if (near <= 1 && c.mode === 'crawl' && p.run && !low && Math.hypot(p.vx, p.vy) > 8) {
+        this.toBall(c, p.vx * CRITTER_PUSH * 1.2, Math.min(p.vy, 0) * 0.5 - 50);
+      } else if (c.mode === 'crawl') this.crawl(c, dt, near, pcx, pcy);
+      if (c.mode === 'ball') {
+        this.roll(c, dt);
+        if (!low) this.kick(c, p, pcx, pcy);
+        // Espera un rato quieta; con el jugador encima, no se abre
+        if (c.still > c.wait && near > CRITTER_FLEE_DIST && !this.open(c, p)) c.still = c.wait - 0.5;
+      } else if (c.mode === 'open' && (c.t += dt) >= OPEN) {
+        c.mode = 'crawl'; c.t = 0; c.curl = 0; c.think = 0.4; c.goal = c.speed = 0;
       }
+      this.pose(c);
+    }
+  }
 
-      if (c.mode === 'crawl') {
-        // Decisiones: andar hacia un lado o pararse un rato
-        c.flee -= dt; c.think -= dt;
-        if (c.flee > 0) c.speed = CRITTER_FLEE_SPEED;
-        else if (c.think <= 0) {
-          const r = Math.random();
-          c.speed = r < 0.3 ? 0 : CRITTER_SPEED * (0.7 + Math.random() * 0.6);
-          if (Math.random() < 0.35) this.turn(c);
-          c.think = 1.5 + Math.random() * 4;
-        }
-        let todo = c.speed * dt, ok = true;
-        while (todo > 0 && ok) { const st = Math.min(1, todo); ok = this.crawlStep(c, st); todo -= st; }
-        if (!ok) this.toRagdoll(c, -h.ny * c.dir * c.speed, h.nx * c.dir * c.speed);
-        c.phase += c.speed * dt * 0.9;
-        for (const s of c.segs) { s.px = s.x; s.py = s.y; }
+  private crawl(c: Critter, dt: number, near: number, pcx: number, pcy: number) {
+    const m = c.path[MID];
+    if (near < CRITTER_FLEE_DIST) {
+      if (c.flee <= 0) {
+        // Hacia el lado de la superficie que le aleja del jugador
+        const want = -m.ny * (m.x - pcx) + m.nx * (m.y - pcy) >= 0 ? 1 : -1;
+        if (want !== c.dir) this.flip(c);
+        // En el techo, del susto a veces se suelta
+        if (m.ny > 0.6 && hash(this.seed, Math.floor(this.time * 3), 3) < CRITTER_CEILING_DROP) { this.toBall(c, 0, 20); return; }
+      }
+      c.flee = 1.5;
+    }
+    c.flee -= dt; c.think -= dt;
+    if (c.flee > 0) c.goal = CRITTER_FLEE_SPEED;
+    else if (c.think <= 0) {
+      // Andar un buen trecho, pararse, y a veces darse la vuelta
+      const stop = c.goal > 0 && Math.random() < 0.5;
+      c.goal = stop ? 0 : CRITTER_SPEED * (0.8 + Math.random() * 0.6);
+      if (!stop && Math.random() < 0.25) this.flip(c);
+      c.think = stop ? 0.5 + Math.random() * 1.8 : 2 + Math.random() * 5;
+    }
+    c.speed += (c.goal - c.speed) * (1 - Math.exp(-dt / 0.14));
+    if (c.speed < 0.3 && c.goal === 0) c.speed = 0;
+    if (!this.advance(c, c.speed * dt)) this.flip(c);
+    c.walk += c.speed * dt;
+  }
+
+  // ── Dibujo ──
+  /** Pone una placa en su píxel. Se redondea lo que se aparta del centro del cuerpo, no su sitio en el mundo: así todas pasan de
+   *  píxel a la vez y no bailan entre ellas */
+  private put(c: Critter, p: Under, x: number, y: number, a: number) {
+    p.dx = hold(p.dx, x - c.x); p.dy = hold(p.dy, y - c.y);
+    p.sprite.position.set(c.ox + p.dx, c.oy + p.dy);
+    p.sprite.scale.x = c.dir;
+    p.sprite.rotation = a;
+    p.rot.apply();
+  }
+
+  private pose(c: Critter) {
+    const flat = c.mode !== 'ball';
+    // Al abrirse, primero se pone derecha y luego se estira
+    const u = c.mode === 'open' ? c.t / OPEN : 0;
+    const shut = c.mode === 'ball' ? smooth(c.curl) : c.mode === 'open' ? 1 - smooth((u - 0.4) / 0.6) : 0;
+    const mid = flat ? this.rest(c, 0, 6) : null, up = mid ? Math.atan2(mid.nx, -mid.ny) : 0;
+    if (c.mode === 'open') {
+      c.turn = up + (c.from - up) * (1 - smooth(u / 0.5));
+      const k = smooth(u * 2);
+      c.x += (mid!.x + mid!.nx * R - c.x) * k; c.y += (mid!.y + mid!.ny * R - c.y) * k;
+    } else if (c.mode === 'crawl') { c.x = mid!.x + mid!.nx * 7; c.y = mid!.y + mid!.ny * 7; }
+
+    const T = c.touch;
+    if (flat) this.chain(c);
+    c.ox = hold(c.ox, c.x); c.oy = hold(c.oy, c.y);
+    c.plates.forEach((p, i) => {
+      const d = PLATES[i];
+      let x = 0, y = 0, a = 0;
+      if (flat) {
+        x = p.x; y = p.y;
+        a = p.a;
       } else {
-        this.ragdoll(c, dt);
-        if (kicks) this.pushOut(c, p, pcx, pcy, dt);
+        // Las placas tal como estaban al enrollarse, girando con la bola
+        const w = c.turn - c.from, cs = Math.cos(w), sn = Math.sin(w);
+        x = c.x + p.rx * cs - p.ry * sn; y = c.y + p.rx * sn + p.ry * cs; a = p.a + w;
       }
+      if (shut > 0) {
+        const b = c.turn + c.dir * WRAP[i], out = R + 0.5 - d.h;
+        x += (c.x + Math.sin(b) * out - x) * shut; y += (c.y - Math.cos(b) * out - y) * shut;
+        a += (b - a) * shut;
+      }
+      p.x = x; p.y = y;
+      this.put(c, p, x, y, a);
+      const t = T.parts[i];
+      if (shut > 0.5) { t.x = c.x; t.y = c.y; t.r = R; } else { t.x = x + Math.sin(a) * d.h * 0.45; t.y = y - Math.cos(a) * d.h * 0.45; t.r = d.h * 0.5; }
+    });
+    c.unders.forEach((u, i) => {
+      const last = i === PLATES.length - 1, p = c.plates[i], q = c.plates[last ? i : i + 1];
+      u.sprite.visible = !last || shut > 0.6;
+      if (!u.sprite.visible) return;
+      const b = c.turn + c.dir * (WRAP[i] + Math.PI / 7), out = R - PLATES[UNDER[i]].h;
+      let x = (p.x + q.x) / 2, y = (p.y + q.y) / 2, a = (p.sprite.rotation + q.sprite.rotation) / 2;
+      x += (c.x + Math.sin(b) * out - x) * shut; y += (c.y - Math.cos(b) * out - y) * shut; a += (b - a) * shut;
+      this.put(c, u, x, y, a);
+    });
+    T.x = c.x; T.y = c.y;
+    if (c.mode === 'crawl') { T.vx = -mid!.ny * c.dir * c.speed; T.vy = mid!.nx * c.dir * c.speed; } else { T.vx = c.vx; T.vy = c.vy; }
 
-      // Dibujo. Andando: las patas hacia la superficie (el giro sale de su normal, da igual hacia dónde ande).
-      // En ragdoll: cada segmento mira de su vecino de atrás al de delante.
-      for (let i = 0; i < 3; i++) {
-        const s = c.segs[i];
-        let goal: number;
-        if (c.mode === 'crawl') goal = Math.atan2(s.nx, -s.ny);
-        else {
-          const a = c.segs[Math.max(0, i - 1)], b = c.segs[Math.min(2, i + 1)];
-          let fx = a.x - b.x, fy = a.y - b.y;
-          if (i === 0) { fx = s.x - c.segs[1].x; fy = s.y - c.segs[1].y; }
-          goal = Math.atan2(fy * c.dir, fx * c.dir);
-        }
-        let d = goal - s.angle;
-        d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2;
-        s.angle += d * (1 - Math.exp(-dt / 0.05));
-        // Al andar, cada segmento sube y baja un poco con las patas (desfasados)
-        const bob = c.mode === 'crawl' && c.speed > 0 ? Math.round(Math.max(0, Math.sin(c.phase + i * 2.1)) * 0.9) : 0;
-        s.sprite.position.set(Math.round(s.x + s.nx * bob), Math.round(s.y + s.ny * bob));
-        s.sprite.scale.x = c.dir;
-        s.sprite.rotation = s.angle;
-        s.rot.apply();
-      }
+    for (const f of c.feet) {
+      f.sprite.visible = shut < 0.1;
+      if (!f.sprite.visible) continue;
+      // Tres cuartos del ciclo apoyada (se queda atrás según avanza el cuerpo) y uno en el aire, volviendo hacia delante
+      const k = c.walk / CYCLE + 1 - f.phase, q = k - Math.floor(k), swing = q > 0.75;
+      const s = c.plates[f.plate].s + (f.far ? 1.5 : 0) + (swing ? -2.25 + (q - 0.75) * 18 : 2.25 - q * 6);
+      const g = this.spot(c, s), l = Math.hypot(g.nx, g.ny) || 1, lift = swing ? 1.5 : 0.5;
+      f.sprite.position.set(Math.floor(g.x + (g.nx / l) * lift), Math.floor(g.y + (g.ny / l) * lift));
+      // Dos píxeles, a lo largo de la pata
+      const tall = Math.abs(g.ny) > Math.abs(g.nx);
+      f.sprite.scale.set(tall ? 1 : 2, tall ? 2 : 1);
+      if (tall ? g.ny < 0 : g.nx < 0) f.sprite.position[tall ? 'y' : 'x'] -= 1;
     }
   }
 }

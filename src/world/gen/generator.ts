@@ -3,12 +3,12 @@ import { Surface } from './surface';
 import { Caves } from './caves';
 import { Badlands } from './badlands';
 import { Buildings, type Building } from './buildings';
-import type { Poi } from './mountains';
-import { S, N, PADDING, FIELD_SIZE, FIELD_RANGE, lerp2, blur, cleanup, removeSpecks } from './field';
+import { Mountains, type Poi } from './mountains';
+import { S, N, PADDING, FIELD_SIZE, FIELD_RANGE, lerp2, blur, cleanup, trimSlivers, removeSpecks } from './field';
 import {
   CHUNK_SIZE, SURFACE_BG_MARGIN, CAVE_SMOOTH_PASSES, CAVE_NOISE_AMPLITUDE, CAVE_NOISE_FREQUENCY, WALL_DETAIL_AMPLITUDE,
   WALL_DETAIL_FREQUENCY, SMOOTH_PASSES, SAND_FREQUENCY, SAND_AMOUNT, MOSS_FREQUENCY, MOSS_AMOUNT, MOSS_MIN_DEPTH,
-  BADLANDS_FORM_BELOW, BADLANDS_SLAB_SLOPE, BADLANDS_SLAB_MIN,
+  MOUNTAIN_ROOF, BADLANDS_FORM_BELOW, BADLANDS_SLAB_SLOPE, BADLANDS_SLAB_MIN,
 } from '../../config';
 
 export { FIELD_SIZE, FIELD_RANGE } from './field';
@@ -105,6 +105,7 @@ export class WorldGenerator {
     // Campo final: roca por debajo de la superficie, salvo donde hay cueva
     const F: Float32Array = new Float32Array(N * N);
     const mountain = this.surface.mountains.distance(x0, y0), mCol = new Uint8Array(N);
+    const mouths = mountain ? this.surface.mountains.near(x0 - 700, x0 + N * S + 700).flatMap((m) => m.mouths) : [];
     const BG = new Float32Array(N * N);
     const hAll = new Float32Array(N);
     // Badlands, pasada 1: la formación (fondo) y, por columna, dónde empieza cada tramo de roca por arriba (su cara
@@ -149,7 +150,7 @@ export class WorldGenerator {
 
     for (let i = 0; i < N; i++) {
       const x = x0 + i * S;
-      const h = hAll[i];
+      const h = hAll[i], foot = mCol[i] ? (1 - this.surface.mountains.weight(x)) * 200 : 0;
       for (let j = 0; j < N; j++) {
         const y = y0 + j * S, k = j * N + i, depth = mCol[i] ? mountain![k] : y - h;
         let slabD = 99;
@@ -165,6 +166,8 @@ export class WorldGenerator {
             this.surface.detailNoise.noise2(x * WALL_DETAIL_FREQUENCY, y * WALL_DETAIL_FREQUENCY)
             + 0.5 * this.surface.detailNoise.noise2(x * WALL_DETAIL_FREQUENCY * 2.3 + 77, y * WALL_DETAIL_FREQUENCY * 2.3));
         }
+        // En la montaña las cuevas dejan siempre un techo, salvo en sus bocas
+        if (mCol[i] && depth > 0 && a > depth - MOUNTAIN_ROOF) a = Math.min(a, depth - MOUNTAIN_ROOF + foot + 60 * Mountains.openAt(mouths, x, y));
         F[k] = Math.min(Math.max(-depth, a), slabD);
       }
     }
@@ -174,7 +177,8 @@ export class WorldGenerator {
     for (let p = 0; p < SMOOTH_PASSES; p++) blur(F, tmp, N);
 
     // ── Pasada 3: limpieza ──
-    cleanup(F, N, hAll, y0);
+    if (mountain) trimSlivers(F, N, (k) => mCol[k % N] === 1 && BG[k] <= 0);
+    cleanup(F, N, hAll, y0, (k) => !mCol[k % N] || BG[k] > 0);   // (en la montaña, solo las losas de sus formaciones van sueltas a propósito)
 
     // Recortar el centro (más una muestra para encajar con el chunk vecino)
     const K = FIELD_SIZE;

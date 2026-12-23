@@ -1,7 +1,7 @@
 import { Container, Filter, GlProgram, Rectangle, Renderer, RenderTexture, Sprite, UniformGroup, defaultFilterVert } from 'pixi.js';
 import { SPRITE_LIGHT_FRAGMENT } from './shaders/sprite';
 import { World } from '../world/world';
-import { SPRITE_RELIEF, PLANT_SSS, GLOW_PROP_MIN, CRITTER_DOME } from '../config';
+import { SPRITE_RELIEF, PLANT_SSS, GLOW_PROP_MIN, CRITTER_DOME, CRITTER_PLATE_RELIEF, CRITTER_SHELL, GLOW_BOUNCE } from '../config';
 
 // Capas de sprites. Todo lo que no es terreno (personaje, props, bichos, polvo) va en una capa con su material; cada
 // capa se ilumina con el mismo filtro (shaders/sprite.ts) y la misma luz que el terreno, cambiando solo el material.
@@ -15,6 +15,9 @@ export interface Material {
   buried?: boolean;        // props: plantados en el terreno, que los tapa con un corte limpio
   dome?: number;           // relieve de cúpula (bichos con caparazón)
   domeR?: number;
+  shell?: number;          // caparazón pulido: cuánto refleja las luces
+  bounce?: number;         // cuánto rebota en él la luz de setas y musgo
+  contrast?: number;       // dibujos muy oscuros: cuánto se exagera su brillo al sacar el relieve
 }
 
 export const MATERIALS = {
@@ -23,7 +26,9 @@ export const MATERIALS = {
   plant: { relief: 1, sss: PLANT_SSS, buried: true },
   matte: { relief: 0.35, buried: true },                     // hierba seca y demás cosas secas y finas: ni brillan ni dejan pasar la luz
   glow: { relief: 1, emissive: GLOW_PROP_MIN, buried: true },
-  critter: { relief: 1, dome: CRITTER_DOME, domeR: 2 },
+  smoke: { relief: 0, buried: true },
+  critter: { relief: 1, dome: CRITTER_DOME, domeR: 3, contrast: CRITTER_PLATE_RELIEF, shell: CRITTER_SHELL, bounce: GLOW_BOUNCE },
+  beetle: { relief: 1, dome: CRITTER_DOME, domeR: 3, bounce: GLOW_BOUNCE },
 } satisfies Record<string, Material>;
 
 interface Layer {
@@ -69,6 +74,9 @@ export class SpriteLayers {
       uDome: { value: m.dome ?? 0, type: 'f32' },
       uBury: { value: m.buried ? 1 : 0, type: 'f32' },
       uDomeR: { value: m.domeR ?? 2, type: 'f32' },
+      uShell: { value: m.shell ?? 0, type: 'f32' },
+      uBounce: { value: m.bounce ?? 0, type: 'f32' },
+      uContrast: { value: m.contrast ?? 1, type: 'f32' },
     });
   }
 

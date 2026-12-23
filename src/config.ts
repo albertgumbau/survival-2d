@@ -163,8 +163,13 @@ export const SAND_FREQUENCY = 0.006;          // tamaño de los parches: más al
 export const MOSS_FREQUENCY = 0.0035;         // tamaño de las zonas: más alto = zonas más pequeñas y más numerosas
 export const MOSS_AMOUNT = 0.22;              // cuánto terreno bajo tierra es bioma de musgo (0..1)
 export const MOSS_MIN_DEPTH = 60;             // solo por debajo de tantos píxeles bajo la superficie
-export const GLOW_PROP_MIN = 0.45;            // props que brillan (setas): reciben luz como el resto, pero nunca bajan de este brillo
-export const MOSS_GLOW = 0.35;                // brillo propio del musgo (se ve algo aunque no le dé la luz)
+export const GLOW_PROP_MIN = 1.0;             // props que brillan (setas): su dibujo se ve siempre así de encendido (1 = tal cual está pintado), les dé la luz o no
+export const MOSS_GLOW = 0.62;                // brillo propio del musgo (1 = tal cual está pintado)
+export const MOSS_LIGHT = 0.55;               // la luz que da el musgo a lo que tiene cerca (pared del fondo, roca, personaje y bichos)
+export const MOSS_LIGHT_REACH = 11;           // hasta dónde llega: a tantos píxeles queda un tercio
+export const MOSS_LIGHT_COLOR = [1.0, 0.72, 0.2];
+export const MOSS_HAZE = 0.2;                 // halo en el aire junto al musgo (0 = nada)...
+export const GLOW_HAZE = 0.2;                 // ...y alrededor de las setas
 export const MOSS_DEPTH = 5;                  // grosor de la capa de musgo en los suelos (en techos y paredes, algo menos)
 export const SAND_AMOUNT = 0.3;               // cuánta arena hay: 0 = nada, 0.5 = la mitad del terreno, 1 = todo
 export const SAND_GRIT = 0.35;                // lo granulado que es el borde arena-roca: 0 = borde liso, más alto = más ancho y ruidoso
@@ -181,6 +186,7 @@ export const FILL_SMALL_HOLES = 1920;         // huecos cerrados con menos píxe
 
 // ── Mapa alejado ─────────────────────────────────────────
 export const MAP_KEY = 'KeyJ';              // mapa alejado con cámara libre (WASD); al salir vuelve al personaje
+export const TELEPORT_KEY = 'KeyT';         // en el mapa: aparecer en la marca del centro
 export const MAP_HOLD_TO_VIEW = false;      // false = pulsar para activar/desactivar, true = solo mientras la mantienes
 export const MAP_ZOOM = 2;                  // cuántas veces más lejos (2 o 4; 4 ya carga bastante)
 export const MAP_CHUNKS_PER_FRAME = 6;      // chunks que se generan por frame en el mapa (más = carga más rápido)
@@ -201,6 +207,7 @@ export const PLAYER_HEIGHT = 70;
 export const PLAYER_CROUCH_MIN = 48;          // agachado del todo: solo si el techo lo pide (el agachado se adapta al hueco)
 export const PLAYER_CROUCH_HEIGHT = 58;      // altura de la caja agachado: pasa por túneles de ese alto (los de menos de PLAYER_HEIGHT los pasa solo agachado)
 export const RUN_SPEED_MULT = 1.9;            // velocidad al correr (multiplica a PLAYER_SPEED)
+export const PLAYER_TUCK_FEET = 16;           // encogido en el aire, de lo que mengua (hasta PLAYER_CROUCH_MIN), lo que suben los pies; el resto lo baja la cabeza
 export const PLAYER_CROUCH_SPEED = 0.6;       // velocidad al ir agachado (multiplica a PLAYER_SPEED)
 export const SLOPE_SLOWDOWN = 0.6;            // cuánto frena una cuesta: a pendiente 1.0 (45°) pierde esta fracción de la velocidad
 export const SLOPE_SPEED_MIN = 0.45;          // la velocidad nunca baja de esta fracción por la cuesta
@@ -374,7 +381,7 @@ export const PROPS: {
   { name: 'dry_grass', weight: 2, maxSlope: 0.8, tilt: 1, sink: 2, sway: 3, bend: true, material: 'matte', small: true, floor: true, wavy: true, clump: 3 },
   { name: 'rock', weight: 2.5, maxSlope: 1.4, tilt: 1, sink: 3, sway: 0 },
   { name: 'tall_rock', weight: 1.5, maxSlope: 1.1, tilt: 1, sink: 3, sway: 0 },
-  { name: 'glowing_mushrooms', weight: 1, maxSlope: 99, tilt: 1, sink: 2, sway: 0, bend: true, cave: true, glow: { color: 0xffd860, radius: 48, intensity: 1.1 } },
+  { name: 'glowing_mushrooms', weight: 1, maxSlope: 99, tilt: 1, sink: 2, sway: 0, bend: true, cave: true, glow: { color: 0xffd060, radius: 60, intensity: 1.15 } },
 ];
 
 // ── Agua (charcos en la superficie) ──
@@ -440,14 +447,40 @@ export const CRITTER_SPEED = 9;               // velocidad andando (píxeles por
 export const CRITTER_FLEE_SPEED = 26;         // velocidad apartándose del jugador
 export const CRITTER_FLEE_DIST = 22;          // a qué distancia del jugador se aparta
 export const CRITTER_CEILING_DROP = 0.35;     // en el techo, probabilidad de soltarse del susto
-export const CRITTER_GRAVITY = 700;           // gravedad en ragdoll
-export const CRITTER_BOUNCE = 0.45;           // lo que rebotan contra la roca (0 = nada, 1 = sin perder nada)
-export const CRITTER_SLIDE = 0.7;             // lo que conservan resbalando a lo largo de la roca al chocar
-export const CRITTER_HIT_LIFT = 180;          // al pegarles, lo que salen hacia arriba (vuelan un poco)
+export const CRITTER_GRAVITY = 700;           // gravedad hechas una bola
+export const CRITTER_BOUNCE = 0.35;           // lo que bota la bola contra la roca (0 = nada, 1 = sin perder nada)
+export const CRITTER_ROLL_DRAG = 34;          // lo que frena la bola al rodar (px/s²; más bajo = rueda más lejos)
+export const CRITTER_BALL_TIME = [1.2, 2.6];  // cuánto espera quieta antes de abrirse (s, de mínimo a máximo)
+export const CRITTER_HIT_LIFT = 95;           // al pegarles, lo que saltan hacia arriba antes de rodar
 export const CRITTER_CEILING_SPAWN = 0.6;     // probabilidad de aparecer en el techo (si no, en el suelo)
 export const CRITTER_PUSH = 1.1;              // cuánto de la velocidad del jugador les pasa al chocar (empujones y patadas)
 export const CRITTER_DOME = 2.0;              // relieve de cúpula del caparazón con la luz (0 = plano)
+export const CRITTER_PLATE_RELIEF = 5;        // y de cada placa: cuánto se hunden las juntas (su dibujo es tan oscuro que sin esto no se notan; 1 = nada)
+export const CRITTER_SHELL = 0.9;             // cuánto refleja la luz el caparazón (0 = mate)
+export const GLOW_BOUNCE = 1.1;               // la luz amarilla de setas y musgo que rebota en los bichos (0 = nada)...
+export const GLOW_BOUNCE_REACH = 26;          // ...y hasta dónde les llega la del musgo (a tantos píxeles queda un tercio)
+export const CRITTER_PLATE_ARCH = 0.45;       // lo abombada que es cada placa por separado (0 = lisa)
+export const CRITTER_FEET_COLOR = [0xe0d8d4, 0x8c8480];   // patas: las de este lado y las del otro
 export const CRITTER_CAVE_DEPTH = 50;         // solo aparecen en cuevas: al menos esto por debajo de la superficie
+
+// ── Criaturas: coleópteros ──
+// Vuelan por la superficie, se posan en sitios llanos, andan a arreones y echan a volar otra vez (o si te acercas).
+export const BEETLE_CELL = 1000;               // la superficie se divide en tramos; como mucho un coleóptero por tramo
+export const BEETLE_CHANCE = 0.275;            // probabilidad de que un tramo tenga uno
+export const BEETLE_MAX = 4;                   // cuántos a la vez como mucho
+export const BEETLE_FLY_SPEED = 95;            // velocidad volando (px/s)
+export const BEETLE_ALTITUDE = [50, 135];      // a qué altura sobre el suelo vuela (px)
+export const BEETLE_FLY_TIME = [6, 15];        // cuánto vuela antes de buscar dónde posarse (s)
+export const BEETLE_GROUND_TIME = [5, 12];     // cuánto se queda en el suelo (s)
+export const BEETLE_WALK_SPEED = 62;           // velocidad en los arreones andando (px/s)
+export const BEETLE_WING_HZ = 23;              // aleteos por segundo (con el borrón parecen muchos más)
+export const BEETLE_WING_SWING = 0.42;         // amplitud del aleteo volando (radianes a cada lado)
+export const BEETLE_WING_ALPHA = 0.6;          // lo opacas que son las alas plegadas (1 = nada transparentes)
+export const BEETLE_WING_BLUR = 0.26;          // y batiendo
+export const BEETLE_WOBBLE = 1;                // vaivén lento del cuerpo al flotar en el aire (0 = nada)
+export const BEETLE_ACCEL = 170;               // lo que acelera, frena y gira volando (px/s²; bajo = pesado)
+export const BEETLE_OUCH = 1;                  // lo exagerado que es el latigazo cuando le pegan (0 = solo retrocede)
+export const BEETLE_SCARE = 34;                // a qué distancia del jugador echa a volar (corriendo, casi el doble)
 
 // ── Bioma de pantano (superficie) ──
 // Zonas llanas y algo hundidas: en cada tramo, un lago grande e irregular o un charco pequeño, y todo cubierto de hierba.
@@ -463,15 +496,21 @@ export const SWAMP_PUDDLE_DEPTH = [5, 9];
 export const POOL_BOTTOM_NOISE = 0.4;         // fondo irregular de las cubetas (0 = plano)
 
 // ── Polvo al andar ──
-// Hilos finos de humo que se levantan del suelo en cada pisada, se retuercen al subir y se desvanecen hacia arriba
-export const DUST_MAX = 40;                   // hilos como mucho (se reutilizan)
-export const DUST_PER_STEP = 4;               // cuántos salen por pisada (más al correr)
-export const DUST_LIFE = 0.9;                 // lo que dura cada uno (segundos)
-export const DUST_HEIGHT = 16;                // lo alto que llega (píxeles)
-export const DUST_CURL = 2.8;                 // lo que se retuerce (píxeles a cada lado)
-export const DUST_OPACITY = 0.95;             // opacidad abajo del todo (arriba se desvanece)
-export const DUST_COLOR = 0x8c6a4e;           // polvo de tierra
-export const DUST_SAND_COLOR = 0xc4a47c;      // polvo de arena
+// Humo simulado (un fluido 2D, ver fx/dust.ts): sale en cada pisada, en los golpes y donde el jetpack toca el suelo
+export const DUST_AMOUNT = 240;                // cuánto sale
+export const DUST_STEP = 0.55;                 // tamaño del polvo de las pisadas (1 = como el de un puñetazo o el jetpack)
+export const DUST_LAND = 0.7;                    // polvo al caer de alto (0 = nada). Empieza en HARD_LAND_VY y crece con el golpe
+export const DUST_FADE = 0.9;                 // lo que tarda en deshacerse (segundos)
+export const DUST_KICK = 85;                  // con qué fuerza sale disparado (px/s)
+export const DUST_RISE = 130;                 // lo que sube solo (px/s²)
+export const DUST_CURL = 16;                  // lo que se riza en remolinos (0 = nada)
+export const DUST_TURBULENCE = 170;           // lo que lo tuerce el aire, para que no salga siempre igual (0 = nada)
+export const DUST_TONES = 4;                  // en cuántos tonos se pinta (entre ellos, tramado)
+export const DUST_TINT = 0.2;                  // cuánto color le quita a lo que se ve a través (0 = nada)
+export const DUST_DRAG = 0.22;                // cuánto lo arrastran los cuerpos que lo cruzan (0..1)
+export const DUST_OPACITY = 0.44;             // opacidad como mucho
+export const DUST_COLOR = 0x4a3026;           // polvo de tierra
+export const DUST_SAND_COLOR = 0x7a5c40;      // polvo de arena
 
 // ── Huellas en la arena (solo visual) ──
 export const PRINT_MAX = 16;                  // huellas a la vez
@@ -499,6 +538,14 @@ export const JET_HEAT_REACH = 100;            // hasta dónde llega el cono si n
 export const JET_HEAT_STRENGTH = 1.6;         // lo que deforma (píxeles de juego)
 export const JET_HEAT_WAVE = 7;               // separación entre ondas (píxeles de juego)
 export const JET_HEAT_SPEED = 5;              // ondas por segundo que bajan
+export const JET_FILL = 0.09;                 // lo que aclara el chorro lo que tiene detrás, para que se vea (0 = solo la onda)
+export const JET_FILL_LENGTH = 0.55;          // hasta qué parte del chorro llega ese velo (1 = igual de largo que la distorsión)
+export const JET_FADE = 0.45;                 // al apagarlo, lo que tarda en desvanecerse (segundos)
+export const JET_TONES = 2;                   // en cuántos tonos se degrada hacia la punta (menos = más se nota el tramado)
+export const JET_TRAIL_TIME = 0.7;            // lo que dura cada trozo del chorro (segundos): más = más largo
+export const JET_TRAIL_SPEED = 260;           // con qué velocidad sale (px/s)
+export const JET_TRAIL_FOLLOW = 0.09;         // al darse la vuelta, lo que tarda el chorro en pasar al otro lado (segundos)
+export const JET_TRAIL_DRAG = 2.5;            // lo que se frena en el aire (más = se queda antes donde salió)
 export const JET_WATER_PUSH = 1500;           // lo que el chorro empuja el agua hacia abajo (las ondas salen solas)
 export const JET_SMOKE_RATE = 0.07;           // cada cuánto sale humo donde el chorro toca el suelo (segundos)
 
@@ -511,19 +558,20 @@ export const RAGDOLL_HIT = 500;               // fuerza a partir de la que el go
 export const RAGDOLL_HIT_HEAD = 0.7;          // parte de la velocidad de caída que cuenta si da con la cabeza...
 export const RAGDOLL_HIT_BODY = 0.5;          // ...o con el resto del cuerpo
 export const RAGDOLL_TIME = 1.6;               // segundos tirado en el suelo (sin control)
-// Levantarse, por fases (segundos): A recoge manos y rodillas, B empuja a cuatro patas, C pasa el peso a los pies,
-// y luego se estira de agachado a de pie
-export const GU_A = 0.5;
-export const GU_B = 0.55;
-export const GU_C = 0.5;
-export const GU_STAND = 0.6;
+// Levantarse, paso a paso (segundos): una mano, la otra, una rodilla, la otra, un pie delante, y empujar hasta quedar agachado.
+// Luego se estira de agachado a de pie. Si a algo le cuesta llegar, el paso se alarga
+export const GU_STEPS = [0.3, 0.27, 0.27, 0.3, 0.42, 0.4];
+export const GU_STAND = 0.5;
 export const GU_BLEND = 0.15;                  // paso de la última pose física a la animación normal
 export const GU_SOFT = 0.12;                   // fuerza con la que cada punto va a su pose (por iteración; bajo = más blando)
 export const GU_DAMP = 0.86;                   // velocidad que conserva cada fotograma al levantarse (bajo = sin rebotes)
-export const RAGDOLL_GETUP = GU_A + GU_B + GU_C + GU_STAND;   // tiempo total sin control mientras se levanta
+export const GU_EASE = 0.09;                   // lo suave que pasa el cuerpo de una postura a otra (s)
+export const GU_HOLD = 0.6;                    // lo clavado que se queda lo que apoya
+export const RAGDOLL_GETUP = GU_STEPS.reduce((a, b) => a + b) + GU_STAND;   // tiempo sin control mientras se levanta
 export const RAGDOLL_MAX = 7;                  // si no para de rodar, se levanta igualmente a los tantos segundos
 export const RAGDOLL_RECOVER = 0.25;           // al levantarse, el control vuelve poco a poco en tantos segundos
 export const RAGDOLL_GRAVITY = 900;
+export const RAGDOLL_THUD = 180;              // tumbado: golpes contra el suelo más fuertes que esto (px/s) levantan polvo
 export const RAGDOLL_BOUNCE = 0.25;            // rebote al chocar con la roca
 export const RAGDOLL_FRICTION = 0.75;          // rozamiento con la roca (0 = hielo, 1 = se pega)
 
@@ -557,6 +605,9 @@ export const MOUNTAIN_HALF = [1000, 1550];    // media anchura (px; menos de 0.2
 export const MOUNTAIN_HEIGHT = [750, 1350];   // altura del pico sobre el terreno (px)
 export const MOUNTAIN_OVERHANG = 24;          // cuánto entran y salen las paredes (px; 0 = sin salientes)
 export const MOUNTAIN_TUNNEL = [46, 54];       // semialtura de sus túneles (mín, máx)
+export const MOUNTAIN_ROOF = 24;              // roca que queda siempre sobre sus cuevas, salvo en las bocas (px): sin esto se abren zanjas y quedan trozos sueltos
+export const MOUNTAIN_MOUTH_MAX = 84;         // una boca se abre en menos de tantos px; donde la ladera es más tendida, no hay boca
+export const MOUNTAIN_TIP = 26;               // lo que puede asomar una punta estrecha sobre la roca de alrededor (px)
 export const MOUNTAIN_FORMS = 3;              // zonas con formaciones (arcos y pilares) por montaña, como mucho (0 = ninguna)
 export const MOUNTAIN_FORM_HEIGHT = 0.72;     // lo altas que son, respecto a las de los badlands
 export const MOUNTAIN_CLEAR = 700;            // no hay montañas a menos de tantos px del inicio

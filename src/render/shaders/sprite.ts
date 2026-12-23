@@ -1,5 +1,5 @@
-import { HEADER, LIB, EDGE, FLASH, LIGHT } from './common';
-import { SSS_TINT } from '../../config';
+import { HEADER, LIB, EDGE, FLASH, LIGHT, SHADOWED_LIGHTS } from './common';
+import { SSS_TINT, MOSS_LIGHT_COLOR, GLOW_BOUNCE_REACH } from '../../config';
 
 // Luz de los sprites (personaje, props, bichos, polvo). Cada capa de sprites se pinta en su imagen y este filtro la
 // ilumina píxel a píxel con la misma luz que el terreno. El sprite mira a la cámara; su relieve sale de su dibujo.
@@ -16,11 +16,14 @@ uniform float uZoom;
 uniform vec4 uFine;             // el personaje, a la finura de la pantalla: píxeles de la imagen por píxel de juego (1 = lo normal) y dónde cae su cuadrícula
 // Material de la capa
 uniform float uRelief;          // relieve del dibujo (0 = plano, 1 = normal)
-uniform float uEmissive;        // brillo propio mínimo (setas): reciben luz como todo, pero nunca bajan de esto
+uniform float uEmissive;        // brillo propio mínimo (setas): el dibujo nunca se ve menos encendido que esto
 uniform float uSSS;             // subsurface scattering (plantas): cuánta luz las atraviesa
 uniform float uHighlightOnly;   // 1 = las normales solo añaden brillos (el personaje)
 uniform float uDome;            // > 0 = relieve de cúpula (criaturas): la altura es la opacidad media en un radio
 uniform float uBury;            // 1 = prop: lo tapa el terreno con un corte limpio
+uniform float uContrast;        // cuánto se exagera el brillo del dibujo al sacar su relieve (dibujos muy oscuros)
+uniform float uShell;           // > 0 = caparazón pulido: refleja las luces, con un tornasol
+uniform float uBounce;          // cuánto rebota en él la luz de setas y musgo (bichos)
 uniform float uDomeR;           // separación entre anillos de esa media
 const vec3 SSS_TINT = vec3(${SSS_TINT.map((v) => v.toFixed(3)).join(', ')});
 out vec4 fragColor;
@@ -32,7 +35,7 @@ ${LIGHT}
 float sprH(vec2 uv) {
   vec4 t = texture(uTexture, uv);
   float l = dot(t.rgb, vec3(0.299, 0.587, 0.114)) / max(t.a, 1e-3);
-  return t.a * (0.55 + 0.45 * l);
+  return t.a * (0.55 + 0.45 * min(l * uContrast, 1.0));
 }
 // La luz que llega a un píxel de sprite con la normal N (isFlat = como de cara a la cámara, sin normal).
 // through = la luz que llega sin mirar la normal (la que atraviesa las plantas).
@@ -50,6 +53,58 @@ vec3 spriteLight(vec3 N, bool isFlat, vec2 w, vec4 lm, vec4 s0, vec4 s1, out vec
     }
   }
   return light;
+}
+
+// Caparazón: lo que refleja cada luz hacia la cámara. Un brillo pequeño y duro donde el reflejo apunta a la luz, y otro ancho y
+// tenue alrededor. No depende del color del dibujo: un caparazón oscuro brilla igual
+float gloss(vec3 R, vec3 L) {
+  float s = max(dot(R, L), 0.0);
+  return pow(s, 14.0) + 0.22 * pow(s, 3.0);
+}
+vec3 shellLight(vec3 N, vec2 w, vec4 lm, vec4 s0, vec4 s1) {
+  vec3 R = vec3(2.0 * N.z * N.xy, 2.0 * N.z * N.z - 1.0);
+  vec3 l = uSunColor * lm.r * gloss(R, uSunDir) + (uAmbient * lm.g + uCaveLight * max(1.0 - lm.g, 0.0)) * 0.5 * max(-R.y, 0.0);
+  for (int i = 0; i < MAX_LIGHTS; i++) {
+    if (float(i) >= uLightCount) break;
+    vec4 P = uLights[i];
+    vec2 d = P.xy - w;
+    float dist = length(d);
+    if (dist >= P.z) continue;
+    float k = pow(1.0 - dist / P.z, 2.0) * P.w * (i < 4 ? s0[i] : i < ${SHADOWED_LIGHTS} ? s1[i - 4] : 1.0);
+    l += uLightColors[i].rgb * k * gloss(R, normalize(vec3(d, P.z * 0.25)));
+  }
+  if (uFlash.w > 0.5) {
+    vec2 d = w - uFlash.xy;
+    float L = length(d);
+    if (L < uFlashCone.x) l += (lm.b * flashBeam(w) + max(lm.b, step(L, 20.0)) * flashSpill(w) * 1.5) * gloss(R, normalize(vec3(-d, L * 0.3)));
+  }
+  // Tornasol: el color del reflejo cambia según lo inclinada que esté la placa (la capa fina del caparazón)
+  vec3 film = 0.6 + 0.4 * cos(6.2832 * (N.z * 1.3 + vec3(0.0, 0.33, 0.62)));
+  // y algo frío: refleja la luz tal cual, sin teñirla del marrón del bicho
+  return mix(l, vec3(dot(l, vec3(0.3, 0.5, 0.2))), 0.6) * mix(vec3(1.0), film, 0.5) * vec3(0.88, 1.0, 1.12);
+}
+
+// La luz amarilla de setas y musgo que rebota en un bicho: le da de lado, por donde está, y saca un brillo de su color
+vec3 glowBounce(vec3 N, vec3 shellN, vec2 w, vec4 s0, vec4 s1) {
+  vec3 R = vec3(2.0 * shellN.z * shellN.xy, 2.0 * shellN.z * shellN.z - 1.0), l = vec3(0.0);
+  for (int i = 0; i < MAX_LIGHTS; i++) {
+    if (float(i) >= uLightCount) break;
+    if (uLightColors[i].a < 0.5) continue;
+    vec4 P = uLights[i];
+    vec2 d = P.xy - w;
+    float dist = length(d);
+    if (dist >= P.z) continue;
+    vec3 L = normalize(vec3(d, P.z * 0.25));
+    l += uLightColors[i].rgb * (1.0 - dist / P.z) * P.w * (i < 4 ? s0[i] : i < ${SHADOWED_LIGHTS} ? s1[i - 4] : 1.0) * (gloss(R, L) + 0.3 * max(dot(N, L), 0.0));
+  }
+  vec4 o = occAt(w);
+  if (o.a < 0.998 && o.a > 0.9 && decodeField(o.g) > 32.0) {
+    // El musgo cubre la roca: la luz viene del borde más cercano
+    vec2 g = vec2(occ(w + vec2(4.0, 0.0)) - occ(w - vec2(4.0, 0.0)), occ(w + vec2(0.0, 4.0)) - occ(w - vec2(0.0, 4.0)));
+    vec3 L = normalize(vec3(-g / max(length(g), 0.5), 0.45));
+    l += vec3(${MOSS_LIGHT_COLOR.map((v) => v.toFixed(2)).join(', ')}) * (clamp((1.0 - o.a) * 12.5, 0.0, 1.0) * (1.0 - o.b) * exp(-max(decodeField(o.r), 0.0) / ${GLOW_BOUNCE_REACH.toFixed(1)}) * 2.0 * (gloss(R, L) + 0.4 * max(dot(N, L), 0.0)));
+  }
+  return l;
 }
 
 // ¿Pinta el terreno en este punto? La misma cuenta que en shaders/terrain.ts: donde borra las juntas de las piedras se ve
@@ -96,7 +151,7 @@ void main() {
   float hR2 = sprH(vTextureCoord + vec2(tx.x * 2.0, 0.0)), hL2 = sprH(vTextureCoord - vec2(tx.x * 2.0, 0.0));
   float hD2 = sprH(vTextureCoord + vec2(0.0, tx.y * 2.0)), hU2 = sprH(vTextureCoord - vec2(0.0, tx.y * 2.0));
   vec2 grad = vec2(hR1 - hL1, hD1 - hU1) * 0.8 + vec2(hR2 - hL2, hD2 - hU2) * 0.35;
-  vec3 N = normalize(vec3(-grad * uRelief, 1.0));
+  vec3 N = normalize(vec3(-grad * uRelief, 1.0)), shellN = N;
   if (uDome > 0.0) {
     // Cúpula: la pendiente de la opacidad suavizada en un radio (todo el caparazón queda redondeado), más el relieve
     // fino del dibujo (las juntas de las placas)
@@ -115,6 +170,7 @@ void main() {
       }
     }
     N = normalize(vec3(-dg * uDome * 0.35 - grad * uRelief * 0.6, 1.0));
+    shellN = normalize(vec3(-dg * uDome * 0.3 - grad * uRelief * 0.3, 1.0));      // pulido: el reflejo corre de placa en placa
   }
   vec4 lm = lmAt(w);
   lm.r *= wallShadow(w);   // a la sombra de la pared de fondo de los badlands
@@ -137,7 +193,11 @@ void main() {
     }
     light += through * SSS_TINT * (0.25 + 1.0 - around / 8.0) * uSSS;
   }
-  if (uEmissive > 0.0) light = max(light, vec3(uEmissive));
-  fragColor = vec4(expose(c.rgb * steps(light)), c.a);
+  light += mossLight(w);
+  vec3 lit = c.rgb * steps(light);
+  if (uEmissive > 0.0) lit = max(lit, c.rgb * uEmissive * vec3(1.0, 0.9, 0.8));      // encendido: sus colores de verdad, sin sombras encima
+  if (uShell > 0.0) lit = lit * (1.0 - 0.55 * min(uShell, 1.0)) + steps(shellLight(shellN, w, lm, s0, s1)) * uShell * c.a;
+  if (uBounce > 0.0) lit += steps(glowBounce(N, shellN, w, s0, s1)) * uBounce * c.a;
+  fragColor = vec4(expose(lit), c.a);
 }
 `;

@@ -5,7 +5,7 @@ import { isGround, isSolid } from '../world/tiles';
 import { SHOULDER_BACK, SHOULDER_FRONT, Flesh } from './flesh';
 import { Spring } from '../core/spring';
 import {
-  HARD_LAND_VY, BODY_GRID, JUMP_STYLE, HARD_LAND_RANGE, HARD_LAND_DIP, HARD_LAND_FOLD, JUMP_CHEST, JUMP_LOAD_DIP, JUMP_LOAD_LEAN, MAX_FALL_SPEED, RAGDOLL_GRAVITY, GU_A, GU_B, GU_C, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_FRICTION,
+  HARD_LAND_VY, BODY_GRID, JUMP_STYLE, HARD_LAND_RANGE, HARD_LAND_DIP, HARD_LAND_FOLD, JUMP_CHEST, JUMP_LOAD_DIP, JUMP_LOAD_LEAN, MAX_FALL_SPEED, RAGDOLL_GRAVITY, GU_STEPS, GU_EASE, GU_HOLD, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_THUD, RAGDOLL_FRICTION,
   JET_NOZZLE_BACK, JET_NOZZLE_DOWN, PUNCH_TIME, PUNCH_LUNGE, PUNCH_AIM_LIMIT, PUNCH_WINDUP, PUNCH_SNAP, PUNCH_DIP, PUNCH_TWIST,
   HIP_HEIGHT, FOOT_SPACING, STRIDE_LENGTH, STEP_HEIGHT, FOOT_ROLL, WALK_BOB,
   LEG_MIN_BEND, SLOPE_DIP, SLOPE_STRIDE_MIN, SLOPE_HALFLIFE, FOOT_RISE_MAX, FOOT_DROP_MAX, FAR_LIMB_TINT,
@@ -26,7 +26,20 @@ const L_UP_LEG = 13, L_LO_LEG = 17;          // hueso = distancia entre articula
 const LEG_REACH = (L_UP_LEG + L_LO_LEG) * 0.99;   // lo máximo que estira una pierna sin quedar del todo recta
 const LEG_MIN = LEG_MIN_BEND;                      // lo máximo que se dobla (distancia mínima cadera-tobillo)
 const L_UP_ARM = 14, L_LO_ARM = 13;
-const GU_PHYS = GU_A + GU_B + GU_C;              // la parte del levantarse que es física (luego, animación)
+// Levantarse: postura de cada paso [adelante, altura sobre el suelo] de pelvis, pecho y cabeza (el último lo pone la animación)
+const GU_BODY: [number, number][][] = [
+  [[-1, 6], [10, 9], [21, 15]],        // tumbado, levanta la cabeza y apoya una mano
+  [[-1, 7], [9, 14], [18, 23]],        // la otra: el pecho se despega
+  [[-2, 12], [8, 18], [17, 27]],       // una rodilla debajo
+  [[-3, 17], [7, 22], [16, 31]],       // y la otra: a cuatro patas
+  [[-2, 19], [4, 29], [8, 41]],        // un pie delante, la mano al muslo, el tronco sube
+  [[0, 0], [0, 0], [0, 0]],
+];
+const GU_FOOT = 9;                           // dónde queda el pie adelantado en esas posturas
+const GU_CROUCH = 0.45;                      // lo agachado que está al ponerse sobre los dos pies (0..1; con el techo bajo, más)
+const GU_REACH = 130;                        // lo más rápido que lleva una mano o un pie a su sitio (px/s)
+const GU_FAST = 210;                         // y lo más rápido que se mueve cualquier parte del cuerpo (px/s)
+const GU_PATIENCE = 1.7;                     // si algo no llega a su sitio, a las tantas veces su tiempo se sigue igual
 const REACH_TIME = 0.16;                     // s antes de tocar el suelo en que las piernas empiezan a buscarlo
 const GROUND_LOOK = 5, BODY_SOFT = 0.03;     // cada cuántos px mira el suelo alrededor, y lo suave que cambia de altura el cuerpo (s)
 const SQUASH_BOOST = 1.9;
@@ -47,6 +60,7 @@ export interface BodyState {
   onGround: boolean;
   facing: number;                            // 1 = derecha, -1 = izquierda
   crouch?: number;                           // 0 = de pie, 1 = agachado
+  shift?: number;                            // lo que se han movido los pies por encogerse y estirarse en el aire, en total
   run?: boolean;                             // quiere correr
   stumble?: number;                          // tropiezo: 0 = nada, 1 = a tope
   jet?: number;                              // jetpack encendido (0 / 1)
@@ -197,6 +211,7 @@ export class Character {
   private gy = 0;                           // suelo bajo el centro del cuerpo (en cuestas, más abajo que la esquina de la caja)
   private baseOff = new Spring();           // altura del suelo bajo el centro del cuerpo, suavizada
   private prevY = 0;
+  private prevShift = 0;
   private slope = new Spring();              // pendiente del suelo bajo el cuerpo
   private tuck = new Spring();              // lo recogidos que van los pies en el aire
   private air = new Spring();                 // 0 = en el suelo, 1 = en el aire
@@ -214,8 +229,8 @@ export class Character {
   private pa = { up: 0, upV: 0, lo: 0, loV: 0, init: false };
   /** Se llama cuando el golpe sale (el cuerpo se lanza hacia delante): dir = hacia dónde */
   onPunch: ((dir: number) => void) | null = null;
-  /** El puño ha chocado (con el terreno o con lo que devuelva punchProbe): punto y dirección del golpe */
-  onPunchHit: ((x: number, y: number, dx: number, dy: number) => void) | null = null;
+  /** El puño ha chocado (con el terreno, `rock`, o con lo que devuelva punchProbe): punto y dirección del golpe */
+  onPunchHit: ((x: number, y: number, dx: number, dy: number, rock: boolean) => void) | null = null;
   /** ¿Hay algo golpeable (una criatura) en este punto? Si lo hay, lo golpea y devuelve true */
   punchProbe: ((x: number, y: number, dx: number, dy: number) => boolean) | null = null;
   private punchHit = false;
@@ -257,6 +272,9 @@ export class Character {
   }
   /** Se llama en cada pisada (pie que se apoya al acabar el paso): x, y del suelo y velocidad */
   onStep: ((x: number, y: number, vx: number) => void) | null = null;
+  /** Tumbado, algo del cuerpo da contra el suelo: dónde, a qué velocidad (px/s) y, si es el tronco, medio ancho del cuerpo (0 = un brazo o una pierna) */
+  onThud: ((x: number, y: number, speed: number, half: number) => void) | null = null;
+  private thudT = [0, 0];                       // s que faltan para poder avisar otra vez: tronco, extremidades
   private lookA = 0;
   /** Hacia dónde mira la cabeza (1 = derecha, -1 = izquierda): puede girarse hacia el ratón aunque el cuerpo no */
   private headFace = 1;
@@ -465,9 +483,18 @@ export class Character {
     this.gu = -1; this.stand = 0; this.blend = 0; this.ragStill = 0; this.soft.clear();
   }
 
+  /** Velocidad media del cuerpo tumbado (px por fotograma) */
+  private ragSpeed(): Vec {
+    let x = 0, y = 0;
+    for (const q of this.rag) { x += q.x - q.px; y += q.y - q.py; }
+    return { x: x / this.rag.length, y: y / this.rag.length };
+  }
+
   private stepRagdoll(dt: number) {
     const pts = this.rag;
+    const was = this.gu >= 0 ? pts.map((q) => ({ x: q.x, y: q.y })) : null;
     let maxV = 0;
+    const thud = [0, 0], at = [pts[0], pts[0]];   // el golpe más fuerte contra el suelo en este fotograma: tronco, extremidades
     const g = RAGDOLL_GRAVITY * dt * dt;
     for (const q of pts) {
       const keep = this.gu >= 0 ? GU_DAMP : 0.995;               // levantándose: esfuerzo controlado, sin rebotes
@@ -477,10 +504,12 @@ export class Character {
       q.px = q.x - vx; q.py = q.y - vy;
       maxV = Math.max(maxV, Math.hypot(vx, vy));
     }
+    const v0 = this.ragSpeed();
     // A trozos de 1.5 px como mucho, para no atravesar la roca
     const sub = Math.min(10, Math.max(1, Math.ceil(maxV / 1.5)));
     for (let k = 0; k < sub; k++) {
-      for (const q of pts) {
+      for (let i = 0; i < pts.length; i++) {
+        const q = pts[i];
         const mx = (q.x - q.px) / sub, my = (q.y - q.py) / sub;
         const ox = q.x, oy = q.y;
         q.x += mx; q.y += my; q.px += mx; q.py += my;
@@ -490,12 +519,17 @@ export class Character {
           const hitX = this.solid(q.x, oy), hitY = this.solid(ox, q.y);
           let nx = q.x, ny = q.y;
           let nvx = vx, nvy = vy;
+          const part = i < 4 || i % 3 === 0 ? 0 : 1;               // (pelvis, pecho, cabeza, hombros y caderas; o lo demás)
+          if (hitY && vy > thud[part]) { thud[part] = vy; at[part] = q; }
           if (hitY || !hitX) { ny = oy; nvy = -vy * RAGDOLL_BOUNCE; nvx = vx * (1 - RAGDOLL_FRICTION); }
           if (hitX) { nx = ox; nvx = -vx * RAGDOLL_BOUNCE; if (!hitY) nvy = vy * (1 - RAGDOLL_FRICTION); }
           if (this.solid(nx, ny)) { nx = ox; ny = oy; }
-          // Si aun así está dentro (empezó dentro), sube hasta salir
-          let n = 0;
-          while (this.solid(nx, ny) && n < 6) { ny -= 1; n++; }
+          // Si aun así está dentro (los huesos lo han metido), sale por donde menos roca haya. (Siempre hacia arriba, un pie
+          // enganchado en un saliente fino lanzaba el cuerpo entero como un muelle)
+          if (this.solid(nx, ny)) for (let n = 1; n <= 6; n++) {
+            const side = !this.solid(nx, ny - n) ? [0, -1] : this.gu >= 0 ? null : !this.solid(nx - n, ny) ? [-1, 0] : !this.solid(nx + n, ny) ? [1, 0] : !this.solid(nx, ny + n) ? [0, 1] : null;
+            if (side) { nx += side[0] * n; ny += side[1] * n; break; }
+          }
           q.x = nx; q.y = ny; q.px = nx - nvx; q.py = ny - nvy;
         }
       }
@@ -524,6 +558,32 @@ export class Character {
           q.px += (x - q.x) * 0.8; q.py += (y - q.y) * 0.8; q.x = x; q.y = y;
         }
       }
+    }
+    // Cayendo, el cuerpo entero no gana velocidad de la nada: ni más de la que traía, ni hacia arriba más que su rebote (o lo que
+    // da subir una cuesta rodando). Se le quita a todo por igual, así la postura no cambia
+    if (this.gu < 0) {
+      const v = this.ragSpeed(), most = Math.hypot(v0.x, v0.y), now = Math.hypot(v.x, v.y);
+      const k = now > most ? most / now : 1, up = Math.min(v0.y, 0) - RAGDOLL_BOUNCE * Math.max(v0.y, 0) - Math.abs(v0.x) * 0.5;
+      const fx = v.x - v.x * k, fy = v.y - Math.max(v.y * k, up);
+      if (fx || fy) for (const q of pts) { q.px += fx; q.py += fy; }
+    }
+    // Levantándose nada pega tirones: si algo estaba atascado y se suelta, vuelve a su sitio poco a poco
+    if (was) for (let i = 0; i < pts.length; i++) {
+      const q = pts[i], dx = q.x - was[i].x, dy = q.y - was[i].y, d = Math.hypot(dx, dy), top = GU_FAST * dt;
+      if (d <= top) continue;
+      const x = was[i].x + dx / d * top, y = was[i].y + dy / d * top;
+      if (this.solid(x, y)) continue;
+      q.px += x - q.x; q.py += y - q.y; q.x = x; q.y = y;
+    }
+    for (let k = 0; k < 2; k++) {
+      this.thudT[k] -= dt;
+      const v = thud[k] / dt;
+      if (this.gu >= 0 || v < RAGDOLL_THUD || this.thudT[k] > 0) continue;
+      this.thudT[k] = 0.2;
+      if (k) { this.onThud?.(at[k].x, at[k].y, v, 0); continue; }
+      let x0 = Infinity, x1 = -Infinity;
+      for (const q of pts) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); }
+      this.onThud?.((x0 + x1) / 2, at[k].y, v, (x1 - x0) / 2);
     }
   }
 
@@ -577,19 +637,26 @@ export class Character {
     this.nozzle.dx = 0; this.nozzle.dy = 1;
   }
 
-  // ── Levantarse (fases con apoyos) ──────────────────────────
-  // Sigue el ragdoll, pero cada punto clave tiende a una pose que va cambiando poco a poco, y lo que apoya se queda
-  // clavado al suelo: A) recoge manos y rodillas, B) empuja con los brazos a cuatro patas, C) pasa el peso a los pies.
+  // ── Levantarse (por apoyos) ────────────────────────────────
+  // Como una persona de verdad: levanta la cabeza y apoya una mano, luego la otra, mete una rodilla debajo, la otra (a cuatro
+  // patas), adelanta un pie, pone la mano en ese muslo y empuja hasta agacharse sobre los dos pies. Sigue siendo el ragdoll: el
+  // cuerpo tiende a cada postura y lo que apoya se queda clavado al suelo. Un paso no empieza hasta que el anterior ha llegado.
   private gu = -1;                                               // tiempo levantándose (-1 = no)
   private blend = 0;                                             // mezcla de la última pose física con la animación normal
-  private stand = 0;                                             // 1 = agachado del todo, baja a 0 al estirarse
+  private stand = 0;                                             // 1 = recién puesto sobre los pies, baja a 0 al estirarse
   private guX = 0; guY = 0; private guDir = 1;
-  private guFrom: { x: number; y: number }[] = [];
-  private guPin = new Map<number, { x: number; y: number }>();
+  private guStep = -1; private guT = 0;                          // por qué paso va, y cuánto lleva en él
+  private guDone = false;                                        // ya sobre los dos pies
+  private guFree = false;                                        // la mano ya ha soltado el muslo
+  private guArm = 0; private guKnee = 0;                         // con qué mano y qué rodilla empieza (la que tenga más a mano)
+  private guBody: Spring[] = [];                                 // hacia dónde van pelvis, pecho y cabeza (x, y de cada uno)
+  /** Manos (0, 1) y pies (2, 3): de dónde salió, adónde va y cómo va. to = null: suelto, donde caiga */
+  private guEnds: { from: Vec; to: Vec | null; t: number; len: number; lift: number }[] = [];
+  private soft = new Map<number, { x: number; y: number; k: number }>();
 
   private startGetup(p: BodyState) {
     const P = this.rag;
-    this.gu = 0;
+    this.gu = 0; this.guStep = -1; this.guT = 0; this.guDone = this.guFree = false;
     // Se levanta hacia donde tiene la cabeza (empuja con las manos ahí) y acaba mirando hacia ese lado
     this.guDir = Math.sign(P[2].x - P[0].x) || this.ragFace;
     if (this.guDir !== this.ragFace) {
@@ -599,71 +666,118 @@ export class Character {
     this.ragFace = this.guDir;
     // El sitio es el de la caja, que ya se ha colocado junto al cuerpo: el terreno de aquí, no el de donde cayó
     this.guX = p.x; this.guY = p.y;
-    this.guFrom = P.map((q) => ({ x: q.x, y: q.y }));
-    this.guPin.clear();
-    this.guPh = -1;
+    this.guBody = [0, 1, 2].flatMap((i) => [new Spring(P[i].x), new Spring(P[i].y)]);
+    this.guEnds = [5, 8, 11, 14].map((i) => ({ from: { x: P[i].x, y: P[i].y }, to: null, t: 0, len: 1, lift: 0 }));
+    const s = this.guDir;
+    this.guArm = P[5].x * s > P[8].x * s ? 0 : 1;
+    this.guKnee = P[10].x * s > P[13].x * s ? 0 : 1;
   }
 
-  /** Suelo bajo x cerca de donde se levanta */
-  private guGround(x: number) { return clamp(this.groundAt(x, this.guY - 20), this.guY - 14, this.guY + 16); }
+  /** Lo que le queda para estar de pie (s). 0 = ya */
+  get getupLeft() {
+    if (this.gu < 0) return this.stand * GU_STAND;
+    let t = GU_STAND;
+    for (let i = Math.max(0, this.guStep); i < GU_STEPS.length; i++) t += GU_STEPS[i];
+    return t - (this.guStep < 0 ? 0 : Math.min(this.guT, GU_STEPS[this.guStep] * 0.9));
+  }
 
-  // Poses clave: [punto, adelante (px, hacia donde se levanta), altura sobre el suelo (px)]
-  private static GU_POSES: [number, number, number][][] = [
-    // A: recogido en el suelo, manos delante y rodillas bajo el cuerpo
-    [[0, -2, 7], [1, 9, 9], [2, 16, 11], [5, 9, 1], [8, 13, 1], [10, -1, 2], [13, 1, 2], [11, -13, 1], [14, -11, 1]],
-    // B: a cuatro patas (brazos estirados)
-    [[0, -1, 16], [1, 9, 24], [2, 15, 31], [5, 9, 1], [8, 13, 1], [10, -1, 2], [13, 1, 2], [11, -12, 3], [14, -10, 3]],
-    // C: agachado sobre los pies, el tronco se endereza y las manos se sueltan
-    [[0, -2, 19], [1, 3, 31], [2, 6, 43], [5, 3, 14], [8, 5, 14], [10, 4, 14], [13, 6, 13], [11, -4, FOOT_H], [14, 1, FOOT_H]],
-  ];
+  /** Dónde apoyar algo lo más cerca posible de x: suelo de verdad, al alcance desde donde está el cuerpo */
+  private support(x: number): Vec {
+    const back = Math.sign(this.guX - x), n = Math.ceil(Math.abs(this.guX - x) / 2);
+    for (let k = 0; k <= n; k++) {
+      const X = k === n ? this.guX : x + back * k * 2, y = this.groundAt(X, this.guY - 16);
+      if (y < this.guY - 22 || y > this.guY + 18 || this.solid(X, y - 3)) continue;    // una pared o un hueco: más cerca
+      return { x: X, y };
+    }
+    return { x: this.guX, y: this.guY };
+  }
 
-  private soft = new Map<number, { x: number; y: number; k: number }>();
-  private guPh = -1;
+  /** Un punto del cuerpo a cierta altura sobre el suelo, sin meterse en el techo ni en una pared (r = lo que abulta) */
+  private roomAt(x: number, h: number, r: number): Vec {
+    const g = this.support(x);
+    let y = g.y - 3;
+    const top = g.y - h;
+    while (y > top && !this.solid(g.x, y - r - 1)) y--;
+    return { x: g.x, y: Math.max(y, top) };
+  }
 
   private getupGoals(dt: number, body: BodyState) {
-    const ph = this.gu < GU_A ? 0 : this.gu < GU_A + GU_B ? 1 : 2;
-    const t0 = ph === 0 ? 0 : ph === 1 ? GU_A : GU_A + GU_B;
-    const len = ph === 0 ? GU_A : ph === 1 ? GU_B : GU_C;
-    let u = clamp((this.gu - t0) / len, 0, 1);
-    u = u * u * (3 - 2 * u);
-    const s = this.guDir, P = this.rag;
-    const goalOf = (pose: [number, number, number][], i: number) => {
-      const e = pose.find((q) => q[0] === i)!;
-      const x = this.guX + s * e[1];
-      return { x, y: this.guGround(x) - e[2] };
+    const s = this.guDir, P = this.rag, E = this.guEnds, B = this.guBody, last = GU_STEPS.length - 1;
+    this.guT += dt;
+    const near = (a: Vec, b: Vec, d: number) => Math.hypot(a.x - b.x, a.y - b.y) < d;
+    // ¿Siguiente paso? Cuando lo que se movía ha llegado a su sitio (y si algo lo estorba, tras un rato, sigue igual)
+    const len = this.guStep < 0 ? 0 : GU_STEPS[this.guStep];
+    const there = E.every((e, i) => !e.to || (e.t >= e.len && near(P[5 + i * 3], e.to, 5))) && near(P[1], { x: B[2].value, y: B[3].value }, 6);
+    const next = this.guT >= len && (there || this.guT >= len * GU_PATIENCE);
+    if (next && this.guStep === last) this.guDone = true;
+    else if (next) {
+      this.guStep++; this.guT = 0;
+      // La animación normal se pone al día antes de adelantar el pie: así se apoya justo donde lo tendrá ella
+      if (this.guStep === 4) this.settlePose({ ...body, facing: s, crouch: Math.max(GU_CROUCH, body.crouch ?? 0) });
+      this.beginStep(this.guStep);
+    }
+    const st = this.guStep, u = clamp(this.guT / GU_STEPS[st], 0, 1);
+    // Últimos dos pasos: adonde se va es la pose de agachado de la animación, la misma con la que se sigue luego
+    const anim = st >= 4 ? this.crouchTargets(dt, body) : null;
+    const o = this.guOrigin();
+    for (let i = 0; i < 3; i++) {
+      const [f, h] = GU_BODY[st][i];
+      const g = st === last ? anim![i] : this.roomAt(o + s * f, h, i === 2 ? 8 : 5);
+      B[i * 2].step(dt, g.x, GU_EASE); B[i * 2 + 1].step(dt, g.y, GU_EASE);
+      this.soft.set(i, { x: B[i * 2].value, y: B[i * 2 + 1].value, k: GU_SOFT });
+    }
+    // Manos y pies: el que se mueve va por el aire haciendo un arco; el apoyado no se mueve
+    for (let i = 0; i < 4; i++) {
+      const e = E[i], k0 = 3 + i * 3, end = k0 + 2;
+      if (anim && st === last && i !== 2) {
+        // Empujando: el pie de atrás se junta, y la mano aguanta en el muslo hasta medio camino
+        if (i === 1 && u < 0.45) e.to = this.thigh();
+        else {
+          if (i === 1 && !this.guFree) { this.guFree = true; e.from = { x: P[end].x, y: P[end].y }; e.t = 0; e.len = 0.25; e.lift = 0; }
+          e.to = anim[end];
+        }
+      } else if (st === 4 && i === 1) e.to = this.thigh();
+      if (!e.to) { this.soft.delete(end); this.soft.delete(end - 1); continue; }
+      e.t += dt;
+      let w = clamp(e.t / e.len, 0, 1);
+      w = w * w * (3 - 2 * w);
+      const x = mix(e.from.x, e.to.x, w), y = mix(e.from.y, e.to.y, w) - Math.sin(Math.PI * w) * e.lift;
+      this.soft.set(end, { x, y, k: w >= 1 ? GU_HOLD : GU_SOFT * 1.6 });
+      // El codo o la rodilla, donde los pone el hueso: codos hacia atrás, rodillas hacia delante
+      const arm = i < 2, r = P[k0], a = arm ? L_UP_ARM : L_UP_LEG, b = arm ? L_LO_ARM : L_LO_LEG;
+      const dx = x - r.x, dy = y - r.y, d = clamp(Math.hypot(dx, dy), 4, a + b - 0.5), m = (a * a - b * b + d * d) / (2 * d);
+      const q = Math.sqrt(Math.max(0, a * a - m * m)) * (arm ? -s : s), l = Math.hypot(dx, dy) || 1;
+      this.soft.set(end - 1, { x: r.x + dx / l * m + dy / l * q, y: r.y + dy / l * m - dx / l * q, k: GU_SOFT });
+    }
+  }
+
+  /** El punto desde el que se miden las posturas: el pie adelantado cae justo donde lo tendrá la animación */
+  private guOrigin() { return this.guX + this.guDir * (FOOT_SPACING - GU_FOOT); }
+
+  /** La mano, sobre el muslo del pie adelantado */
+  private thigh(): Vec {
+    const H = this.rag[9], K = this.rag[10];
+    return { x: mix(H.x, K.x, 0.8), y: mix(H.y, K.y, 0.8) - 3 };
+  }
+
+  /** Empieza un paso: qué mano, rodilla o pie se mueve y dónde se va a apoyar */
+  private beginStep(st: number) {
+    const s = this.guDir, o = this.guOrigin(), P = this.rag;
+    const move = (i: number, to: Vec, len: number, lift: number) => {
+      const q = P[5 + i * 3];
+      this.guEnds[i] = { from: { x: q.x, y: q.y }, to, t: 0, len: Math.max(GU_STEPS[st] * len, Math.hypot(to.x - q.x, to.y - q.y) / GU_REACH), lift };   // (lejos, tarda más)
     };
-    // Al empezar una fase, lo que va a apoyar se clava donde está de verdad (en el suelo), no donde "debería" estar:
-    // si no, salta de golpe a su sitio
-    if (ph !== this.guPh) {
-      if (ph === 0) this.guFrom = P.map((q) => ({ x: q.x, y: q.y }));
-      // Antes de la última fase, la animación normal se pone al día: los pies bajo el cuerpo (si no, seguían plantados
-      // donde estaban antes de caer y la pose de agachado salía retorcida)
-      if (ph === 2) this.settlePose({ ...body, facing: this.ragFace, crouch: 1 });
-      if (ph === 1 || ph === 2) {
-        this.guPin.clear();
-        const ids = ph === 1 ? [5, 8, 10, 13] : [5, 8];
-        for (const i of ids) this.guPin.set(i, { x: P[i].x, y: Math.min(P[i].y, this.guGround(P[i].x) - 1) });
-      }
-      // La pose de la que parte esta fase es donde está ahora (así no hay saltos entre fases)
-      this.guFrom = P.map((q) => ({ x: q.x, y: q.y }));
-      this.guPh = ph;
-    }
-    this.soft.clear();
-    // Última fase: el objetivo es la pose de agachado de la animación normal (la misma con la que se sigue luego), así
-    // el paso de la física a la animación no se nota
-    const anim = ph === 2 ? this.crouchTargets(dt, body) : null;
-    for (const e of Character.GU_POSES[ph]) {
-      const i = e[0];
-      if (this.guPin.has(i) && !(ph === 2 && u > 0.35)) continue;
-      const from = this.guFrom[i], to = anim ? anim[i] : goalOf(Character.GU_POSES[ph], i);
-      // Los pies en la última fase tiran fuerte (ahí va el peso); el resto, suave
-      const k = ph === 2 && (i === 11 || i === 14) ? 0.35 : GU_SOFT;
-      this.soft.set(i, { x: from.x + (to.x - from.x) * u, y: from.y + (to.y - from.y) * u, k });
-    }
-    for (const [i, q] of this.guPin) {
-      if (ph === 2 && u > 0.35) continue;                        // en C, las manos se sueltan pronto
-      this.soft.set(i, { x: q.x, y: q.y, k: 0.6 });
-    }
+    const on = (f: number, h: number) => { const g = this.support(o + s * f); return { x: g.x, y: g.y - h }; };
+    // La mano de delante apoya más lejos que la otra (si no, los brazos se cruzarían)
+    const hand = (i: number) => move(i, on(i === 0 ? 17 : 10, 1), 0.8, 4);
+    // Rodilla en tierra: el pie queda detrás, estirado por el suelo
+    const kneel = (i: number) => move(2 + i, on(i === 0 ? -14 : -19, 3), 0.9, 3);
+    if (st === 0) hand(this.guArm);
+    else if (st === 1) hand(1 - this.guArm);
+    else if (st === 2) kneel(this.guKnee);
+    else if (st === 3) kneel(1 - this.guKnee);
+    else if (st === 4) { move(2, { x: this.legs[0].x, y: this.legs[0].y - FOOT_H + 1 }, 0.75, 6); move(1, this.thigh(), 0.9, 2); }
+    else { move(3, P[14], 0.8, 3); move(0, P[5], 0.8, 0); }
   }
 
   /**
@@ -690,9 +804,18 @@ export class Character {
     this.ready = true;
   }
 
+  /** Ha aparecido en otro sitio: de pie ahí, sin arrastrar nada de antes (ni el ragdoll, ni un puñetazo a medias) */
+  teleport(p: BodyState) {
+    this.ragOn = false; this.gu = -1; this.stand = this.blend = 0;
+    this.soft.clear(); this.ragPose.clear(); this.pix.length = 0;
+    this.punchT = Infinity;
+    this.flesh.reset(); this.fleshPose = null;
+    this.settlePose(p);
+  }
+
   /** La pose de agachado de la animación normal, como puntos del esqueleto del ragdoll */
   private crouchTargets(dt: number, p: BodyState) {
-    this.updatePose(dt, { ...p, facing: this.ragFace, crouch: 1, vx: 0, vy: 0, onGround: true, jet: 0, knock: null, stumble: 0 });
+    this.updatePose(dt, { ...p, facing: this.ragFace, crouch: Math.max(GU_CROUCH, p.crouch ?? 0), vx: 0, vy: 0, onGround: true, jet: 0, knock: null, stumble: 0 });
     return this.skeleton();
   }
 
@@ -798,6 +921,18 @@ export class Character {
   /** De dónde parte la cuadrícula de píxeles del cuerpo: la pelvis dibujada */
   get anchor() { return this.lowerBody.position; }
 
+  /** La linterna: en la frente de la cabeza dibujada, y hacia dónde mira la cara. Si la frente toca roca, un poco más adentro */
+  lamp(solid: (x: number, y: number) => boolean) {
+    const h = this.head, f = Math.sign(h.scale.x) || 1, a = this.rots.find((o) => o.sprite === h)!.angle, c = Math.cos(a), s = Math.sin(a);
+    let x = h.position.x, y = h.position.y;
+    for (let k = 1; k <= 5; k++) {
+      const lx = f * k, ly = -k * 0.6, nx = h.position.x + lx * c - ly * s, ny = h.position.y + lx * s + ly * c;
+      if (solid(nx, ny)) break;
+      x = nx; y = ny;
+    }
+    return { x, y, angle: Math.atan2(f * s, f * c) };
+  }
+
   /** ¿Tumbado? (para no dejar pegar ni pisar) */
   get ragdolling() { return this.ragOn; }
   /** Dónde está el cuerpo tumbado (la pelvis), y si ya se ha parado */
@@ -818,7 +953,7 @@ export class Character {
       const q = this.rag[0], t = this.rag[1], v = Math.max(Math.hypot(q.x - q.px, q.y - q.py), Math.hypot(t.x - t.px, t.y - t.py)) / dt;
       this.ragStill = v < 45 ? this.ragStill + dt : 0;
       this.poseRagdoll(dt);
-      if (this.gu >= GU_PHYS) {
+      if (this.gu >= 0 && this.guDone) {
         // Ya agachado sobre los pies: pasa a la animación normal (agachado) y se va estirando
         this.ragOn = false;
         this.gu = -1;
@@ -837,7 +972,7 @@ export class Character {
     if (this.stand > 0) {
       this.stand = Math.max(0, this.stand - dt / GU_STAND);
       const u = this.stand * this.stand * (3 - 2 * this.stand);
-      p = { ...p, facing: this.ragFace, crouch: Math.max(p.crouch ?? 0, u), vx: 0, onGround: true };
+      p = { ...p, facing: this.ragFace, crouch: Math.max(p.crouch ?? 0, u * GU_CROUCH), vx: 0, onGround: true };
     }
     this.updatePose(dt, p);
     this.applyFlesh(dt, p);
@@ -861,6 +996,8 @@ export class Character {
     const speed = Math.abs(p.vx);
     const face = p.facing;                                     // el giro es total e instantáneo
     const crouch = p.crouch ?? 0;
+    const shifted = (p.shift ?? 0) - this.prevShift;           // encogerse en el aire sube los pies, no el cuerpo
+    this.prevShift = p.shift ?? 0;
     // De cintura para arriba: mientras pega, hacia donde pega
     const top = this.punchT + dt < PUNCH_TIME && this.punchFace !== 0 ? this.punchFace : face;
     this.lastTop = top;
@@ -1147,7 +1284,12 @@ export class Character {
           if (front > 0) { tx = mix(pose(3, 5, 3), pose(12, 13, 11), go) * wide; ty = -mix(pose(7, 9, 2), pose(15, 14, 2), go) * high; trot = pose(0.1, 0, -0.2) * go; }
           else { tx = mix(pose(-3, -3, -2), pose(-14, -12, -7), go) * wide; ty = -mix(pose(2, 6, 1), pose(3, 11, 9), go) * high; trot = mix(pose(0.5, 0.3, 0), pose(0.9, 0.8, 0.4), go); hl = 0.07; }
         }
-        const fight = p.fight ?? 0, wild = p.wild ?? 0;
+        if (crouch > 0) {
+          // Encogido: las rodillas al pecho y los pies recogidos debajo, dentro de la caja
+          tx = mix(tx, front > 0 ? 6 : -2, crouch); ty = mix(ty, front > 0 ? -2 : -1, crouch); trot = mix(trot, front > 0 ? 0.1 : 0.35, crouch);
+          hl = mix(hl, 0.04, crouch);
+        }
+        const fight = (p.fight ?? 0) * (1 - 0.8 * crouch), wild = (p.wild ?? 0) * (1 - 0.8 * crouch);
         if (fight + wild > 0) {
           // Cayendo busca el suelo: los pies siguen debajo aunque el cuerpo se tuerza, uno delante y otro detrás, y patalea para
           // corregir. Cuando ya no controla, las rodillas se doblan flojas
@@ -1212,10 +1354,10 @@ export class Character {
     // para que el cuerpo no se hunda al subir.
     // En el aire la pelvis viaja con el cuerpo (si no, el muelle se queda atrás al subir rápido y las piernas se aplastan,
     // y al caer se estiran). El muelle solo suaviza la pose respecto al cuerpo.
-    if (!p.onGround) this.pelvis.value += p.y - this.prevY;
+    if (!p.onGround) this.pelvis.value += p.y - this.prevY - shifted;
     this.prevY = p.y;
     const lead = p.onGround ? clamp(this.baseOff.vel, -200, 200) * 1.4427 * (PELVIS_HALFLIFE + BODY_SOFT) : 0;
-    let goal = mix(ground + lead, p.y - HIP_HEIGHT - 2 + seek * 5 + this.impact.value, airW);
+    let goal = mix(ground + lead, p.y - HIP_HEIGHT - 2 * (1 - crouch) + CROUCH_DROP * crouch + seek * 5 * (1 - crouch) + this.impact.value, airW);
     // Agachado, las rodillas se doblan mucho más (si no, la pelvis apenas baja y la cabeza se mete en el techo)
     const legMin = mix(mix(LEG_MIN, RUN_LEG_MIN, runW), CROUCH_LEG_MIN, Math.max(crouch, absorb * 0.7));
     let pMin = -Infinity, pMax = Infinity;
@@ -1242,7 +1384,7 @@ export class Character {
       this.bodyH.value = py + (this.bodyH.value - this.bodyHWas) * Math.exp(-dt / 0.05); this.bodyH.vel = p.vy; this.bodyAir = 0;
     } else {
       // Bajando, el mismo filtro pero respecto a la caja: al estirar las piernas para pisar, el cuerpo no da un saltito
-      this.bodyH.value += p.y - this.boxWas; this.bodyH.vel = this.bodyAir;
+      this.bodyH.value += p.y - this.boxWas - shifted; this.bodyH.vel = this.bodyAir;
       this.bodyH.step(dt, py, BODY_SOFT);
       this.bodyAir = this.bodyH.vel; this.bodyH.vel += p.vy;
     }
@@ -1359,6 +1501,7 @@ export class Character {
         const up = clamp((ahead ? 1.1 : -0.75) + swing, -0.85, 1.3);
         airUp = mix(airUp, up, open); airLo = mix(airLo, up + (ahead ? 0.3 : 0.2), open);
       }
+      if (crouch > 0) { airUp = mix(airUp, i === 0 ? -0.8 : 0.1, crouch); airLo = mix(airLo, i === 0 ? 1.5 : 1.6, crouch); }   // encogido: codos atrás, pegados al cuerpo, y las manos en las espinillas
       const a = this.armA[i];
       // Al correr los brazos siguen el ritmo de cerca, pero no nada más empezar: ahí el ciclo arranca en el momento que
       // encaja con los pies, que puede no ser el que llevaban los brazos (si no, darían un latigazo)
@@ -1444,7 +1587,7 @@ export class Character {
             if (hit) {
               this.punchHit = true;
               pa.upV *= -0.15; pa.loV *= -0.15;                      // rebota un poco: se nota el choque
-              this.onPunchHit?.(rock ? ax + dxA * (contact + 1) : hx, rock ? ay + dyA * (contact + 1) : hy, dxA, dyA);
+              this.onPunchHit?.(rock ? ax + dxA * (contact + 1) : hx, rock ? ay + dyA * (contact + 1) : hy, dxA, dyA, rock);
             }
           }
           aLo = aUp + wrap(aLo - aUp); aUp += (pa.up - aUp) * pW; aLo += (pa.lo - aLo) * pW;

@@ -1,5 +1,6 @@
 import { FIELD_RANGE } from '../../world/gen/generator';
 import {
+  MOSS_LIGHT, MOSS_LIGHT_REACH, MOSS_LIGHT_COLOR, MOSS_HAZE, GLOW_HAZE,
   BADLANDS_SHAFT, SHAFT_CAVE_FADE, SHAFT_CAVE_DEPTH, SHAFT_SAMPLES, SHAFT_STEP,
   LIGHT_KNEE, LIGHT_BURN, SAND_STONES, SAND_WANDER, LIGHT_DARK_STEPS, MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
 } from '../../config';
@@ -9,7 +10,7 @@ import {
 //
 // Mapas que se pintan cada fotograma (ver render/lightMaps.ts):
 //   uOcc  (obstáculos)  r = distancia al borde de lo que tapa la luz, g = profundidad bajo la superficie, b = arena,
-//                       a = pared de fondo de los badlands y sus huecos (occForm, occHole)
+//                       a = pared de fondo de los badlands y sus huecos (occForm, occHole); bajo tierra, de 1 a 0.92, musgo
 //   uLm   (luz)         r = llega la luz principal (sol o luna), g = llega el cielo (con sus rebotes), b = llega la
 //                       linterna, a = luz indirecta de la linterna
 //   uLm2, uLm3          sombra de las luces puntuales 0-3 y 4-7
@@ -46,6 +47,13 @@ vec4 occAt(vec2 p) { return texture(uOcc, (p - uOccRect.xy) / uOccRect.zw); }
 float occ(vec2 p) { return decodeField(occAt(p).r); }
 /** Píxeles bajo la superficie (negativo = por encima) */
 float occUnder(vec2 p) { return decodeField(occAt(p).g); }
+/** La luz que da el musgo en p: pegada a los bordes de su zona, se apaga al alejarse (la arena no tiene musgo) */
+vec3 mossLight(vec2 p) {
+  vec4 o = occAt(p);
+  if (o.a > 0.998 || o.a < 0.9 || decodeField(o.g) < 32.0) return vec3(0.0);
+  float d = decodeField(o.r);
+  return vec3(${MOSS_LIGHT_COLOR.map((v) => v.toFixed(2)).join(', ')}) * (${MOSS_LIGHT.toFixed(2)} * clamp((1.0 - o.a) * 12.5, 0.0, 1.0) * (1.0 - o.b) * exp(-abs(d) / (d < 0.0 ? 4.0 : ${MOSS_LIGHT_REACH.toFixed(1)})));
+}
 /** Formación de los badlands en p (0..1): la pared de roca del fondo */
 float occForm(vec2 p) { return clamp(1.0 - 2.0 * occAt(p).a, 0.0, 1.0); }
 /** Hueco cerrado de esa pared: arco o ventana (0 o 1). El texel exacto: interpolado, cualquier borde pasaría por ese valor */
@@ -99,7 +107,7 @@ uniform vec3 uCaveLight;     // luz de las cuevas profundas
 uniform float uSteps;        // tonos de luz (0 = suave)
 uniform float uLightCount;
 uniform vec4 uLights[MAX_LIGHTS];       // x, y, radio, fuerza
-uniform vec4 uLightColors[MAX_LIGHTS];  // r, g, b
+uniform vec4 uLightColors[MAX_LIGHTS];  // r, g, b, 1 = hace halo
 uniform vec4 uFlash;         // linterna: x, y, ángulo, encendida
 uniform vec4 uFlashTarget;   // a dónde apunta (el ratón): x, y, distancia, alargamiento de la mancha
 uniform vec4 uFlashSpot;     // brillo de la mancha, brillo del cono sobre la pared del fondo, luz dispersa, su ángulo
@@ -397,6 +405,23 @@ vec3 pointLights(vec3 N, vec2 q, vec4 s0, vec4 s1, float flatK, inout vec3 throu
     through += uLightColors[i].rgb * k * 0.6;
   }
   return light;
+}
+/** Halo: el aire que se ilumina alrededor de las setas y del musgo. Degradado liso, sin tramado */
+vec3 glowHaze(vec2 q, vec3 moss) {
+  vec4 s0, s1;
+  bool read = false;
+  vec3 h = moss * ${MOSS_HAZE.toFixed(2)};
+  for (int i = 0; i < MAX_LIGHTS; i++) {
+    if (float(i) >= uLightCount) break;
+    if (uLightColors[i].a < 0.5) continue;
+    vec4 L = uLights[i];
+    float dist = distance(L.xy, q);
+    if (dist >= L.z) continue;
+    if (!read) { read = true; s0 = lm2At(q); s1 = lm3At(q); }      // (las sombras, solo donde hay halo)
+    float k = 1.0 - dist / L.z;
+    h += uLightColors[i].rgb * (k * k * k * L.w * ${GLOW_HAZE.toFixed(2)} * (i < 4 ? s0[i] : i < ${SHADOWED_LIGHTS} ? s1[i - 4] : 1.0));
+  }
+  return h * vec3(1.0, 0.86, 0.7);         // (algo más cálido que la luz: en lo oscuro, el amarillo se ve verde)
 }
 `;
 

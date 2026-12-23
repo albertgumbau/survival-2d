@@ -76,7 +76,24 @@ export function removeSpecks(BG: Float32Array, N: number) {
   }
 }
 
-export function cleanup(F: Float32Array, N: number, hAll: Float32Array, y0: number) {
+/**
+ * Filos: donde el campo ronda el 0 (roca de un par de píxeles, o aire que casi es roca) sin roca de verdad cerca. Al dibujarlo, el
+ * grano del borde lo deshace en puntos sueltos: se deja en aire claro
+ */
+export function trimSlivers(F: Float32Array, N: number, where: (k: number) => boolean) {
+  const out: number[] = [];
+  for (let y = 2; y < N - 2; y++) for (let x = 2; x < N - 2; x++) {
+    const k = y * N + x;
+    if (F[k] >= S || F[k] < -2.5 || !where(k)) continue;
+    let deep = false;
+    for (let j = -2; j <= 2 && !deep; j++) for (let i = -2; i <= 2; i++) if (F[k + j * N + i] < -2.5) { deep = true; break; }
+    if (!deep) out.push(k);
+  }
+  for (const k of out) F[k] = S;
+}
+
+/** loose: ¿lo que hay en esa muestra, por encima de la superficie, puede ir suelto? */
+export function cleanup(F: Float32Array, N: number, hAll: Float32Array, y0: number, loose: (k: number) => boolean) {
   const visited = new Uint8Array(N * N);
   const stack: number[] = [];
   const group: number[] = [];
@@ -99,7 +116,7 @@ export function cleanup(F: Float32Array, N: number, hAll: Float32Array, y0: numb
       const x = i % N;
       const y = (i / N) | 0;
       if (x === 0 || y === 0 || x === N - 1 || y === N - 1) touchesEdge = true;
-      if (y0 + y * S < hAll[x]) aboveSurface = true;
+      if (!aboveSurface && y0 + y * S < hAll[x] && loose(i)) aboveSurface = true;
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (y < minY) minY = y; if (y > maxY) maxY = y;
       if (x > 0 && !visited[i - 1] && (F[i - 1] <= 0) === rock) { visited[i - 1] = 1; stack.push(i - 1); }

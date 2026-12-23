@@ -21,6 +21,8 @@ import { hash01, gpuHash, gpuNoise } from '../util/random';
 
 interface PropTex { name: string; tex: Texture; ax: number; ay: number }
 type PropDef = typeof PROPS[number];
+/** Una criatura que puede tocar los props: su centro, su velocidad y las partes de su cuerpo (círculos) */
+export interface Toucher { x: number; y: number; vx: number; vy: number; parts: { x: number; y: number; r: number }[] }
 /** Un prop puesto en el mundo. bend = cuánto se dobla la copa (píxeles, + = derecha), squash = aplastado (1 = normal) */
 interface Item {
   s: Sprite | MeshPlane; def: PropDef; x: number; y: number; h: number; hw: number; flip: number;
@@ -149,7 +151,7 @@ export class Props {
     if (def.glow) {
       // La luz sale un poco por delante de la seta (hacia fuera de la roca)
       const ux = Math.sin(angle), uy = -Math.cos(angle);
-      it.light = this.lighting.addLight({ x: x + ux * 5, y: y + uy * 5, radius: def.glow.radius, color: def.glow.color, intensity: def.glow.intensity });
+      it.light = this.lighting.addLight({ x: x + ux * 5, y: y + uy * 5, radius: def.glow.radius, color: def.glow.color, intensity: def.glow.intensity, haze: true });
     }
     return it;
   }
@@ -395,11 +397,32 @@ export class Props {
   }
 
   /**
+   * Una criatura sobre un prop: cuánto lo pisa (0..1) y cuánto lo dobla (px). Se mide en los ejes del prop: "arriba" es hacia
+   * donde crece (en el techo, hacia abajo) y "de lado", hacia donde se dobla. Si es mucho más alto que ella, apenas se inmuta
+   */
+  private touch(it: Item, o: Toucher): { near: number; bend: number } | null {
+    const ux = Math.sin(it.angle) * it.flip, uy = -Math.cos(it.angle);
+    const side = Math.abs(it.angle) > Math.PI / 2 ? -1 : 1, sx = -uy * side, sy = ux * side;
+    let near = 0, size = 0;
+    for (const q of o.parts) {
+      const along = (q.x - it.x) * sx + (q.y - it.y) * sy, up = (q.x - it.x) * ux + (q.y - it.y) * uy;
+      if (up < -q.r || up > it.h + q.r) continue;
+      near = Math.max(near, 1 - Math.abs(along) / (it.hw + q.r)); size = Math.max(size, q.r * 3);
+    }
+    if (near <= 0) return null;
+    // Igual que con el personaje: hacia donde va, y apartándose de ella (poco a poco: pasa despacio)
+    const amp = Math.min(it.h * 0.35, 4 + it.h * 0.05) * Math.min(1, size / it.h);
+    const push = Math.max(-1, Math.min(1, (o.vx * sx + o.vy * sy) / 90));
+    const away = Math.max(-1, Math.min(1, -((o.x - it.x) * sx + (o.y - it.y) * sy) / 6));
+    return { near, bend: push * amp * Math.min(1, near * 2) + away * amp * 0.35 * near };
+  }
+
+  /**
    * Viento y contacto con el personaje. Los árboles se mecen despacio y solo la copa (cuanto más arriba, más); los
    * arbustos se doblan desde la base. Al pisar un hierbajo o arbusto se dobla hacia donde vas y se aplasta un poco,
-   * y al salir vuelve con un pequeño rebote.
+   * y al salir vuelve con un pequeño rebote. Con las criaturas pasa lo mismo, también en paredes y techos.
    */
-  animate(dt: number, p: BodyState) {
+  animate(dt: number, p: BodyState, others: readonly Toucher[] = []) {
     dt = Math.min(dt, 1 / 30);
     this.time += dt;
     const t = this.time;
@@ -437,6 +460,14 @@ export class Props {
           const amp = Math.min(it.h * 0.35, 4 + it.h * 0.05);
           goal += push * amp * Math.min(1, near * 2) + (dx < 0 ? 1 : -1) * amp * 0.35 * near;
           sqGoal = 1 - near * (it.h < 40 ? 0.3 : 0.04);       // los pequeños (setas, hierbajos) se aplastan; los grandes apenas
+        }
+        for (const o of others) {
+          const range = it.h + it.hw + 40;
+          if (Math.abs(o.x - it.x) > range || Math.abs(o.y - it.y) > range) continue;
+          const c = this.touch(it, o);
+          if (!c) continue;
+          goal += c.bend;
+          sqGoal = Math.min(sqGoal, 1 - c.near * (it.h < 40 ? 0.3 : 0.04));
         }
       }
       // Árboles: muelle sin rebote (suave). Arbustos: algo flojo, vuelven con un pequeño rebote

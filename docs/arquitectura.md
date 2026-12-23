@@ -23,7 +23,7 @@ src/
       lightmaps.ts   mapa de luz, sombras de luces, mapa de formación
       sprite.ts      luz de los sprites
       shaft.ts       haces de luz (godrays)
-  entities/          player, character, balance y flesh (física del cuerpo), critters, props
+  entities/          player, character, balance y flesh (física del cuerpo), critters, beetles, props
   fx/                water, heat, dust
   dev/animProbe.ts   solo en desarrollo
 deprecated/          código desactivado guardado "por si acaso" (deprecated.md) y sus assets
@@ -103,6 +103,10 @@ fotograma en `LightMaps`, en este orden:
 - Cuevas (el plano en `plan`, las excava `Caves.getMountain`): salas en cadena de abajo arriba, algunas laterales, bocas que dan
   a repisas, un piso que cruza de lado a lado y una bajada a la sala más cercana del subsuelo. Los túneles entran a las
   salas por un lado (`door`) y bajo salas y bocas se guarda roca (`keep`): si no, se comerían el suelo.
+- Nada suelto: sobre las cuevas queda siempre un techo (`MOUNTAIN_ROOF`; `Mountains.openAt` lo abre solo en las bocas, los túneles bajan bajo
+  los collados con `dive` y las salas se corren o bajan con `settle`); solo hay boca donde la ladera es empinada (`MOUNTAIN_MOUTH_MAX`); una
+  punta estrecha asoma como mucho `MOUNTAIN_TIP`; `cleanup` quita cualquier roca suelta que no sea una losa, `trimSlivers` los filos que se
+  dibujarían como puntos, y el shader los granos del borde sin roca al lado.
 - Sitios para colocar cosas: `World.poisNear(x0, x1)` → repisas, bocas, salas y cimas, `x`, `y`, `hw`. Solo
   las salas tienen el suelo llano; los rellanos de fuera son los más suaves que deja la erosión.
 - Pizarra (`slateAt`): va en el alfa de `uBuild` con b = 255. Los huecos del borde (`chippedAt`) los deciden siempre las piedras de
@@ -157,6 +161,8 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 - Ragdoll: tumbado, la caja no existe y manda el cuerpo (`followBody`; la cámara va con él). Cuando se para (`bodyCalm`, o
   `RAGDOLL_MAX`), `settle` pone la caja en el sitio libre más cercano al cuerpo y ahí se levanta. Las teclas no cuentan hasta el
   final; las de saltar y agacharse hay que volver a pulsarlas, y el control vuelve poco a poco (`RAGDOLL_RECOVER`).
+- **Encogerse en el aire** (S volando o saltando, `tuck` en `player.ts`): la caja baja a `PLAYER_CROUCH_MIN` subiendo sobre todo los pies, y al
+  soltar se estira solo si cabe de pie entera. `shift` le dice al dibujo cuánto se han movido los pies por eso, para que el cuerpo no salte.
 - `settlePose` borra lo que la animación recordaba del sitio anterior. Hay que llamarla siempre que el cuerpo aparezca en otro lado.
 
 ### Movimiento físico (el clásico está en `deprecated/movimiento-clasico/`)
@@ -189,6 +195,9 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 - `impact` es la velocidad que tendría sin aire, según la altura caída: los umbrales del ragdoll son los mismos en los dos modos.
 - Hombros: nunca giran hacia atrás más de `SHOULDER_BACK` (nada de brazos a crol). Es lo último que se aplica en `flesh.step`, y en el ragdoll en `Character.limb`,
   que además limita lo rápido que se ve girar cada miembro (`LIMB_TURN`): tumbado y levantándose no hay saltos aunque la física los dé.
+  Levantarse (`getupGoals`): pasos `GU_STEPS` (mano, mano, rodilla, rodilla, pie delante y mano al muslo, empujar). Lo que apoya se clava al
+  suelo de verdad (`support`), el cuerpo se adapta al techo (`roomAt`) y cada paso espera al anterior. El control vuelve cuando acaba (`player.waitBody`).
+  Cayendo, `stepRagdoll` no deja que el cuerpo entero gane velocidad de la nada (un pie enganchado en un saliente lo lanzaba hacia arriba).
 - Caer de altura sin llegar a batacazo (`HARD_LAND_*`): se encoge, dobla la espalda y adelanta los brazos, y luego se recompone. Un salto normal no llega (`HARD_LAND_VY`).
 - El tobillo se queda siempre por debajo de la cadera (`LEG_FOLD`): si no, el muslo daba la vuelta por arriba al plegar la pierna.
 - Pegando, los dos brazos quedan fuera de la física: son solo de la animación. El golpe va en ángulos seguidos (nada de "el camino más corto", que cambiaba de lado a mitad), y uno
@@ -199,12 +208,32 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 
 ## Rendimiento
 
+Brillo de las setas y del musgo: dibujo encendido (`GLOW_PROP_MIN`, `MOSS_GLOW`), halo liso en el aire (`glowHaze`; solo las luces con `haze`, la linterna no) y luz del musgo a lo
+que tiene cerca (`mossLight`, sale de la distancia al borde; la zona de musgo va en el alfa del mapa de obstáculos, de 1 a 0.92).
+En los bichos rebota además como brillo dorado (`glowBounce` en `shaders/sprite.ts`, `GLOW_BOUNCE`).
+
+El terreno se calcula una vez por píxel de terreno (`TERRAIN_PIXEL_SIZE`) en una imagen aparte que se amplía (`terrainRT` en `main.ts`): sale
+idéntico y trabaja 9 veces menos. En el mapa alejado va directo a la pantalla.
+
 Casi todo el coste es de la gráfica, y lo más caro son las cuevas (rayos de sombra de la linterna y las setas).
 
 - `HEADER` (shaders/common.ts) hace que `texture()` lea siempre sin elegir tamaño sola. Sin eso, la gráfica no puede saltarse las
   ramas ni cortar los bucles. Una textura con versiones reducidas (mipmaps) se lee con `textureLod` y su `lod`.
 - Los rayos (`shadowTo`, `skyRay`) paran en cuanto han cruzado `SHADOW_SOFT` px de roca: ya no llega luz.
 - El terreno no calcula la luz del cielo ni del interior de la roca (sale siempre vacío o negro).
+- Los props se doblan y se aplastan con el personaje y con las criaturas: cada criatura nueva solo tiene que ofrecer su `Toucher`
+  (props.ts; ver `Critters.touchers`) y pasarse a `props.animate`.
+- **Cochinillas** (`critters.ts`): la cabeza sigue el contorno de la roca (`march`) y guarda el camino; las siete placas y las patas
+  van sobre él. Modos `crawl`, `ball` (disco con giro y rozamiento) y `open`. `arch` abomba cada placa para la luz. Los dibujos antiguos
+  (`cochineal_head/body/butt`) solo se cargan para calcular la paleta de 64 colores: si se quitan, cambian los colores del juego.
+- **Humo** (`fx/dust.ts`, config `DUST_*`): fluido 2D en CPU. Aire en celdas de 2 px, humo píxel a píxel, solo donde lo hay; a paso fijo de
+  1/60 s. Para sacar humo de otro sitio: `dust.emit(...)`. Lo remueven el personaje, los `touchers` y el chorro (`dust.jet`).
+  Se ve con `fx/smokeView.ts`, que lo mezcla con lo de detrás, en pocos tonos y con tramado entre ellos (sin pasar por la paleta). `dust.step` = pisadas, puño y jetpack; `dust.land` = caer de alto (`player.onLand`) y los golpes del ragdoll contra el suelo (`character.onThud`).
+  La forma del chorro del jetpack (se queda en el aire por donde pasa y se curva) es `fx/trail.ts`; `fx/heat.ts` pone dentro la onda de calor y un velo claro (`JET_FILL`, `JET_TRAIL_*`).
+  Los dos usan `render/patch.ts`: copia y repinta solo el trozo de pantalla afectado. Un efecto así no debe ser un filtro sobre la escena
+  (repasa la pantalla entera, unos 2 ms de gráfica).
+- Coleópteros (`beetles.ts`, config `BEETLE_*`): modos `fly`, `land`, `ground` y `launch`. Todo se calcula mirando a la derecha y se
+  refleja al dibujar. Las alas son varias copias translúcidas en momentos seguidos del aleteo (el borrón); las patas van a trípode, con pisada fija.
 - Lo lento de una sola vez se hace al cargar: compilar el calor del jetpack (`main.ts`) y ampliar los props para girarlos (`prepare`, rotsprite.ts). Antes daban un parón de 200-300 ms jugando.
 - No se dibujan los trozos fuera de la vista ni las capas de sprites vacías.
 - Generación: lo que solo depende de la columna se calcula una vez por columna (`Mountains.column`, `Surface.naturalHeightF`).

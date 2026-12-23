@@ -49,7 +49,7 @@ void main() {
   // Edificio (su concreto y su aire de dentro): alfa = 0.75 (nunca hay edificios en los badlands)
   // Alfa: formación de 0 (dentro) a 0.5 (fuera), hueco de la formación 0.55, aire 1
   bool hole = bm.a > 0.5 && (bm.b < 0.01 || (max(bm.r, bm.g) < 0.01 && bm.b < 0.8));    // (b = 0.63: hueco en la pizarra; 1: pizarra)
-  fragColor = vec4(r, t.g, t.b, bm.g > 0.5 ? 0.75 : form > 0.0 ? 0.5 * (1.0 - form) : hole ? 0.55 : 1.0);
+  fragColor = vec4(r, t.g, t.b, bm.g > 0.5 ? 0.75 : form > 0.0 ? 0.5 * (1.0 - form) : hole ? 0.55 : under > 32.0 ? 1.0 - 0.08 * smoothstep(0.42, 0.6, t.a) : 1.0);
 }
 `;
 
@@ -184,9 +184,24 @@ float bgLumps(float x) {
   float small = lumpRow(x + 7.0, ${(BG_LUMP_WIDTH * 0.45).toFixed(2)}, 101);
   return max(big, big * 0.55 + small * 0.5);   // 0..1: 1 = cima de un bulto
 }
-bool bgEdgeCut(float under, vec2 cell, float unit) {
+bool bgEdgeCut(float under, vec2 cell, float unit, vec2 uv, bool mountain) {
   if (under > ${BG_LUMP_DEPTH.toFixed(1)} + 1.0) return false;
-  return under < ${BG_LUMP_DEPTH.toFixed(1)} * (1.0 - bgLumps((cell.x + 0.5) * unit));
+  float x = (cell.x + 0.5) * unit, wall = 0.0;
+  if (mountain) {
+    // En una pared, los bultos se miran en el punto del borde más cercano: por columnas dejaban píxeles sueltos en el aire
+    vec2 e = vec2(4.0 / uWorldPerUV, 0.0);
+    vec2 g = vec2(decodeField(texture(uField, uv + e.xy).g) - decodeField(texture(uField, uv - e.xy).g), decodeField(texture(uField, uv + e.yx).g) - decodeField(texture(uField, uv - e.yx).g));
+    if (dot(g, g) > 1e-4) { vec2 n = normalize(g); x -= n.x * under; wall = smoothstep(0.45, 0.85, abs(n.x)); }
+  }
+  return under < ${BG_LUMP_DEPTH.toFixed(1)} * (1.0 - mix(bgLumps(x), 0.6, wall));   // (de pie, sin bultos: saldrían agujas de lado)
+}
+// ¿Se pinta roca en la celda c? (la misma cuenta que en main, para mirar a los vecinos)
+bool rockCell(vec2 c, float unit, vec2 uv, float lod) {
+  vec2 q = (c + 0.5) * unit;
+  vec4 t = texture(uField, uv);
+  Edge e = terrainEdge(c, q, decodeField(t.r), t.b);
+  if (e.f > 0.0) return false;
+  return !chippedAt(e, e.sand ? textureLod(uSandNormal, q / vec2(textureSize(uSand, 0)), lod).b : textureLod(uNormal, q / vec2(textureSize(uTile, 0)), lod).b);
 }
 ${SHAFT_COLOR}
 void main() {
@@ -242,6 +257,21 @@ void main() {
   if (slate) nm = matN(SLATE_N, q, lod);
   float stone = nm.b;                           // altura en la textura: 1 = centro de piedra, 0 = junta
   bool chipped = !metal && !concrete && chippedAt(E, chipStone);
+  // En las montañas, un grano del borde sin roca al lado y con el cielo detrás sería un píxel flotando: fuera
+  if (slateA > 0.02 && !slab && !chipped && f <= 0.0 && f > -uChipDepth - 1.0 && under <= 3.0 && t.a <= 0.5) {
+    int near = 0;
+    for (int k = 0; k < 9 && near < 3; k++) {
+      vec2 o = vec2(k % 3 - 1, k / 3 - 1);
+      if (k != 4 && rockCell(cell + o, unit, uv + o * unit / uWorldPerUV, lod)) near++;
+    }
+    // (con dos al lado puede ser una miga de tres: se mira si hay algo más allá)
+    bool far = near > 2;
+    for (int k = 0; k < 25 && near == 2 && !far; k++) {
+      vec2 o = vec2(k % 5 - 2, k / 5 - 2);
+      if (max(abs(o.x), abs(o.y)) > 1.5 && rockCell(cell + o, unit, uv + o * unit / uWorldPerUV, lod)) far = true;
+    }
+    chipped = !far;
+  }
 
   if (f <= 0.0 && !chipped) {
     // Normal del borde: la pendiente del campo apunta hacia el aire. Cerca del borde inclina la luz (bisel).
@@ -303,13 +333,13 @@ void main() {
     // Tierra mojada: la misma, cada vez más oscura al acercarse al agua (sin textura aparte: no hay borde)
     if (!metal && !concrete && !slab) albedo *= mix(vec3(1.0), vec3(${WET_DARK.map((v) => v.toFixed(2)).join(', ')}), clamp(floor(E.wet * 3.0 + stone) / 3.0, 0.0, 1.0));
     // La linterna solo entra en la franja del borde de la roca (no en la luz mínima del interior)
-    fragColor = vec4(albedo * terrainTone(shade(N, q, lm, smoothstep(8.0, 40.0, under)) * depth * rim + (flash + spill) * fndl * d, texL, dark, cell), 1.0);
-    fragColor.rgb = expose(fragColor.rgb + albedo * uMossGlow * mossy);      // el musgo brilla un poco por sí mismo
+    fragColor = vec4(albedo * terrainTone(shade(N, q, lm, smoothstep(8.0, 40.0, under)) * depth * rim + mossLight(q) * (1.0 - mossy) + (flash + spill) * fndl * d, texL, dark, cell), 1.0);
+    fragColor.rgb = expose(fragColor.rgb + albedo * uMossGlow * mossy * (0.75 + 0.5 * vnoise(q * 0.07 + 23.0)));      // el musgo brilla por sí mismo, a manchas
     if (uUnlit > 0.5) fragColor = vec4(albedo, 1.0);
   }
   // Fondo: el de las cuevas y, sobre la superficie, la pared de fondo de los badlands (va en el canal del musgo; sigue
   // un poco por debajo de la superficie, así se junta con el fondo de las cuevas sin corte)
-  else if ((under > 0.0 && (house || !bgEdgeCut(under, cell, unit))) || (under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5)) {
+  else if ((under > 0.0 && (house || !bgEdgeCut(under, cell, unit, uv, bm.b > 0.5))) || (under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5)) {
     // Junto a las paredes, el fondo de la cueva se oscurece (sombra de contacto)
     // (dentro de un edificio no: sus esquinas rectas harían un corte en L en la sombra; ahí el aire lleva el concreto)
     float ao = house ? 1.0 : mix(uCaveShadow, 1.0, smoothstep(0.0, uCaveShadowWidth, f));
@@ -349,10 +379,12 @@ void main() {
     float sh = shaftWallAt(q);
     vec3 shaftL = sh > 0.0 ? uSunColor * sh * ${SHAFT_LIGHT.toFixed(2)} * max(dot(Nb, uSunDir), 0.0) / band : vec3(0.0);
     float relB = dot(rockB, LUM) / max(slateB ? dot(matA(SLATE, q, 5.0), LUM) : dot(uRock, LUM), 1e-3);
-    vec3 lightB = shade(Nb, q, lmB, 1.0) * ao + shaftL * ao + flashBg * fndl * 1.4 * ao;
+    vec3 moss = mossLight(q);
+    vec3 lightB = shade(Nb, q, lmB, 1.0) * ao + shaftL * ao + flashBg * fndl * 1.4 * ao + moss * 1.6 / band;
     // (la pared lisa de un edificio, sin azar en el corte entre tonos: saldría punteado)
     fragColor = vec4(alb * (house ? steps(lightB) : terrainTone(lightB, relB, 0.0, cell)) * band + haze * uCave, 1.0);
-    fragColor.rgb = expose(fragColor.rgb);
+    // El halo de las setas y del musgo: no es la pared, es el aire de delante
+    fragColor.rgb = expose(fragColor.rgb + glowHaze(q, moss));
     // Bocas de cueva: el aire iluminado por el haz, desde el borde mismo (los de los arcos van en shaft.ts, sobre el cielo)
     vec4 air = shaftColor(max(shaftCaveAt(q) - shaftAt(q), 0.0)) * ${SHAFT_WALL_AIR.toFixed(2)};
     fragColor.rgb = fragColor.rgb * (1.0 - air.a) + air.rgb;

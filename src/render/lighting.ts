@@ -22,6 +22,7 @@ export interface PointLight {
   radius: number;               // hasta dónde llega (píxeles)
   color: number;                // 0xRRGGBB
   intensity: number;            // fuerza (1 = normal)
+  haze?: boolean;               // hace halo en el aire (las setas; la linterna y su rebote, no)
 }
 
 const rgb = (hex: number): RGB => [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
@@ -118,7 +119,7 @@ export class Lighting {
       if (l.x + l.radius < viewX || l.x - l.radius > viewX + viewW || l.y + l.radius < viewY || l.y - l.radius > viewY + viewH) continue;
       const c = rgb(l.color);
       pos.set([l.x, l.y, l.radius, l.intensity], n * 4);
-      col.set([c[0], c[1], c[2], 0], n * 4);
+      col.set([c[0], c[1], c[2], l.haze ? 1 : 0], n * 4);
       n++;
     }
     u.uLightCount = n;

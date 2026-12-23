@@ -1,9 +1,9 @@
 import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphics, RenderTexture, Sprite, Texture, TextureSource, UniformGroup, defaultFilterVert } from 'pixi.js';
 import {
   BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, SEED, NEW_SEED_KEY,
-  CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
-  CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
-  PALETTE_COLORS, PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE,
+  TERRAIN_PIXEL_SIZE, CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
+  CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
+  PALETTE_COLORS, PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
 } from './config';
 import { World } from './world/world';
 import { isGround } from './world/tiles';
@@ -12,8 +12,10 @@ import { PlayerLayer } from './render/playerLayer';
 import { SHAFT_FRAGMENT } from './render/shaders/shaft';
 import { Water } from './fx/water';
 import { Heat } from './fx/heat';
+import { Trail } from './fx/trail';
 import { Palette } from './fx/palette';
 import { Critters } from './entities/critters';
+import { Beetles } from './entities/beetles';
 import { Props } from './entities/props';
 import { DebugCamera } from './core/camera';
 import { Spring } from './core/spring';
@@ -22,6 +24,7 @@ import { Player } from './entities/player';
 import { Character, CHAR_PARTS } from './entities/character';
 import { Lighting } from './render/lighting';
 import { Dust } from './fx/dust';
+import { SmokeView } from './fx/smokeView';
 
 // Todo pixelado, sin suavizado
 TextureSource.defaultOptions.scaleMode = 'nearest';
@@ -75,7 +78,12 @@ async function start() {
   // Terreno y sprites, juntos: van a la paleta (el cielo, detrás, no)
   const land = new Container();
   scene.addChild(land);
-  land.addChild(world.container);
+  // El terreno se calcula una vez por píxel de terreno en esta imagen, que se muestra ampliada: sale lo mismo que pintándolo en la
+  // pantalla y la gráfica trabaja 9 veces menos (era casi todo lo que costaba un fotograma). En el mapa va directo
+  const terrainRT = RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest', dynamic: true });
+  const terrainSprite = new Sprite(terrainRT), terrainHolder = new Container();
+  land.addChild(terrainSprite);
+  terrainHolder.addChild(world.container);
 
   // Los sprites (jugador, bichos, marcas...) se dibujan a resolución baja en esta textura transparente...
   // (un píxel más de ancho y de alto: la imagen se desplaza una fracción de píxel con la cámara y así no se ve el borde)
@@ -122,19 +130,23 @@ async function start() {
   const character = new Character(textures, world);
   const props = await Props.create(world, seed, lighting);
   const critters = await Critters.create(world, seed);
+  const beetles = await Beetles.create(world, seed);
   const dust = new Dust(world);
-  const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, ...Object.values(textures), ...props.textures, ...critters.textures]) : null;
+  const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, ...Object.values(textures), ...props.textures, ...critters.paletteTextures]) : null;
   const water = new Water(world, seed, palette);
   // Onda de calor del jetpack (encima de todo, solo mientras se vuela)
   // El personaje va en su propia capa, encima de los demás sprites
   const layers = new SpriteLayers(world);
   const playerLayer = new PlayerLayer(layers, character.container);
   land.addChild(playerLayer.view);
-  const heat = new Heat(playerLayer.raw, playerLayer.rect);
-  heat.filter.enabled = false;
+  const trail = new Trail(world);
+  const heat = new Heat(playerLayer.raw, playerLayer.rect, trail);
   palette?.rebuild(lighting);
   if (palette) land.filters = [palette.filter];
-  scene.filters = [water.filter, heat.filter];
+  const smoke = new SmokeView(dust, layers, playerLayer.raw, playerLayer.rect);
+  scene.filters = [water.filter];
+  app.stage.addChildAt(smoke.patch.view, app.stage.getChildIndex(scene) + 1);
+  app.stage.addChildAt(heat.patch.view, app.stage.getChildIndex(scene) + 2);
   let jetPow = 0, jetSmokeT = 0;
 
   // ── Capas de sprites, de atrás adelante ──
@@ -154,18 +166,20 @@ async function start() {
   layers.add(props.layers.matte, MATERIALS.matte, { prerender: true });
   layers.add(props.layers.rock, MATERIALS.rock, { prerender: true });
   layers.add(critters.container, MATERIALS.critter, { prerender: true, hideOnMap: true });
-  layers.add(dust.container, MATERIALS.rock, { prerender: true });
+  layers.add(beetles.container, MATERIALS.beetle, { prerender: true, hideOnMap: true });
   root.addChild(marker);
 
   // ── Mapa alejado con cámara libre (J) ──
-  // Al entrar, la cámara libre empieza donde está el personaje y se mueve con WASD; al salir vuelve a seguirlo.
-  let mapMode = false;
+  // Al entrar, la cámara libre empieza donde está el personaje y se mueve con WASD; al salir vuelve a seguirlo. Con T, él va a ella.
+  let mapMode = false, teleporting = false;
   const setMap = (on: boolean) => {
     if (on && !mapMode) { camera.x = player.x; camera.y = player.y - 36; }
     mapMode = on;
+    teleporting = false;
   };
   window.addEventListener('keydown', (e) => {
     if (e.code === UNLIT_KEY && !e.repeat) world.shared.uniforms.uUnlit = world.shared.uniforms.uUnlit > 0.5 ? 0 : 1;
+    if (e.code === TELEPORT_KEY && !e.repeat && mapMode) teleporting = true;
     if (e.code !== MAP_KEY || e.repeat) return;
     setMap(MAP_HOLD_TO_VIEW ? true : !mapMode);
   });
@@ -215,6 +229,7 @@ async function start() {
   // ── Linterna ──
   // Además de su haz, una luz puntual donde rebota el centro del haz (va la primera: tiene sombra)
   let flashOn = false;
+  let lampLimp = 0, lampAng = 0;            // linterna: cuánto manda la cabeza en vez del ratón (0-1), y hacia dónde mira ella
   const bounce = { x: 0, y: 0, radius: FLASH_BOUNCE_RADIUS, color: FLASH_COLOR, intensity: 0 };
   lighting.lights.unshift(bounce);
   window.addEventListener('keydown', (e) => {
@@ -223,17 +238,22 @@ async function start() {
 
   // Al soltar el puñetazo el cuerpo se lanza un poco hacia delante (solo en el suelo)
   character.onPunch = (dir) => { if (player.onGround && dir * player.vx > -30) player.lunge(dir, PUNCH_PUSH); };
-  // El puño choca: polvo donde da y el cuerpo retrocede un poco; a las criaturas las lanza
-  character.punchProbe = (x, y, dx, dy) => critters.hitAt(x, y, dx, dy, PUNCH_KNOCK);
-  character.onPunchHit = (x, y, dx) => {
+  // El puño choca: el cuerpo retrocede un poco y, si es roca, salta polvo; a las criaturas las lanza
+  character.punchProbe = (x, y, dx, dy) => critters.hitAt(x, y, dx, dy, PUNCH_KNOCK) || beetles.hitAt(x, y, dx, dy, PUNCH_KNOCK);
+  character.onPunchHit = (x, y, dx, _dy, rock) => {
     player.shove(-dx * PUNCH_RECOIL, 0.8);
-    dust.step(x, y, (dx >= 0 ? -1 : 1) * 160);
+    if (rock) dust.step(x, y, (dx >= 0 ? -1 : 1) * 160);
   };
   // Cada paso levanta polvo
-  character.onStep = (x, y, vx) => dust.step(x, y, vx);
+  character.onStep = (x, y, vx) => dust.step(x, y, vx, DUST_STEP);
+
+  // Y caer de alto, mucho más
+  player.onLand = (v) => { if (v > HARD_LAND_VY) dust.land(player.view().x, player.y, Math.min(1, (v - HARD_LAND_VY) / HARD_LAND_RANGE)); };
+  // Y si va tumbado, cada golpe del cuerpo contra el suelo
+  character.onThud = (x, y, v, half) => dust.land(x, y, Math.min(1, (v - RAGDOLL_THUD) / 300) * (half ? 1 : 0.5), half ? 1 : 0.4, Math.max(5, half * 0.85));
 
   let skyVersion = lighting.version;
-  let frameDt = 1 / 60;
+  let frameDt = 1 / 60, drawTerrainAt = { x: 0, y: 0 };
   function draw(maxNewChunks: number) {
     const zoom = mapMode ? MAP_ZOOM : 1;
 
@@ -247,7 +267,10 @@ async function start() {
     const viewX = zoom === 1 ? Math.floor(camX0) : Math.round(camX0 / zoom) * zoom;
     const viewY = zoom === 1 ? Math.floor(camY0) : Math.round(camY0 / zoom) * zoom;
     props.update(viewX, viewY, viewW, viewH);
-    if (!mapMode) critters.update(frameDt, viewX, viewY, viewW, viewH, player.view());
+    if (!mapMode) {
+      critters.update(frameDt, viewX, viewY, viewW, viewH, player.view());
+      beetles.update(frameDt, viewX, viewY, viewW, viewH, player.view());
+    }
 
     // Píxeles de pantalla por píxel de juego (con el zoom del mapa, menos)
     const ppu = size.scale / zoom;
@@ -255,6 +278,7 @@ async function start() {
     const offX = zoom === 1 ? Math.round((camX0 - viewX) * ppu) : 0;
     const offY = zoom === 1 ? Math.round((camY0 - viewY) * ppu) : 0;
     world.container.position.set(-viewX * ppu - offX, -viewY * ppu - offY);
+    drawTerrainAt = { x: viewX * ppu + offX, y: viewY * ppu + offY };
     screen.position.set(-offX, -offY);
     scene.filterArea = app.screen;
     land.filterArea = app.screen;
@@ -264,13 +288,21 @@ async function start() {
     world.renderOcclusion(app.renderer, viewX, viewY, viewW, viewH);
     water.update(frameDt, viewX, viewY, viewW, viewH, viewX + offX / ppu, viewY + offY / ppu, ppu, player.view());
     lastView.x = viewX; lastView.y = viewY; lastView.ppu = ppu;
-    // Linterna: sale del pecho del personaje hacia el ratón
+    // Linterna: va en la frente del personaje, dibujado como esté (de pie, encogido, dando tumbos). Apunta al ratón, y
+    // mientras está tumbado o levantándose, hacia donde mire la cabeza
     if (flashOn && !mapMode) {
-      const ox = player.x + player.facing * 3, oy = player.y - 46;
+      const lamp = character.lamp((x, y) => isGround(world.getTile(x, y))), ox = lamp.x, oy = lamp.y;
       const mx = viewX + mouse.x / ppu, my = viewY + mouse.y / ppu;
-      const ang = Math.atan2(my - oy, mx - ox);
+      const turn = (a: number, b: number) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a));
+      const limp = character.ragdolling;
+      lampLimp += ((limp ? 1 : 0) - lampLimp) * (1 - Math.exp(-frameDt / (limp ? 0.05 : 0.12)));
+      if (lampLimp < 0.01) lampLimp = 0;
+      // (la cabeza gira a saltos de píxel: el haz la sigue suavizado para no dar tirones)
+      lampAng = lampLimp > 0 ? turn(lampAng, lampAng + (turn(lampAng, lamp.angle) - lampAng) * (1 - Math.exp(-frameDt / 0.05))) : lamp.angle;
+      const aim = Math.atan2(my - oy, mx - ox), ang = aim + (turn(aim, lampAng) - aim) * lampLimp;
       // La mancha va sobre el ratón (como mucho, al alcance de la linterna)
-      const dist = Math.max(8, Math.min(Math.hypot(mx - ox, my - oy), FLASH_RANGE));
+      const far = Math.min(Math.hypot(mx - ox, my - oy), FLASH_RANGE);
+      const dist = Math.max(8, far + (FLASH_RANGE * 0.5 - far) * lampLimp);
       const tx = ox + Math.cos(ang) * dist, ty = oy + Math.sin(ang) * dist;
       world.setFlashlight(true, ox, oy, ang, tx, ty, dist);
       // El rebote sale de lo que para el haz si choca antes de llegar al ratón; si no, de la mancha en la pared del fondo
@@ -293,29 +325,58 @@ async function start() {
     shaftSprite.width = lowRes.width; shaftSprite.height = lowRes.height;
     shaftSprite.visible = !mapMode;
     marker.visible = mapMode;
+    {
+      const n = TERRAIN_PIXEL_SIZE, small = zoom === 1 && n > 1;
+      terrainSprite.visible = small;
+      if (small && terrainHolder.parent) land.removeChild(terrainHolder);
+      if (!small && !terrainHolder.parent) land.addChildAt(terrainHolder, 0);
+      if (small) {
+        const cx = Math.floor(drawTerrainAt.x / n), cy = Math.floor(drawTerrainAt.y / n);      // la primera celda a la vista
+        const w = Math.ceil(size.canvasW / n) + 1, h = Math.ceil(size.canvasH / n) + 1;
+        if (terrainRT.width !== w || terrainRT.height !== h) terrainRT.resize(w, h);
+        terrainSprite.scale.set(n);
+        terrainSprite.position.set(cx * n - drawTerrainAt.x, cy * n - drawTerrainAt.y);
+        world.container.scale.set(ppu / n);
+        world.container.position.set(-cx, -cy);
+        app.renderer.render({ container: terrainHolder, target: terrainRT, clear: true, clearColor: [0, 0, 0, 0] });
+      }
+    }
     layers.update(app.renderer, viewX, viewY, zoom, lowRes.width, lowRes.height, mapMode);
     app.renderer.render({ container: root, target: lowRes, clear: true, clearColor: [0, 0, 0, 0] });
     // Onda de calor: la vista (anclada a los píxeles del mundo) y la silueta del personaje (que no se deforma)
     playerLayer.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, character.anchor, !mapMode);
-    heat.draw(viewX + offX / ppu, viewY + offY / ppu, ppu);
+    smoke.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, !mapMode);
+    heat.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu);
   }
 
-  // Carga todo lo que se ve de golpe antes de empezar, para que no salga a trozos. Con el calor del jetpack encendido un
-  // instante: así su shader se compila ahora y no da un parón la primera vez que se vuela
-  heat.update(0, 0, 0, 0, 1, 1, 1);
+  // Carga todo lo que se ve de golpe antes de empezar, para que no salga a trozos. El humo y el chorro del jetpack se pintan un
+  // instante en una esquina: así sus shaders se compilan ahora y no dan un parón la primera vez que salen
   draw(Infinity);
+  for (const p of [smoke.patch, heat.patch]) p.place(app.renderer, 0, 0, 8, 8);
   app.render();
-  heat.update(0, 0, 0, 0, 1, 1, 0);
 
   const camX = new Spring(camera.x), camY = new Spring(camera.y);          // dónde está la cámara siguiendo al personaje (sin el ratón)
+  /** T en el mapa: en cuanto está cargado lo de alrededor de la marca, el personaje aparece ahí y se vuelve a la vista normal */
+  function teleport() {
+    for (const [dx, dy] of [[-200, -200], [200, -200], [0, 0], [-200, 200], [200, 200]]) if (!world.isLoaded(camera.x + dx, camera.y + dy)) return;
+    const res = player.teleport(camera.x, camera.y);
+    if (typeof res === 'object') { camera.x = res.x; camera.y = res.y; return; }   // en el aire y sin suelo a la vista: la vista baja a buscarlo
+    teleporting = false;
+    if (!res) return;
+    character.teleport(player.view());
+    camX.set(player.view().x); camY.set(player.camY - 36);
+    setMap(false);
+  }
   function tick(dt: number) {
     frameDt = dt;
+    if (teleporting) teleport();
     player.update(dt, !mapMode);
     character.lookAt = mouse.moved && !mapMode ? { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu } : null;
     character.update(dt, player.view());
     player.feelBody(character.flesh.com, character.flesh.twist);
     if (character.ragdolling) player.followBody(character.bodyX, character.bodyY, character.bodyCalm);
     if (character.standFace !== null) player.facing = character.standFace;
+    player.waitBody(character.getupLeft);
     // Jetpack: el chorro (cono de calor) va de la boquilla hasta el suelo; donde lo toca, levanta humo a los lados
     {
       jetPow += ((player.jetting ? 1 : 0) - jetPow) * (1 - Math.exp(-dt * (player.jetting ? 10 : 5)));
@@ -324,20 +385,22 @@ async function start() {
       for (let d = 2; d <= JET_HEAT_REACH; d++) {
         if (isGround(world.getTile(nz.x + nz.dx * d, nz.y + nz.dy * d))) { len = d; hit = true; break; }
       }
-      heat.update(dt, nz.x, nz.y, nz.dx, nz.dy, len, jetPow);
+      trail.update(dt, nz, player.view(), player.jetting);
+      heat.update(dt, nz.dx, nz.dy, trail.live);
       water.jet.x = nz.x; water.jet.y = nz.y; water.jet.dx = nz.dx; water.jet.dy = nz.dy; water.jet.power = jetPow;
+      Object.assign(dust.jet, { x: nz.x, y: nz.y, dx: nz.dx, dy: nz.dy, len, spread: len * Math.tan(JET_HEAT_ANGLE), power: jetPow });
       jetSmokeT -= dt;
       if (hit && player.jetting && jetSmokeT <= 0) {
         jetSmokeT = JET_SMOKE_RATE * (0.6 + len / JET_HEAT_REACH);      // más cerca del suelo, más humo
         const gx = nz.x + nz.dx * len, gy = nz.y + nz.dy * len;
         const spread = 3 + len * Math.tan(JET_HEAT_ANGLE);
         const side = Math.random() < 0.5 ? -1 : 1;
-        dust.step(gx + side * spread * Math.random(), gy, -side * 160);   // el humo sale hacia fuera del chorro
+        dust.step(gx + side * spread * Math.random(), gy, -side * 160, (0.3 + 0.7 * (1 - len / JET_HEAT_REACH)) * jetPow);   // hacia fuera del chorro, y más cuanto más cerca del suelo
       }
     }
-    dust.update(dt, player.x, player.y);
+    dust.update(dt, [...critters.touchers, ...beetles.touchers], player.view());
     world.updateFootprints(dt, character.feet(player.onGround && !player.knocked));
-    props.animate(dt, player.view());
+    props.animate(dt, player.view(), [...critters.touchers, ...beetles.touchers]);
     // La cámara persigue al personaje a su aire (muelle sin rebote, más firme cuanto más lejos). Si aparece en otro sitio, salta con él
     {
       const tx = player.view().x, ty = player.camY - 36;
@@ -372,7 +435,7 @@ async function start() {
 
   // Solo en desarrollo: acceso desde la consola para depurar (no va en el juego final)
   if (import.meta.env.DEV) {
-    const g = { app, world, player, character, tick, water, props, critters, camera, draw, lowRes, dust };
+    const g = { app, world, player, character, tick, water, props, critters, beetles, camera, draw, lowRes, dust, trail };
     (window as any).__game = g;
     import('./dev/animProbe').then((m) => m.installAnimProbe(g));
   }

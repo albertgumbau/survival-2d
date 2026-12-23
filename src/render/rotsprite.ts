@@ -93,6 +93,9 @@ export class RotSprite {
     this.set = build(key, texture, ax, ay, steps);
   }
 
+  /** El giro con el que está dibujado (sprite.rotation se queda a 0) */
+  get angle() { return ((this.idx * Math.PI * 2) / this.set.steps) * (this.sprite.scale.x < 0 ? -1 : 1); }
+
   /** Cambia la rotación del sprite por la imagen ya girada más cercana (stick = pasos que se tiene que apartar para cambiar) */
   apply(stick = 0.65) {
     const s = this.sprite;

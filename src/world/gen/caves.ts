@@ -1,9 +1,9 @@
 import { mulberry32, hashInt } from '../../util/random';
 import { Surface } from './surface';
-import type { Mountain, Room } from './mountains';
+import type { Mountain, Mouth, Room } from './mountains';
 import { S, N } from './field';
 import {
-  MOUNTAIN_TUNNEL, REGION_WIDTH, REGION_HEIGHT, CAVERN_WIDTH_MIN, CAVERN_WIDTH_MAX, CAVERN_FLATNESS,
+  MOUNTAIN_ROOF, PLAYER_HEIGHT, MOUNTAIN_TUNNEL, REGION_WIDTH, REGION_HEIGHT, CAVERN_WIDTH_MIN, CAVERN_WIDTH_MAX, CAVERN_FLATNESS,
   DIAGONAL_LINK_CHANCE, TUNNEL_RADIUS_MIN, TUNNEL_RADIUS_MAX, TUNNEL_MIN_HEIGHT, TUNNEL_WOBBLE,
   ENTRANCE_CHANCE, ENTRANCE_MAX_DEPTH, CHAMBER_CHANCE, CHAMBER_SIZE, SHAFT_CHANCE, SHAFT_SURFACE_CHANCE, SHAFT_WOBBLE, SHAFT_RADIUS,
 } from '../../config';
@@ -72,9 +72,10 @@ export class Caves {
     caves = [];
     this.mountains.set(m.c, caves);
     const rng = mulberry32(hashInt(m.c, 6607, this.seed)), R = MOUNTAIN_TUNNEL, mid = R[0] - 4;
-    const tunnel = (ax: number, ay: number, bx: number, by: number, r: number, wobble: number) => {
+    const tunnel = (ax: number, ay: number, bx: number, by: number, r: number, wobble: number, mouth?: Mouth) => {
       const nodes: number[] = [];
       this.link(nodes, ax, ay, bx, by, rng, r, wobble, false);
+      this.dive(nodes, mouth);
       caves!.push(makeCave(nodes));
     };
     // Puerta de una sala hacia x: un paso llano por ese lado. Lo que baja, baja desde ahí: por el centro se comería el suelo
@@ -105,7 +106,7 @@ export class Caves {
     }
     for (const b of m.mouths) {
       const r = m.rooms[b.room];
-      tunnel(r.x, r.floor - mid, b.x + b.dir * 34, b.floor - mid, R[0] + rng() * (R[1] - R[0]) * 0.5, TUNNEL_WOBBLE * 0.7);
+      tunnel(r.x, r.floor - mid, b.x + b.dir * 34, b.floor - mid, R[0] + rng() * (R[1] - R[0]) * 0.5, TUNNEL_WOBBLE * 0.7, b);
     }
     const low = m.rooms[0];
     if (low) {
@@ -120,6 +121,25 @@ export class Caves {
       if (to) tunnel(door(low, to.x), low.floor - mid, to.x, to.y, R[0], SHAFT_WOBBLE);
     }
     return caves;
+  }
+
+  /** Bajo un collado, el túnel pasa por debajo con sitio para el techo (menos al salir por su boca) */
+  private dive(nodes: number[], mouth?: Mouth) {
+    const n = nodes.length / 4, need = new Float32Array(n), W = 10;
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      const x = nodes[i * 4];
+      if (mouth && (mouth.x - x) * mouth.dir < mouth.open + 40) continue;
+      need[i] = Math.max(0, this.s.mountains.height(x) + MOUNTAIN_ROOF + PLAYER_HEIGHT + 10 - nodes[i * 4 + 1] - nodes[i * 4 + 3]);
+      if (need[i] > 0) any = true;
+    }
+    if (!any) return;
+    const max = need.map((_, i) => { let v = 0; for (let k = Math.max(0, i - W); k <= Math.min(n - 1, i + W); k++) v = Math.max(v, need[k]); return v; });
+    for (let i = 0; i < n; i++) {                              // (la bajada, en rampa: sin escalones)
+      let sum = 0, c = 0;
+      for (let k = Math.max(0, i - W); k <= Math.min(n - 1, i + W); k++) { sum += max[k]; c++; }
+      nodes[i * 4 + 1] += sum / c;
+    }
   }
 
   // ── Cuevas ───────────────────────────────────────────

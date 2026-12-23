@@ -2,7 +2,7 @@ import { World } from '../world/world';
 import { Tile, isSolid, isPlatform } from '../world/tiles';
 import {
   PLAYER_SPEED, RUN_SPEED_MULT, RUN_MAX_SLOPE, PLAYER_AIR_ACCEL, GRAVITY, JUMP_SPEED, MAX_FALL_SPEED,
-  PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_CROUCH_HEIGHT, PLAYER_CROUCH_MIN, PLAYER_CROUCH_SPEED, SLOPE_SLOWDOWN, SLOPE_SPEED_MIN, PLAYER_STEP_UP, PLATFORM_DROP_TIME, PLAYER_AIR_STEP, PLAYER_CORNER_NUDGE,
+  PLAYER_WIDTH, PLAYER_HEIGHT, PLAYER_CROUCH_HEIGHT, PLAYER_CROUCH_MIN, PLAYER_CROUCH_SPEED, PLAYER_TUCK_FEET, SLOPE_SLOWDOWN, SLOPE_SPEED_MIN, PLAYER_STEP_UP, PLATFORM_DROP_TIME, PLAYER_AIR_STEP, PLAYER_CORNER_NUDGE,
   PLAYER_LEDGE, PLAYER_STEP_DOWN, JUMP_MIN_HEADROOM,
   STUMBLE_STEP,
   JET_ACCEL, JET_BRAKE, JET_SIDE_ACCEL, JET_MAX_RISE, JET_MAX_SIDE, JET_SPOOL, RAGDOLL_FALL_VY, RAGDOLL_TIME, RAGDOLL_GETUP, RAGDOLL_MAX, RAGDOLL_RECOVER, RAGDOLL_HIT, RAGDOLL_HIT_HEAD, RAGDOLL_HIT_BODY, RAGDOLL_EDGE_VY,
@@ -32,6 +32,8 @@ export class Player implements BodyState {
   vx = 0;
   vy = 0;
   onGround = false;
+  /** Al tocar suelo tras estar en el aire: velocidad del golpe (px/s, contando la caída entera) */
+  onLand: ((impact: number) => void) | null = null;
   facing = 1;
   /** altura de la caja en píxeles (baja al agacharse) */
   height = PLAYER_HEIGHT;
@@ -74,6 +76,8 @@ export class Player implements BodyState {
   private jumped = false;              // está en el aire por un salto (no por un bache)
   private offX = 0;                    // lo que falta por ver de un salto de la caja en el aire (se desvanece)
   private offY = 0;
+  private lifted = 0;                  // encogido en el aire: lo que han subido los pies (la cámara no lo sigue)
+  private feetShift = 0;                   // lo que ha movido los pies el encogerse y estirarse, desde siempre (el dibujo lo descuenta)
   private spawned = false;
   private visual: BodyState = { x: 0, y: 0, vx: 0, vy: 0, onGround: false, facing: 1, crouch: 0, run: false, stumble: 0, pitch: 0 };
 
@@ -98,6 +102,7 @@ export class Player implements BodyState {
     v.pitch = this.lean.angle; v.spin = this.lean.vel;
     v.wild = this.onGround || this.jetting ? 0 : this.lean.lost;
     v.fight = this.onGround ? 0 : this.lean.fight; v.steer = this.lean.steer;
+    v.shift = this.feetShift;
     if (this.body) { v.x = this.body.x; v.y = this.body.y + 6; }
     v.knock = this.knockT > RAGDOLL_GETUP ? { id: this.knockId, t: this.knockT, vx: this.knockVx, vy: this.knockVy, hit: this.knockHit } : null;
     return v;
@@ -112,7 +117,7 @@ export class Player implements BodyState {
   }
 
   /** A qué altura mira la cámara: la de los pies, o la del cuerpo si está tumbado */
-  get camY() { return this.body ? this.body.y + 12 : this.y + this.remY + this.offY; }
+  get camY() { return this.body ? this.body.y + 12 : this.y + this.remY + this.offY + this.lifted; }
 
   /** Empujón de lado dado a esa altura del cuerpo (1 = la cabeza, 0 = el centro, -1 = los pies) */
   shove(dv: number, height: number) { this.vx += dv; this.lean.hit(dv, height); }
@@ -127,6 +132,8 @@ export class Player implements BodyState {
   feelBody(com: number, twist: number) { this.com = com; this.twist = twist; }
 
   /** Tumbado: dónde está el cuerpo y si ya se ha parado. La cámara lo sigue y ahí se levantará */
+  /** Levantándose: el control vuelve cuando el cuerpo está de pie de verdad (left = s que le quedan) */
+  waitBody(left: number) { if (this.knockT > 0 && this.knockT <= RAGDOLL_GETUP) this.knockT = Math.max(1e-4, Math.min(left, RAGDOLL_GETUP)); }
   followBody(x: number, y: number, calm: boolean) { if (this.knockT > RAGDOLL_GETUP) this.body = { x, y, calm }; }
 
   constructor(private world: World, x: number, y: number) {
@@ -201,6 +208,38 @@ export class Player implements BodyState {
     return Infinity;
   }
 
+
+  /**
+   * En el aire: con S se encoge como un ovillo (los pies suben hacia el cuerpo y la cabeza baja), y al soltarla se estira en
+   * cuanto cabe de pie entero, aquí y un poco a cada lado, hacia donde haya sitio. Si no cabe, sigue encogido.
+   */
+  private tuck(want: boolean, rate: number) {
+    const move = (d: number) => { this.y += d; this.lifted -= d; this.feetShift += d; };
+    if (want) {
+      const total = PLAYER_HEIGHT - PLAYER_CROUCH_MIN;
+      for (let i = 0; i < rate && this.height > PLAYER_CROUCH_MIN; i++) {
+        if ((this.height * PLAYER_TUCK_FEET) % total < PLAYER_TUCK_FEET) move(-1);
+        this.height--;
+      }
+      return;
+    }
+    const grow = PLAYER_HEIGHT - this.height;
+    if (grow <= 0) return;
+    // Cuánto de lo que crece va hacia abajo: lo más parecido a deshacer lo que se encogió
+    const sides = [0, 4, -4].filter((d) => d === 0 || !this.collides(this.x + d, this.y));
+    const best = Math.round(grow * PLAYER_TUCK_FEET / (PLAYER_HEIGHT - PLAYER_CROUCH_MIN));
+    let down = -1;
+    for (let k = 0; k <= grow && down < 0; k++) for (const g of [best + k, best - k]) {
+      if (g >= 0 && g <= grow && sides.every((d) => !this.collides(this.x + d, this.y + g, PLAYER_HEIGHT))) { down = g; break; }
+    }
+    if (down < 0) return;
+    for (let i = 0, up = grow - down; i < rate && down + up > 0; i++) {
+      const d = down >= up ? 1 : 0;
+      if (this.collides(this.x, this.y + d, this.height + 1)) return;
+      if (d) { move(1); down--; } else up--;
+      this.height++;
+    }
+  }
 
   /** Altura del suelo en la columna x (solo para medir la pendiente, no mueve nada) */
   private groundY(x: number): number {
@@ -371,6 +410,38 @@ export class Player implements BodyState {
     return true;
   }
 
+  /**
+   * Aparece en (x, y): en el sitio libre más cercano donde quepa de pie y, si queda en el aire, en el suelo de debajo.
+   * Si no hay sitio cerca devuelve false, y si el suelo aún no está generado, el punto que hay que cargar para seguir
+   * buscándolo; en los dos casos no se mueve
+   */
+  teleport(x: number, y: number): boolean | { x: number; y: number } {
+    const cx = Math.round(x), cy = Math.round(y + PLAYER_HEIGHT / 2), H = PLAYER_HEIGHT, STEP = 6;
+    const free = (px: number, py: number) => !this.collides(px, py, H) && !this.overlapsFull(px, py, H);
+    let to: { x: number; y: number } | null = null;
+    for (let r = 0; r <= 100 && !to; r++) {                    // en cuadrados cada vez más grandes; en cada uno, el más cercano
+      let best = Infinity;
+      for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j += Math.abs(i) === r ? 1 : Math.max(1, 2 * r)) {
+        const d = i * i + j * j;
+        if (d < best && free(cx + i * STEP, cy + j * STEP)) { best = d; to = { x: cx + i * STEP, y: cy + j * STEP }; }
+      }
+    }
+    if (!to) return false;
+    const half = PLAYER_WIDTH / 2 + 1, loaded = (py: number) => this.world.isLoaded(to!.x - half, py) && this.world.isLoaded(to!.x + half, py);
+    while (loaded(to.y + 2) && !this.collides(to.x, to.y + 1, H)) to.y++;
+    if (!loaded(to.y + 2)) return { x: to.x, y: to.y - H / 2 };
+    this.x = to.x; this.y = to.y; this.height = H; this.crouch = 0;
+    this.vx = this.vy = this.remX = this.remY = this.offX = this.offY = 0;
+    this.knockT = this.downT = this.recover = this.impact = this.airT = this.dropT = this.loadT = this.saved = 0;
+    this.com = this.twist = this.jolt = this.slope = this.jetPower = this.hit = this.lifted = 0;
+    this.body = null; this.lean.reset();
+    this.running = this.jetting = this.jetReady = this.jumped = false;
+    this.stale = new Set(this.keys);
+    this.onGround = this.collides(this.x, this.y + 1);
+    this.spawned = true;
+    return true;
+  }
+
   /** ¿Ha caído solo sobre un canto o en una ladera muy empinada? Devuelve a qué lado está la roca (-1, 1) o 0 si pisa bien */
   private badFooting(): number {
     const l = this.x - PLAYER_WIDTH / 2;
@@ -444,6 +515,7 @@ export class Player implements BodyState {
     if (this.knockT > 0) { this.updateDown(dt); return; }
     const fade = Math.exp(-dt / 0.05);
     this.offX *= fade; this.offY *= fade;
+    if (this.onGround) this.lifted *= fade;
     this.recover = Math.max(0, this.recover - dt);
     const k = this.keys;
     const dirIn = controlled ? ((k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0)) : 0;
@@ -481,7 +553,9 @@ export class Player implements BodyState {
       goal = Math.max(PLAYER_CROUCH_MIN, Math.min(PLAYER_CROUCH_HEIGHT, Math.floor(room) - 2));
     }
     const rate = Math.max(1, Math.round(220 * dt));
-    for (let i = 0; i < rate; i++) {
+    // (un bache al andar no cuenta como estar en el aire)
+    if (!this.onGround && (this.jumped || this.jetting || this.airT > 0.12)) this.tuck(wantCrouch, rate);
+    else for (let i = 0; i < rate; i++) {
       if (this.height > goal) this.height--;
       else if (this.height < goal && !this.collides(this.x, this.y, this.height + 1)) this.height++;
       else break;
@@ -529,9 +603,9 @@ export class Player implements BodyState {
     this.moveX(this.vx * dt);
     if (this.hit !== 0) { const side = this.hit; this.hit = 0; this.vx = this.knockVx; this.knockDown(this.vy, side); return; }
 
-    // Salto: solo desde el suelo, con sitio sobre la cabeza y sin estar metiéndose agachado en un túnel
+    // Salto: solo desde el suelo y con sitio sobre la cabeza. Agachado también (en un túnel no hay sitio)
     let jumped = false;
-    const canJump = (jumpIn || this.loadT > 0) && !stumbling && this.onGround && !wantCrouch && this.height >= PLAYER_HEIGHT - PLAYER_DUCK && !this.collides(this.x, this.y - JUMP_MIN_HEADROOM);
+    const canJump = (jumpIn || this.loadT > 0) && !stumbling && this.onGround && !this.collides(this.x, this.y - JUMP_MIN_HEADROOM);
     // Antes de despegar flexiona las piernas un instante (corriendo, menos: ya lleva impulso)
     this.loadT = canJump ? this.loadT + dt : 0;
     if (canJump && this.loadT > FEEL_JUMP_LOAD * (1 - 0.4 * Math.min(1, Math.abs(this.vx) / 110))) {
@@ -602,6 +676,7 @@ export class Player implements BodyState {
       this.vx *= 1 - 0.45 * hard * hard;
       this.jolt = Math.max(0, this.impact - 260) / 1100;
       this.saved = 0.8;
+      this.onLand?.(this.impact);
     }
 
     // Aterrizar demasiado fuerte lo tumba

@@ -3,7 +3,7 @@ import { Noise } from '../noise';
 import type { Surface } from './surface';
 import { S, N, FIELD_RANGE } from './field';
 import {
-  MOUNTAIN_FORMS, MOUNTAIN_CELL, MOUNTAIN_CHANCE, MOUNTAIN_HALF, MOUNTAIN_HEIGHT, MOUNTAIN_OVERHANG, MOUNTAIN_CLEAR, MOUNTAIN_SLATE_BELOW,
+  MOUNTAIN_ROOF, MOUNTAIN_MOUTH_MAX, MOUNTAIN_TIP, PLAYER_HEIGHT, MOUNTAIN_FORMS, MOUNTAIN_CELL, MOUNTAIN_CHANCE, MOUNTAIN_HALF, MOUNTAIN_HEIGHT, MOUNTAIN_OVERHANG, MOUNTAIN_CLEAR, MOUNTAIN_SLATE_BELOW,
 } from '../../config';
 
 // Montañas: macizos sueltos (como mucho uno por tramo). Su perfil se levanta con crestas y luego se erosiona de verdad: la
@@ -13,6 +13,8 @@ import {
 /** Sitio donde poner cosas: por fuera, tal como sale el terreno (el más suave que haya). y = el suelo, hw = media anchura */
 export interface Poi { kind: 'ledge' | 'mouth' | 'room' | 'summit'; x: number; y: number; hw: number }
 export interface Room { x: number; floor: number; rx: number; ry: number }
+/** open = lo que entra (px) hasta que hay techo de sobra: solo ahí se puede abrir la ladera */
+export interface Mouth { room: number; x: number; floor: number; dir: number; open: number }
 export interface Mountain {
   c: number; x: number; half: number;
   /** Salas de abajo arriba. Cada una se une con la siguiente */
@@ -20,7 +22,7 @@ export interface Mountain {
   /** Salas a un lado, unidas a la sala `to` */
   side: (Room & { to: number })[];
   /** Bocas: túnel de la sala k a la pared, a la altura del suelo de la sala o algo más arriba */
-  mouths: { room: number; x: number; floor: number; dir: number }[];
+  mouths: Mouth[];
   pois: Poi[];
 }
 interface Shape {
@@ -37,6 +39,7 @@ interface Column { x: number; m: Shape | null; w: number; g: number; far: number
 const FOOT = 90;       // a cada lado, lo que tarda el bioma en empezar (px)
 const LAYERS = 5200;   // alto de la tabla de estratos (px)
 const STEP = 4;        // separación entre puntos del perfil (px)
+const TIP = 9;         // media anchura de lo que ya no es una punta (puntos del perfil)
 const smooth = (t: number) => { t = clamp01(t); return t * t * (3 - 2 * t); };
 
 export class Mountains {
@@ -162,6 +165,14 @@ export class Mountains {
         if (r > 0) { rock[i] -= r * 0.3; scree[j] += r * 0.3 * 0.5; }
       }
     }
+    // Puntas: lo que asoma estrecho sobre lo de alrededor se queda en poca cosa (un núcleo duro solo dejaba un pincho)
+    const slide = (a: Float32Array, pick: (p: number, q: number) => number) => a.map((_, i) => {
+      let v = a[i];
+      for (let k = Math.max(0, i - TIP); k <= Math.min(n - 1, i + TIP); k++) v = pick(v, a[k]);
+      return v;
+    });
+    const wide = slide(slide(rock.map((_, i) => top(i)), Math.min), Math.max);
+    for (let i = 0; i < n; i++) { const e = top(i) - wide[i]; rock[i] -= e - MOUNTAIN_TIP * (1 - Math.exp(-e / MOUNTAIN_TIP)); }
     // Rugosidad: más en la roca viva que en los derrubios. En los bordes, el terreno de siempre
     const ys = new Float32Array(n);
     for (let i = 0; i < n; i++) {
@@ -173,7 +184,7 @@ export class Mountains {
   }
 
   /** Altura del terreno en x con la montaña (antes de los salientes de las paredes) */
-  private height(x: number): number {
+  height(x: number): number {
     const m = this.shapeAt(x);
     if (!m) return this.s.naturalHeightF(x);
     const f = (x - m.x0) / STEP, i = Math.floor(f);
@@ -254,6 +265,16 @@ export class Mountains {
     return out;
   }
 
+  /** Cuánto se puede abrir la ladera en (x, y): 1 = en una boca, 0 = tiene que quedar techo */
+  static openAt(bs: Mouth[], x: number, y: number): number {
+    let o = 0;
+    for (const b of bs) {
+      const into = (b.x - x) * b.dir;                          // hacia dentro de la montaña
+      o = Math.max(o, Math.min(clamp01((Math.min(b.open, MOUNTAIN_MOUTH_MAX) + 30 - into) / 30), clamp01((into + 80) / 30), clamp01((100 - Math.abs(y - b.floor + 45)) / 30)));
+    }
+    return o;
+  }
+
   near(x0: number, x1: number): Mountain[] {
     const out: Mountain[] = [];
     for (let c = Math.floor(x0 / MOUNTAIN_CELL); c <= Math.floor(x1 / MOUNTAIN_CELL); c++) {
@@ -284,33 +305,58 @@ export class Mountains {
       while (Math.abs(x - m.x) < m.half && this.height(x) < y) x += dir * 2;
       return x;
     };
+    // Una sala necesita roca encima: si cae bajo un collado se corre hacia el centro, y si ni así, baja
+    const settle = <T extends Room>(r: T): T => {
+      const dir = side0(topX - r.x), cover = (x: number) => {
+        let c = Infinity;
+        for (let d = -0.7; d <= 0.71; d += 0.2) c = Math.min(c, r.floor - this.height(x + d * r.rx));
+        return c;
+      };
+      const want = r.ry * 1.6 + MOUNTAIN_ROOF * 2;
+      for (let d = 0; d <= 160; d += 20) if (cover(r.x + dir * d) >= want) { r.x += dir * d; return r; }
+      r.floor += Math.round(want - cover(r.x));
+      return r;
+    };
     // Salas: de abajo arriba, alternando de lado, mientras quepan
     let y = ref - 30 - rng() * 30, side = rng() < 0.5 ? -1 : 1;
-    while (y > topY + 170) {
+    while (y > topY + (out.rooms.length ? 240 : 170)) {   // (más arriba, la cima quedaría hueca)
       const L = face(y - 40, -1), R = face(y - 40, 1), room = R - L;
       if (room < 300) break;
       const rx = Math.min(room * 0.22, 75 + rng() * 60), ry = 58 + rng() * 26;
       const at = (s: number, rx: number) => (L + R) / 2 + s * Math.min(room / 2 - rx - 60, 520) * (0.3 + rng() * 0.45);
-      out.rooms.push({ x: at(side, rx), floor: Math.round(y), rx, ry });
+      out.rooms.push(settle({ x: at(side, rx), floor: Math.round(y), rx, ry }));
       // En los pisos anchos, otra sala al otro lado, algo más alta o más baja
       const rx2 = 60 + rng() * 50;
-      if (room > 800 && rng() < 0.75) out.side.push({ x: at(-side * 1.5, rx2), floor: Math.round(y + (rng() - 0.5) * 70), rx: rx2, ry: 56 + rng() * 18, to: out.rooms.length - 1 });
+      if (room > 800 && rng() < 0.75) out.side.push(settle({ x: at(-side * 1.5, rx2), floor: Math.round(y + (rng() - 0.5) * 70), rx: rx2, ry: 56 + rng() * 18, to: out.rooms.length - 1 }));
       side = -side;
       y -= 195 + rng() * 80;
     }
     // Bocas: una sala cruza la montaña de lado a lado; las demás salen por su lado más cercano (casi siempre)
     const cross = out.rooms.length > 1 ? 1 + Math.floor(rng() * Math.min(2, out.rooms.length - 1)) : 0;
+    // Una boca, si la ladera es bastante empinada para que la cueva tenga techo enseguida
+    const tryMouth = (k: number, dir: number, fl: number): Mouth | null => {
+      const r = out.rooms[k], fx = face(fl - 30, dir);
+      if (Math.abs(fx - m.x) > m.half - 30 || Math.abs(fx - r.x) < r.rx) return null;
+      let open = 0;
+      while (open < 600 && this.height(fx - dir * open) > fl - PLAYER_HEIGHT - 8 - MOUNTAIN_ROOF) open += 4;
+      return { room: k, x: fx, floor: fl, dir, open };
+    };
+    let spare: Mouth | null = null;                            // la menos mala, por si no hay ninguna buena
+    const addMouth = (b: Mouth) => { out.mouths.push(b); out.pois.push({ kind: 'mouth', x: b.x - b.dir * 40, y: b.floor, hw: 34 }); };
     out.rooms.forEach((r, k) => {
       const last = k === out.rooms.length - 1, d = side0(r.x - topX);
       for (const dir of [-1, 1]) {
         if (!(k === cross || last && dir === d || dir === d && rng() < 0.6)) continue;
         const fl = Math.round(r.floor - (last && k !== cross ? 40 : rng() * 24));
-        const fx = face(fl - 30, dir);
-        if (Math.abs(fx - m.x) > m.half - 30 || Math.abs(fx - r.x) < r.rx) continue;
-        out.mouths.push({ room: k, x: fx, floor: fl, dir });
-        out.pois.push({ kind: 'mouth', x: fx - dir * 40, y: fl, hw: 34 });
+        for (const dy of [0, -18, 18, -36, 36, -54, 54]) {       // algo más arriba o más abajo puede haber una pared mejor
+          const b = tryMouth(k, dir, fl + dy);
+          if (!b || out.mouths.some((o) => Math.abs(o.x - b.x) < 330 && Math.abs(o.floor - b.floor) < (o.dir === dir ? 420 : 270))) continue;   // (ni pegada a otra)
+          if (!spare || b.open < spare.open) spare = b;
+          if (b.open <= MOUNTAIN_MOUTH_MAX) { addMouth(b); break; }
+        }
       }
     });
+    if (!out.mouths.length && spare) addMouth(spare);
     const paths = [...out.rooms.slice(1).map((r, k) => [out.rooms[k], r]), ...out.side.map((r) => [out.rooms[r.to], r]),
       ...out.side.filter((r) => r.to > 0).map((r) => [out.rooms[r.to - 1], r]), ...out.mouths.map((b) => [out.rooms[b.room], b])];
     const inside = (d: number) => d > -20 && d < 190;
