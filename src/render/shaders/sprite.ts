@@ -13,6 +13,7 @@ uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
 uniform vec2 uView;
 uniform float uZoom;
+uniform vec4 uFine;             // el personaje, a la finura de la pantalla: píxeles de la imagen por píxel de juego (1 = lo normal) y dónde cae su cuadrícula
 // Material de la capa
 uniform float uRelief;          // relieve del dibujo (0 = plano, 1 = normal)
 uniform float uEmissive;        // brillo propio mínimo (setas): reciben luz como todo, pero nunca bajan de esto
@@ -72,6 +73,11 @@ void main() {
   vec4 c = texelFetch(uTexture, ivec2(floor(vTextureCoord * uInputSize.xy + 0.25)), 0);
   if (c.a <= 0.0) { fragColor = c; return; }
   vec2 w = (vTextureCoord * uInputSize.xy + uOutputFrame.xy) * uZoom + uView;
+  if (uFine.x > 1.0) {
+    // La luz, por píxel de juego: todos los puntos de un mismo píxel del personaje miran su centro
+    vec2 cell = floor((vTextureCoord * uInputSize.xy - uFine.yz) / uFine.x) + 0.5;
+    w = (cell * uFine.x + uFine.yz) / uFine.x + uView;
+  }
   // Los sprites van detrás del terreno de delante: se esconden donde él pinta, con su mismo borde. Un píxel de sprite solo
   // se quita si el terreno lo cubre entero (se miran su centro y sus esquinas: según el tamaño de la ventana caben varios
   // píxeles de terreno en él); si no, quedaría un agujero por el que se ve el cielo
@@ -84,7 +90,7 @@ void main() {
   // Normal simulada, como el mapa de normales del terreno: la altura sale de la forma del sprite (el borde baja, como un
   // bisel) y del brillo del dibujo (lo claro sobresale). Se mide en la imagen ya dibujada, así vale para todo:
   // girados, reflejados o doblados por el viento.
-  vec2 tx = uInputSize.zw;
+  vec2 tx = uInputSize.zw * uFine.x;
   float hR1 = sprH(vTextureCoord + vec2(tx.x, 0.0)), hL1 = sprH(vTextureCoord - vec2(tx.x, 0.0));
   float hD1 = sprH(vTextureCoord + vec2(0.0, tx.y)), hU1 = sprH(vTextureCoord - vec2(0.0, tx.y));
   float hR2 = sprH(vTextureCoord + vec2(tx.x * 2.0, 0.0)), hL2 = sprH(vTextureCoord - vec2(tx.x * 2.0, 0.0));

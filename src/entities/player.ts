@@ -91,7 +91,7 @@ export class Player implements BodyState {
 
   view(): BodyState {
     const v = this.visual;
-    v.x = this.x + this.remX + this.offX; v.y = this.y + this.offY; v.vx = this.vx; v.vy = this.vy;
+    v.x = this.x + this.remX + this.offX; v.y = this.y + this.remY + this.offY; v.vx = this.vx; v.vy = this.vy;
     v.onGround = this.onGround || this.skimming; v.facing = this.facing; v.crouch = this.crouch; v.run = this.running;
     v.stumble = this.stumbleWeight(); v.load = this.loadT > 0 ? 1 : 0;
     v.jet = this.jetting ? 1 : 0; v.jetX = this.jetX;
@@ -112,7 +112,7 @@ export class Player implements BodyState {
   }
 
   /** A qué altura mira la cámara: la de los pies, o la del cuerpo si está tumbado */
-  get camY() { return this.body ? this.body.y + 12 : this.y + this.offY; }
+  get camY() { return this.body ? this.body.y + 12 : this.y + this.remY + this.offY; }
 
   /** Empujón de lado dado a esa altura del cuerpo (1 = la cabeza, 0 = el centro, -1 = los pies) */
   shove(dv: number, height: number) { this.vx += dv; this.lean.hit(dv, height); }

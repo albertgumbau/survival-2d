@@ -292,6 +292,10 @@ export const AIR_TUCK_DOWN = 1;               // y al caer: casi nada, para que 
 export const AIR_LEG_SPREAD = 9;              // en un salto con carrerilla, cuánto se separan los pies (uno delante y otro detrás)
 export const AIR_LEG_HALFLIFE = 0.06;         // lo rápido que las piernas pasan a la pose del aire
 
+// true = todas las piezas del cuerpo comparten una cuadrícula de píxeles (se desliza entera, fina como la cámara); false = cada pieza por
+// su cuenta, aún más suave pero desalineadas entre sí una fracción de píxel al moverse
+export const BODY_GRID = true;
+
 // Movimiento físico: cuánto gesticula en un salto (pecho, zancada, brazos, flexión y aterrizaje). 1 = de dibujos animados, 0 = casi tieso. No cambia lo que salta
 export const JUMP_STYLE = 0.5;
 export const JUMP_CHEST = 0.24;                // al saltar, lo que echa el pecho hacia atrás para equilibrarse (radianes; movimiento físico)

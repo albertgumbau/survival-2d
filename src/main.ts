@@ -8,6 +8,7 @@ import {
 import { World } from './world/world';
 import { isGround } from './world/tiles';
 import { SpriteLayers, MATERIALS } from './render/spriteLayers';
+import { PlayerLayer } from './render/playerLayer';
 import { SHAFT_FRAGMENT } from './render/shaders/shaft';
 import { Water } from './fx/water';
 import { Heat } from './fx/heat';
@@ -125,7 +126,11 @@ async function start() {
   const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, ...Object.values(textures), ...props.textures, ...critters.textures]) : null;
   const water = new Water(world, seed, palette);
   // Onda de calor del jetpack (encima de todo, solo mientras se vuela)
-  const heat = new Heat();
+  // El personaje va en su propia capa, encima de los demás sprites
+  const layers = new SpriteLayers(world);
+  const playerLayer = new PlayerLayer(layers, character.container);
+  land.addChild(playerLayer.view);
+  const heat = new Heat(playerLayer.raw, playerLayer.rect);
   heat.filter.enabled = false;
   palette?.rebuild(lighting);
   if (palette) land.filters = [palette.filter];
@@ -143,7 +148,6 @@ async function start() {
   })];
   root.addChild(shaftSprite);
   // Luego los sprites, cada capa con su material (misma luz que el terreno). Las de mallas que se doblan van aparte
-  const layers = new SpriteLayers(world);
   root.addChild(layers.root);
   layers.add(props.layers.glow, MATERIALS.glow, { prerender: true });
   layers.add(props.layers.plant, MATERIALS.plant, { prerender: true });
@@ -151,7 +155,6 @@ async function start() {
   layers.add(props.layers.rock, MATERIALS.rock, { prerender: true });
   layers.add(critters.container, MATERIALS.critter, { prerender: true, hideOnMap: true });
   layers.add(dust.container, MATERIALS.rock, { prerender: true });
-  layers.add(character.container, MATERIALS.player, { hideOnMap: true });
   root.addChild(marker);
 
   // ── Mapa alejado con cámara libre (J) ──
@@ -293,7 +296,8 @@ async function start() {
     layers.update(app.renderer, viewX, viewY, zoom, lowRes.width, lowRes.height, mapMode);
     app.renderer.render({ container: root, target: lowRes, clear: true, clearColor: [0, 0, 0, 0] });
     // Onda de calor: la vista (anclada a los píxeles del mundo) y la silueta del personaje (que no se deforma)
-    heat.draw(app.renderer, character.container, viewX + offX / ppu, viewY + offY / ppu, ppu, viewX, viewY, lowRes.width, lowRes.height);
+    playerLayer.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, character.anchor, !mapMode);
+    heat.draw(viewX + offX / ppu, viewY + offY / ppu, ppu);
   }
 
   // Carga todo lo que se ve de golpe antes de empezar, para que no salga a trozos. Con el calor del jetpack encendido un

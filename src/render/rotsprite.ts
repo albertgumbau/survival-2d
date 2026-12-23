@@ -23,7 +23,7 @@ function scale2x(src: Uint32Array, w: number, h: number): Uint32Array {
   return out;
 }
 
-interface RotSet { tex: (Texture | undefined)[]; anchorX: number; anchorY: number; steps: number; get(i: number): Texture }
+interface RotSet { tex: (Texture | undefined)[]; anchorX: number; anchorY: number; size: number; steps: number; get(i: number): Texture }
 const cache = new Map<string, RotSet>();
 
 /**
@@ -69,7 +69,7 @@ function build(key: string, texture: Texture, ax: number, ay: number, STEPS = ST
     return t;
   };
   const tex: (Texture | undefined)[] = new Array(STEPS);
-  const set: RotSet = { tex, anchorX: cx / N, anchorY: cy / N, steps: STEPS, get: (i) => tex[i] ?? (tex[i] = make(i)) };
+  const set: RotSet = { tex, anchorX: cx / N, anchorY: cy / N, size: N, steps: STEPS, get: (i) => tex[i] ?? (tex[i] = make(i)) };
   cache.set(key, set);
   return set;
 }
@@ -89,7 +89,7 @@ export function rotated(key: string, texture: Texture, ax: number, ay: number, a
 export class RotSprite {
   private set: RotSet;
   private idx = 0;
-  constructor(readonly sprite: Sprite, key: string, texture: Texture, ax: number, ay: number, steps = STEPS_DEFAULT) {
+  constructor(readonly sprite: Sprite, key: string, texture: Texture, ax: number, ay: number, steps = 192) {     // (el doble de fino: el final de un hueso largo no salta un píxel entero)
     this.set = build(key, texture, ax, ay, steps);
   }
 
@@ -105,7 +105,9 @@ export class RotSprite {
     d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2;
     if (Math.abs(d) > step * stick) this.idx = ((Math.round(a / step) % STEPS) + STEPS) % STEPS;
     s.texture = this.set.get(this.idx);
-    s.anchor.set(this.set.anchorX, this.set.anchorY);
+    // El anclaje, en un píxel entero de la imagen: así todas las piezas comparten cuadrícula aunque se dibujen a la finura de la pantalla
+    const n = this.set.size, ax = this.set.anchorX * n, ay = this.set.anchorY * n;
+    s.anchor.set((s.scale.x < 0 ? Math.floor(ax + 0.5) : Math.ceil(ax - 0.5)) / n, Math.ceil(ay - 0.5) / n);
     s.rotation = 0;
   }
 }

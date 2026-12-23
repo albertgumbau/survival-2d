@@ -5,7 +5,7 @@ import { isGround, isSolid } from '../world/tiles';
 import { SHOULDER_BACK, SHOULDER_FRONT, Flesh } from './flesh';
 import { Spring } from '../core/spring';
 import {
-  HARD_LAND_VY, JUMP_STYLE, HARD_LAND_RANGE, HARD_LAND_DIP, HARD_LAND_FOLD, JUMP_CHEST, JUMP_LOAD_DIP, JUMP_LOAD_LEAN, MAX_FALL_SPEED, RAGDOLL_GRAVITY, GU_A, GU_B, GU_C, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_FRICTION,
+  HARD_LAND_VY, BODY_GRID, JUMP_STYLE, HARD_LAND_RANGE, HARD_LAND_DIP, HARD_LAND_FOLD, JUMP_CHEST, JUMP_LOAD_DIP, JUMP_LOAD_LEAN, MAX_FALL_SPEED, RAGDOLL_GRAVITY, GU_A, GU_B, GU_C, GU_STAND, GU_BLEND, GU_SOFT, GU_DAMP, RAGDOLL_BOUNCE, RAGDOLL_FRICTION,
   JET_NOZZLE_BACK, JET_NOZZLE_DOWN, PUNCH_TIME, PUNCH_LUNGE, PUNCH_AIM_LIMIT, PUNCH_WINDUP, PUNCH_SNAP, PUNCH_DIP, PUNCH_TWIST,
   HIP_HEIGHT, FOOT_SPACING, STRIDE_LENGTH, STEP_HEIGHT, FOOT_ROLL, WALK_BOB,
   LEG_MIN_BEND, SLOPE_DIP, SLOPE_STRIDE_MIN, SLOPE_HALFLIFE, FOOT_RISE_MAX, FOOT_DROP_MAX, FAR_LIMB_TINT,
@@ -80,15 +80,14 @@ interface Leg {
   airX: Spring; airY: Spring; airRot: Spring;
   vx: number; vy: number; lx: number; ly: number;   // velocidad del pie (medida) y su posición del fotograma anterior
   v0x: number; v0y: number;
-  kox: number; koy: number;                  // rodilla respecto a la cadera, en píxeles enteros (con histéresis)                  // velocidad con la que empezó el paso: el pie no frena en seco al empezar uno nuevo
+
   up: Sprite; lo: Sprite; foot: Sprite;
 }
 
 const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const frac = (v: number) => v - Math.floor(v);
-/** Redondeo con histéresis: solo cambia de píxel si el valor se ha alejado claramente del actual (evita el parpadeo) */
-const hyst = (prev: number, v: number) => (Math.abs(v - prev) > 0.75 ? Math.round(v) : prev);
+
 
 /**
  * Trayectoria del pie en el aire al correr, respecto a su cadera: [momento (0..1), adelante, altura sobre el suelo, giro del pie].
@@ -150,7 +149,7 @@ function ik(ax: number, ay: number, tx: number, ty: number, l1: number, l2: numb
 
 /** Pone un sprite con su parte de arriba en (x,y), apuntando hacia (tx,ty) */
 function seg(s: Sprite, x: number, y: number, tx: number, ty: number) {
-  s.position.set(Math.round(x), Math.round(y));
+  s.position.set(x, y);
   s.rotation = Math.atan2(ty - y, tx - x) - Math.PI / 2;
 }
 
@@ -192,7 +191,6 @@ export class Character {
   private fightS = new Spring();              // pelear y soltarse, suavizados: no se empieza ni se deja en un fotograma
   private steerS = new Spring();
   private wildS = new Spring();
-  private flOff: { x: number; y: number }[] = [];
   private fleshVx = 0;
   private fleshVy = 0;
 
@@ -203,9 +201,8 @@ export class Character {
   private tuck = new Spring();              // lo recogidos que van los pies en el aire
   private air = new Spring();                 // 0 = en el suelo, 1 = en el aire
   private impact = new Spring();              // encogerse al aterrizar y estirarse al saltar
-  private elbow = [{ x: 0, y: 0 }, { x: 0, y: 0 }];   // codo respecto al hombro, en píxeles enteros (con histéresis)
   private runAge = 0;                         // cuánto lleva corriendo seguido
-  private rx = 0;                             // píxel de la pelvis (con histéresis)
+  private rx = 0;                             // la pelvis (posición exacta)
   private ry = 0;
   /** A dónde mira (punto del mundo, el ratón) o null; y el giro actual de la cabeza hacia ahí */
   lookAt: { x: number; y: number } | null = null;
@@ -230,7 +227,9 @@ export class Character {
   private landed = 9;                         // s desde que pisó suelo tras un salto
   private hard = 0;                           // lo fuerte que ha caído (0..1) y s que hace
   private hardT = 9;
-  private bodyH = new Spring(); private bodyHWas = 0;   // altura del cuerpo ya suavizada (movimiento físico)
+  private bodyH = new Spring(); private bodyHWas = 0;   // altura del cuerpo ya suavizada, y la de antes sin suavizar
+  private bodyAir = 0;                        // en el aire: velocidad de esa altura respecto a la caja, y la caja en el fotograma anterior
+  private boxWas = 0;
   private reach = new Spring();
   private headLook = 0;                       // lo que gira la cabeza por mirar al ratón
   private loadS = new Spring();
@@ -295,7 +294,7 @@ export class Character {
       t: 0, dur: 0.2, arc: 0, swinging: false, wantX: 0,
       stance: false, plantX: 0, plantY: 0, liftRel: 0, offX: 0, offY: 0,
       airX: new Spring(), airY: new Spring(), airRot: new Spring(),
-      vx: 0, vy: 0, lx: 0, ly: 0, v0x: 0, v0y: 0, kox: 0, koy: 0,
+      vx: 0, vy: 0, lx: 0, ly: 0, v0x: 0, v0y: 0,
       up: mk('upper_leg', 0.375, 0, far), lo: mk('lower_leg', 0.375, 0, far), foot: mk('foot', 0.33, 0, far),
     });
     // Orden de dibujo: primero el lado lejano, luego el cuerpo y encima el cercano
@@ -551,17 +550,17 @@ export class Character {
 
   /** Coloca los sprites según el esqueleto del ragdoll */
   private poseRagdoll(dt: number) {
-    const P = this.rag, r = Math.round, f = this.ragFace;
+    const P = this.rag, f = this.ragFace;
     const ang = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.atan2(b.x - a.x, -(b.y - a.y));   // 0 = hacia arriba
     const torso = ang(P[0], P[1]);
     const cs = Math.cos(torso), sn = Math.sin(torso);
-    this.lowerBody.position.set(r(P[0].x), r(P[0].y)); this.lowerBody.rotation = torso; this.lowerBody.scale.x = f;
-    this.upperBody.position.set(r(P[1].x), r(P[1].y)); this.upperBody.rotation = torso; this.upperBody.scale.x = f;
-    this.head.position.set(r(P[2].x), r(P[2].y)); this.head.rotation = ang(P[1], P[2]); this.head.scale.x = f;
+    this.lowerBody.position.set(P[0].x, P[0].y); this.lowerBody.rotation = torso; this.lowerBody.scale.x = f;
+    this.upperBody.position.set(P[1].x, P[1].y); this.upperBody.rotation = torso; this.upperBody.scale.x = f;
+    this.head.position.set(P[2].x, P[2].y); this.head.rotation = ang(P[1], P[2]); this.head.scale.x = f;
     for (let i = 0; i < 2; i++) {
       const s = i === 0 ? 3 : 6, side = i === 0 ? 1 : -1;
       // el sprite del hombro va 3 px por encima del arranque del brazo (a lo largo del tronco)
-      this.shoulders[i].position.set(r(P[s].x + sn * 3), r(P[s].y - cs * 3));
+      this.shoulders[i].position.set(P[s].x + sn * 3, P[s].y - cs * 3);
       this.shoulders[i].rotation = torso; this.shoulders[i].scale.x = side * f;
       const h = i === 0 ? 9 : 12, leg = this.legs[i];
       const [E, H] = this.limb(i, P[s], P[s + 1], P[s + 2], torso, dt);
@@ -570,7 +569,7 @@ export class Character {
       seg(this.armLo[i], E.x, E.y, H.x, H.y);
       seg(leg.up, P[h].x, P[h].y, K.x, K.y);
       seg(leg.lo, K.x, K.y, F.x, F.y);
-      leg.foot.position.set(r(F.x), r(F.y) - 1);
+      leg.foot.position.set(F.x, F.y - 1);
       leg.foot.scale.x = f;
       leg.foot.rotation = Math.atan2(F.y - K.y, F.x - K.x) - Math.PI / 2;
     }
@@ -682,12 +681,12 @@ export class Character {
     this.baseOff.set(this.gy);
     this.slope.set(clamp((this.groundAt(p.x + 8, p.y - 14) - this.groundAt(p.x - 8, p.y - 14)) / 16, -2, 2));
     const hip = this.gy - HIP_HEIGHT + CROUCH_DROP * (p.crouch ?? 0);
-    this.pelvis.set(hip); this.headY.set(hip - this.gy); this.bodyH.set(hip); this.bodyHWas = hip;
+    this.pelvis.set(hip); this.headY.set(hip - this.gy); this.bodyH.set(hip); this.bodyHWas = hip; this.boxWas = p.y; this.bodyAir = 0;
     for (const s of [this.air, this.impact, this.lean, this.runW, ...this.armFix]) s.set(0);
     this.tilt.set((p.crouch ?? 0) * CROUCH_HUNCH * p.facing);
     this.prevX = p.x; this.prevY = p.y; this.prevVy = 0;
     this.wasGround = true; this.running = this.walking = false; this.runAge = 0; this.prevStumble = 0; this.lastStep = -1;
-    this.rx = Math.round(p.x); this.ry = Math.round(hip);
+    this.rx = p.x; this.ry = hip;
     this.ready = true;
   }
 
@@ -716,39 +715,44 @@ export class Character {
   }
 
   /**
-   * Movimiento físico: con todos los giros ya decididos, coloca cada pieza en su píxel. Un solo redondeo, al final, y cada
-   * pieza a distancia entera del pecho o de la pelvis y con histéresis: redondear en cada paso (pose, inercia, giro del cuerpo) hacía
-   * temblar las piezas, cada una por su cuenta.
+   * Lo último: dónde se dibuja cada pieza. Hasta aquí todo es exacto. El cuerpo es una sola cuadrícula de píxeles que parte de la
+   * pelvis y se desliza entera, con la finura de la pantalla (ver render/playerLayer.ts): así no tiembla contra la cámara y las piezas
+   * van alineadas. Cada una cae en un píxel de ella y no cambia hasta apartarse claramente. En el suelo los pies van por libre, en su
+   * sitio exacto, o resbalarían. Quieto, la cuadrícula encaja poco a poco en píxeles enteros. (BODY_GRID = false: ver config.ts)
+   * footAir = 1 si los pies van con el cuerpo (en el aire, tumbado), 0 si pisan
    */
-  private snap(face: number, top: number, lean: number, headOff: number, jl: number, grounded: boolean) {
-    type V = { x: number; y: number };
-    const go = (from: V, a: number, dx: number, dy: number): V => ({ x: from.x + dx * Math.cos(a) - dy * Math.sin(a), y: from.y + dx * Math.sin(a) + dy * Math.cos(a) });
-    // q = dónde cae respecto a la base (exacto); se queda en su píxel hasta que se aparta claramente
-    const put = (i: number, s: Sprite, base: V, q: V) => {
-      const o = this.pix[i] ??= { x: Math.round(q.x), y: Math.round(q.y) };
-      if (Math.abs(q.x - o.x) > STICK) o.x = Math.round(q.x);
-      if (Math.abs(q.y - o.y) > STICK) o.y = Math.round(q.y);
-      s.position.set(base.x + o.x, base.y + o.y);
-      return { x: base.x + o.x, y: base.y + o.y };
+  private grid(dt: number, still: boolean, footAir: number) {
+    this.rest.step(dt, still ? 1 : 0, still ? 0.12 : 0.03);
+    const w = clamp(this.rest.value, 0, 1), body = BODY_GRID ? 1 : w;
+    if (!BODY_GRID && !still && w < 0.01) { this.pix.length = 0; return; }
+    const near = (i: number, qx: number, qy: number, stick: number) => {
+      const o = this.pix[i] ??= { x: Math.round(qx), y: Math.round(qy) };
+      if (Math.abs(qx - o.x) > stick) o.x = Math.round(qx);
+      if (Math.abs(qy - o.y) > stick) o.y = Math.round(qy);
+      return o;
     };
-    const O = { x: 0, y: 0 }, up = COM_H - HIP_HEIGHT, a = this.upperBody.rotation;
-    const pel = put(0, this.lowerBody, { x: this.rx, y: this.ry - up }, go(O, jl, 0, up));
-    const chest = put(1, this.upperBody, pel, go(O, a, lean, TORSO_DY));
-    put(2, this.head, chest, go(O, this.head.rotation - this.headLook, lean, HEAD_DY + headOff));
+    // bx, by = la base exacta; gx, gy = la base ya colocada
+    const put = (i: number, s: Sprite, bx: number, by: number, gx: number, gy: number, k = body) => {
+      const x = s.position.x, y = s.position.y, o = near(i, x - bx, y - by, BODY_GRID ? STICK : 0.75);
+      s.position.set(mix(x, gx + o.x, k), mix(y, gy + o.y, k));
+      return [x, y, gx + o.x, gy + o.y] as const;
+    };
+    const P = this.lowerBody.position, px = P.x, py = P.y, o = near(0, px, py, 0.75);
+    P.set(mix(px, o.x, w), mix(py, o.y, w));
+    const pel = [px, py, BODY_GRID ? P.x : o.x, BODY_GRID ? P.y : o.y] as const;
+    const chest = put(1, this.upperBody, ...pel);
+    put(2, this.head, ...chest);
     for (let i = 0; i < 2; i++) {
-      const side = i === 0 ? 1 : -1, leg = this.legs[i], n = 3 + i * 6;
-      const sh = go(O, a, side * SHOULDER_SIDE * top, SHOULDER_DY), arm = go(sh, a, 0, 3);
-      put(n, this.shoulders[i], chest, sh);
-      put(n + 1, this.armUp[i], chest, arm);
-      put(n + 2, this.armLo[i], chest, go(arm, this.armUp[i].rotation, 0, L_UP_ARM));
-      const hip = go(O, jl, leg.sign * HIP_SIDE * face, HIP_DY), knee = go(hip, leg.up.rotation, 0, L_UP_LEG);
-      put(n + 3, leg.up, pel, hip);
-      put(n + 4, leg.lo, pel, knee);
-      // En el suelo el pie lo manda el suelo (la animación); en el aire va donde acaba la pierna
-      const foot = go(knee, leg.lo.rotation, 0, L_LO_LEG - 1);
-      if (!grounded) put(n + 5, leg.foot, pel, foot);
+      const leg = this.legs[i], n = 3 + i * 6;
+      put(n, this.shoulders[i], ...chest); put(n + 1, this.armUp[i], ...chest); put(n + 2, this.armLo[i], ...pel);
+      put(n + 3, leg.up, ...pel); put(n + 4, leg.lo, ...pel);
+      const F = leg.foot.position, f = near(15 + i, F.x, F.y, 0.75), fx = mix(F.x, f.x, w), fy = mix(F.y, f.y, w);
+      if (BODY_GRID) put(n + 5, leg.foot, ...pel, 1);
+      const a = BODY_GRID ? footAir : 0;
+      F.set(mix(fx, F.x, a), mix(fy, F.y, a));
     }
   }
+  private rest = new Spring();
   private pix: { x: number; y: number }[] = [];
 
   /** Movimiento físico: la animación propone la pose y el peso de cada parte la mueve */
@@ -761,14 +765,11 @@ export class Character {
     F.step(dt, T, rots, p.facing, this.lastTop, first ? 0 : p.vx - this.fleshVx, first || (p.onGround && Math.abs(p.vy - this.fleshVy) < BUMP_VY * 1.5) ? 0 : p.vy - this.fleshVy, p.vx, p.vy, p.onGround, p.spin ?? 0,
       this.punchT < PUNCH_TIME ? this.punchArm : -1, p.wild ?? 0, (x, y) => isSolid(this.world.getTile(x, y)));
     this.fleshVx = p.vx; this.fleshVy = p.vy;
-    // Cada pieza gira lo suyo (lo inapreciable no se dibuja). La posición exacta la pone luego snap()
+    // Cada pieza gira lo suyo (los píxeles los pone luego grid())
     const move = (s: Sprite, i: number, part: { turn: number; ease: number }) => {
       const turn = part.turn + part.ease;
-      const o = this.flOff[i] ??= { x: 0, y: 0 };
-      if (Math.abs(o.x - F.off[i].x) > STICK) o.x = Math.round(F.off[i].x);
-      if (Math.abs(o.y - F.off[i].y) > STICK) o.y = Math.round(F.off[i].y);
-      s.position.set(s.position.x + o.x, s.position.y + o.y);
-      if (Math.abs(turn) > 0.02) s.rotation += turn;
+      s.position.set(s.position.x + F.off[i].x, s.position.y + F.off[i].y);
+      s.rotation += turn;
     };
     move(this.upperBody, 1, F.torso);
     move(this.head, 2, F.head);
@@ -793,6 +794,9 @@ export class Character {
     for (const l of this.legs) out.push(l.up, l.lo, l.foot);
     return out;
   }
+
+  /** De dónde parte la cuadrícula de píxeles del cuerpo: la pelvis dibujada */
+  get anchor() { return this.lowerBody.position; }
 
   /** ¿Tumbado? (para no dejar pegar ni pisar) */
   get ragdolling() { return this.ragOn; }
@@ -824,6 +828,7 @@ export class Character {
         this.ragPose.clear();
         for (const s of this.allSprites()) this.ragPose.set(s, { x: s.position.x, y: s.position.y, r: s.rotation });
       } else {
+        this.grid(dt, false, 1);
         for (const rs of this.rots) rs.apply(STICK);
         return;
       }
@@ -840,12 +845,13 @@ export class Character {
       this.blend = Math.max(0, this.blend - dt / GU_BLEND);
       const w = this.blend * this.blend * (3 - 2 * this.blend);
       for (const [s, q] of this.ragPose) {
-        s.position.set(Math.round(s.position.x + (q.x - s.position.x) * w), Math.round(s.position.y + (q.y - s.position.y) * w));
+        s.position.set(mix(s.position.x, q.x, w), mix(s.position.y, q.y, w));
         let d = q.r - s.rotation;
         d = Math.atan2(Math.sin(d), Math.cos(d));
         s.rotation += d * w;
       }
     }
+    this.grid(dt, p.onGround && this.blend === 0 && this.punchT >= PUNCH_TIME && Math.abs(p.vx) < 2 && !this.legs.some((l) => l.swinging), clamp(this.air.value, 0, 1));
     for (const rs of this.rots) rs.apply(STICK);
   }
 
@@ -876,7 +882,7 @@ export class Character {
       this.gy = p.y;
       this.pelvis.set(p.y - HIP_HEIGHT);
       this.headY.set(-HIP_HEIGHT);
-      this.bodyH.set(p.y - HIP_HEIGHT); this.bodyHWas = p.y - HIP_HEIGHT;
+      this.bodyH.set(p.y - HIP_HEIGHT); this.bodyHWas = p.y - HIP_HEIGHT; this.boxWas = p.y;
       this.prevY = p.y;
       this.ready = true;
     }
@@ -1232,8 +1238,16 @@ export class Character {
     let py = Math.max(this.pelvis.value + bobRun, Math.min(pMin, this.pelvis.value));
     // Último filtro: la altura del cuerpo nunca cambia de golpe (en un corte del terreno, que estire la pierna antes que dar un salto)
     if (p.onGround) this.bodyH.step(dt, py, BODY_SOFT);
-    else { this.bodyH.value = py + (this.bodyH.value - this.bodyHWas) * Math.exp(-dt / 0.05); this.bodyH.vel = p.vy; }
-    this.bodyHWas = py;
+    else if (p.vy < 0) {                                     // subiendo va con la caja, y lo que traía del suelo se desvanece
+      this.bodyH.value = py + (this.bodyH.value - this.bodyHWas) * Math.exp(-dt / 0.05); this.bodyH.vel = p.vy; this.bodyAir = 0;
+    } else {
+      // Bajando, el mismo filtro pero respecto a la caja: al estirar las piernas para pisar, el cuerpo no da un saltito
+      this.bodyH.value += p.y - this.boxWas; this.bodyH.vel = this.bodyAir;
+      this.bodyH.step(dt, py, BODY_SOFT);
+      this.bodyAir = this.bodyH.vel; this.bodyH.vel += p.vy;
+    }
+    if (p.onGround) this.bodyAir = 0;
+    this.bodyHWas = py; this.boxWas = p.y;
     if (Math.abs(this.bodyH.value - py) > 14) this.bodyH.set(py + 14 * Math.sign(this.bodyH.value - py));
     py = this.bodyH.value;
     // Inclinación: hacia delante al ir rápido y al correr, y hacia la cuesta (cuesta arriba hacia delante, abajo hacia atrás)
@@ -1254,18 +1268,13 @@ export class Character {
     const headOff = clamp(this.headY.value - ref, -1.5, 1.5);
 
     // ── Píxeles ──────────────────────────────────────────────
-    // Solo se redondea la pelvis; cada pieza va a una distancia entera de su padre. Si cada pieza se redondease por su
-    // cuenta, unas cruzarían el medio píxel antes que otras y el cuerpo temblaría.
-    // Con histéresis: la pelvis solo cambia de píxel cuando se ha movido claramente, no al oscilar en el medio píxel
-    if (Math.abs(px - this.rx) > 0.7) this.rx = Math.round(px);
-    if (Math.abs(py - this.ry) > 0.7) this.ry = Math.round(py);
-    const rx = this.rx, ry = this.ry;
-    const r = Math.round;
+    // Aquí todo es exacto; a píxeles se pasa una sola vez, al final (grid)
+    const rx = this.rx = px, ry = this.ry = py;
 
     // ── Torso y cabeza ───────────────────────────────────────
     // Un punto de la parte de arriba (respecto a la pelvis), girado con la inclinación
-    const upX = (dx: number, dy: number) => rx + r(dx * ct - dy * st);
-    const upY = (dx: number, dy: number) => ry + r(dx * st + dy * ct);
+    const upX = (dx: number, dy: number) => rx + dx * ct - dy * st;
+    const upY = (dx: number, dy: number) => ry + dx * st + dy * ct;
     this.lowerBody.position.set(rx, ry);
     this.lowerBody.scale.x = face;
     this.upperBody.position.set(upX(lean * 0.5, TORSO_DY), upY(lean * 0.5, TORSO_DY));
@@ -1302,11 +1311,10 @@ export class Character {
       const hx = rx + leg.sign * HIP_SIDE * face, hy = ry + HIP_DY;
       const ax = leg.x, ay = Math.max(leg.y - FOOT_H, hy + LEG_FOLD);   // el pie nunca a la altura de la cadera: la rodilla daría la vuelta
       const k = ik(hx, hy, ax, ay, L_UP_LEG, L_LO_LEG, -face);     // la rodilla se dobla hacia delante
-      leg.kox = hyst(leg.kox, k.kx - hx); leg.koy = hyst(leg.koy, k.ky - hy);
-      const kx = hx + leg.kox, ky = hy + leg.koy;                 // la rodilla, a distancia entera de la cadera
+      const kx = k.kx, ky = k.ky;
       seg(leg.up, hx, hy, k.kx, k.ky);
       seg(leg.lo, kx, ky, k.ex, k.ey);
-      leg.foot.position.set(r(k.ex), r(k.ey) - 1);           // el pie va en el mundo (si no, resbalaría al apoyarse)
+      leg.foot.position.set(k.ex, k.ey - 1);           // el pie va en el mundo (si no, resbalaría al apoyarse)
       leg.foot.scale.x = face;
       leg.foot.rotation = leg.rot;
     }
@@ -1457,9 +1465,7 @@ export class Character {
         aUp = was.up * top; aLo = (was.up + was.lo) * top;
         if (i === 1) this.punchNew = false;
       }
-      const eo = this.elbow[i];
-      eo.x = hyst(eo.x, Math.sin(aUp) * L_UP_ARM); eo.y = hyst(eo.y, Math.cos(aUp) * L_UP_ARM);
-      const ex = ax + eo.x, ey = ay + eo.y;                       // codo a distancia entera del hombro
+      const ex = ax + Math.sin(aUp) * L_UP_ARM, ey = ay + Math.cos(aUp) * L_UP_ARM;
       this.armUp[i].position.set(ax, ay);
       this.armUp[i].rotation = -aUp;
       this.armLo[i].position.set(ex, ey);
@@ -1473,12 +1479,10 @@ export class Character {
       const gx = this.rx, gy = this.ry - (COM_H - HIP_HEIGHT), cs = Math.cos(jl), sn = Math.sin(jl);
       for (const c of this.container.children) {
         const dx = c.position.x - gx, dy = c.position.y - gy;
-        c.position.set(Math.round(gx + dx * cs - dy * sn), Math.round(gy + dx * sn + dy * cs));
+        c.position.set(gx + dx * cs - dy * sn, gy + dx * sn + dy * cs);
         c.rotation += jl;
       }
     }
-
-    this.snap(face, top, lean * 0.5, headOff, jl, p.onGround);
 
     // Boquilla del jetpack: detrás de la espalda, a la altura del pecho; el chorro va hacia abajo, inclinado con el cuerpo
     {

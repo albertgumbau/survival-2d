@@ -44,7 +44,7 @@ export class SpriteLayers {
 
   constructor(private world: World) {}
 
-  private makeFilter(u: UniformGroup) {
+  makeFilter(u: UniformGroup) {
     return new Filter({
       glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SPRITE_LIGHT_FRAGMENT }),
       resources: {
@@ -58,9 +58,9 @@ export class SpriteLayers {
     });
   }
 
-  /** Añade una capa encima de las anteriores. prerender: ver Layer.pre */
-  add(content: Container, m: Material, opts: { prerender?: boolean; hideOnMap?: boolean } = {}): Container {
-    const uniforms = new UniformGroup({
+  makeUniforms(m: Material) {
+    return new UniformGroup({
+      uFine: { value: new Float32Array([1, 0, 0, 0]), type: 'vec4<f32>' },
       uView: { value: new Float32Array(2), type: 'vec2<f32>' },
       uRelief: { value: SPRITE_RELIEF * m.relief, type: 'f32' },
       uEmissive: { value: m.emissive ?? 0, type: 'f32' },
@@ -70,6 +70,11 @@ export class SpriteLayers {
       uBury: { value: m.buried ? 1 : 0, type: 'f32' },
       uDomeR: { value: m.domeR ?? 2, type: 'f32' },
     });
+  }
+
+  /** Añade una capa encima de las anteriores. prerender: ver Layer.pre */
+  add(content: Container, m: Material, opts: { prerender?: boolean; hideOnMap?: boolean } = {}): Container {
+    const uniforms = this.makeUniforms(m);
     const filter = this.makeFilter(uniforms);
     const layer: Layer = { content, uniforms, hideOnMap: !!opts.hideOnMap, area: new Rectangle(0, 0, 1, 1) };
     if (opts.prerender) {

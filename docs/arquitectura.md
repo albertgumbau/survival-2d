@@ -15,6 +15,7 @@ src/
     lighting.ts      la luz: cielo, luz principal (sol/luna, `day`), luces puntuales
     lightMaps.ts     mapas por fotograma: occ, lm, lm2/lm3, fm
     spriteLayers.ts  capas de sprites con material (player, rock, plant, matte, glow, critter)
+    playerLayer.ts   el personaje, en su propia imagen a la finura de la pantalla
     rotsprite.ts
     shaders/
       common.ts      biblioteca GLSL: lectura de mapas, ruido, luz, sombras, linterna, borde del terreno
@@ -178,6 +179,11 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
   Lo que gesticula (pecho, zancada, brazos, flexión) lo regula `JUMP_STYLE`, sin cambiar lo que salta. Justo antes de tocar, las piernas se
   estiran a buscar el suelo (`reach`) y el pie apoyado se dibuja siempre en el suelo.
   Saltando seguido cambia de pierna (`airFront`). La pose de pelear por el equilibrio no empieza si el suelo está a menos de 0,25 s.
+- Nada de redondear por el camino: pose, inercia y giros van exactos, y `Character.grid` decide al final. El cuerpo es una sola cuadrícula
+  de píxeles que parte de la pelvis: las piezas van alineadas entre sí y la cuadrícula entera se desliza con la finura de la pantalla
+  (`render/playerLayer.ts`), igual que la cámara; en píxeles de juego enteros temblaba un píxel por fotograma, sobre todo al caer. Los pies
+  que pisan van aparte, en su sitio exacto, para no resbalar. Quieto, todo encaja en píxeles enteros del mundo. `BODY_GRID = false`
+  (config.ts) suelta cada pieza por su cuenta: más suave, pero desalineadas.
 - Al saltar, el pecho se va hacia atrás (`JUMP_CHEST`) mientras sube y vuelve solo.
 - Pegar tiene su propio lado (`punch(side)`): en movimiento gira solo de cintura para arriba (`top`) y las piernas siguen con `facing`; quieto se gira entero.
 - `impact` es la velocidad que tendría sin aire, según la altura caída: los umbrales del ragdoll son los mismos en los dos modos.
@@ -187,7 +193,6 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 - El tobillo se queda siempre por debajo de la cadera (`LEG_FOLD`): si no, el muslo daba la vuelta por arriba al plegar la pierna.
 - Pegando, los dos brazos quedan fuera de la física: son solo de la animación. El golpe va en ángulos seguidos (nada de "el camino más corto", que cambiaba de lado a mitad), y uno
   encadenado sale de donde estaban los brazos (`armGap`).
-- Píxeles: `Character.snap` coloca cada pieza una sola vez, al final, a partir de los giros ya decididos y con histéresis (`STICK`). No redondear antes por el camino: cada redondeo de más hace temblar las piezas.
 - Cuestas: la altura del cuerpo sigue la media del suelo de alrededor (`groundAround`) y pasa por un último filtro (`bodyH`); los pies sí pisan el suelo exacto. Caer más lento que `BUMP_VY` es un bache:
   ni flexión, ni golpe al equilibrio, ni sacudida. En el suelo, brazos y piernas los aparta y los lleva la animación, como en el clásico; la física no los corrige encima.
 - El ragdoll arranca desde la postura y el giro exactos que llevaba.

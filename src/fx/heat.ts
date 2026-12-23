@@ -1,4 +1,4 @@
-import { Filter, GlProgram, Matrix, Renderer, RenderTexture, UniformGroup, defaultFilterVert, Container } from 'pixi.js';
+import { Filter, GlProgram, RenderTexture, UniformGroup, defaultFilterVert } from 'pixi.js';
 import { JET_HEAT_ANGLE, JET_HEAT_STRENGTH, JET_HEAT_WAVE, JET_HEAT_SPEED } from '../config';
 
 // Onda de calor del jetpack: un cono que sale de la mochila hacia el suelo y deforma lo que hay detrás, con ondas que
@@ -22,7 +22,7 @@ uniform float uTime;
 uniform float uPower;    // 0..1
 
 bool isPlayer(vec2 w) {
-  vec2 m = (floor(w) + 0.5 - uMaskRect.xy) / uMaskRect.zw;
+  vec2 m = (w - uMaskRect.xy) / uMaskRect.zw;
   if (any(lessThan(m, vec2(0.0))) || any(greaterThan(m, vec2(1.0)))) return false;
   return texture(uMask, m).a > 0.01;
 }
@@ -69,14 +69,16 @@ export class Heat {
     uTime: { value: 0, type: 'f32' },
     uPower: { value: 0, type: 'f32' },
   });
-  private mask = RenderTexture.create({ width: 64, height: 64, scaleMode: 'nearest' });
-  readonly filter = new Filter({
-    glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: FRAG }),
-    resources: { heat: this.uniforms, uMask: this.mask.source, uMaskSampler: this.mask.source.style },
-    resolution: 1,
-  });
+  /** mask = la imagen con la silueta del personaje, y maskRect el trozo de mundo que ocupa (render/playerLayer.ts) */
+  constructor(mask: RenderTexture, private maskRect: Float32Array) {
+    this.filter = new Filter({
+      glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: FRAG }),
+      resources: { heat: this.uniforms, uMask: mask.source, uMaskSampler: mask.source.style },
+      resolution: 1,
+    });
+  }
+  readonly filter: Filter;
   private time = 0;
-  private m = new Matrix();
 
   /** El chorro: boquilla y dirección (mundo), largo en píxeles de juego, fuerza 0..1 */
   update(dt: number, apexX: number, apexY: number, dx: number, dy: number, len: number, power: number) {
@@ -90,15 +92,11 @@ export class Heat {
     this.filter.enabled = power > 0.01;
   }
 
-  /** Cada fotograma, al dibujar: la vista (camX, camY = el mundo en el píxel 0,0 de pantalla) y la silueta del personaje */
-  draw(renderer: Renderer, character: Container, camX: number, camY: number, ppu: number, viewX: number, viewY: number, w: number, h: number) {
+  /** Cada fotograma, al dibujar: la vista (camX, camY = el mundo en el píxel 0,0 de pantalla). El personaje ya tiene que estar pintado */
+  draw(camX: number, camY: number, ppu: number) {
     const u = this.uniforms.uniforms;
     (u.uCam as Float32Array)[0] = camX; (u.uCam as Float32Array)[1] = camY;
     u.uPpu = ppu;
-    if (!this.filter.enabled) return;
-    if (this.mask.width !== w || this.mask.height !== h) this.mask.resize(w, h);
-    this.m.set(1, 0, 0, 1, -viewX, -viewY);
-    renderer.render({ container: character, target: this.mask, clear: true, clearColor: [0, 0, 0, 0], transform: this.m });
-    (u.uMaskRect as Float32Array).set([viewX, viewY, w, h]);
+    (u.uMaskRect as Float32Array).set(this.maskRect);
   }
 }
