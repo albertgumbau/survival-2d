@@ -372,3 +372,7 @@ Casi todo el coste es de la gráfica, y lo más caro son las cuevas (rayos de so
 - Lo lento de una sola vez se hace al cargar: compilar el calor del jetpack (`main.ts`) y ampliar los props para girarlos (`prepare`, rotsprite.ts). Antes daban un parón de 200-300 ms jugando.
 - No se dibujan los trozos fuera de la vista ni las capas de sprites vacías.
 - Generación: lo que solo depende de la columna se calcula una vez por columna (`Mountains.column`, `Surface.naturalHeightF`).
+
+## Móvil
+
+`core/touch.ts`: dos joysticks (HTML encima del lienzo), solo con pantalla táctil. El izquierdo pulsa las teclas de siempre (arriba W, abajo S, a tope Shift) y el derecho mueve la mira y pega al soltar; el juego no distingue. De pie, el píxel se hace más pequeño para que quepan `TOUCH_MIN_WIDTH` px de ancho (`core/screen.ts`).

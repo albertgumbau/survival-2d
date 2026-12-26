@@ -5,6 +5,10 @@
 // El juego ocupa toda la ventana. El tamaño del pixel es siempre un número entero
 // de píxeles de pantalla, así nunca hay píxeles de distinto tamaño.
 export const TARGET_GAME_HEIGHT = 360; // alto aproximado de la vista en píxeles de juego (más bajo = píxeles más grandes)
+export const TOUCH_MIN_WIDTH = 240;    // con el móvil de pie: lo menos que se ve de ancho (píxeles de juego)
+export const TOUCH_STICK = 52;         // joysticks del móvil: radio (px de la página)...
+export const TOUCH_RUN = 0.98;         // ...a partir de dónde se corre (1 = el borde)...
+export const TOUCH_AIM_HOLD = 0.35;    // ...y lo que sigue apuntando al soltar el de pegar (s)
 export const PIXEL_SCALE = 0;          // 0 = automático según TARGET_GAME_HEIGHT; o un entero fijo (2, 3, 4...)
 // El terreno se dibuja aparte de los sprites, por eso puede tener un pixel más fino.
 export const TERRAIN_PIXEL_SIZE = 3;   // píxeles de pantalla por píxel de terreno: 1 = lo más fino; 0 = igual que los sprites; 2, 3...

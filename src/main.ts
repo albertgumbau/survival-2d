@@ -12,6 +12,7 @@ import { SpriteLayers, MATERIALS } from './render/spriteLayers';
 import { PlayerLayer } from './render/playerLayer';
 import { SHAFT_FRAGMENT } from './render/shaders/shaft';
 import { Water } from './fx/water';
+import { TouchPads, isTouch } from './core/touch';
 import { Heat } from './fx/heat';
 import { Gore, OF } from './fx/gore';
 import { Trail } from './fx/trail';
@@ -276,6 +277,14 @@ async function start() {
     const dpr = window.devicePixelRatio || 1;
     mouse.x = e.clientX * dpr; mouse.y = e.clientY * dpr; mouse.moved = true;
   });
+  // En el móvil, dos joysticks (también si alguien toca una pantalla que además tiene ratón)
+  let pads: TouchPads | null = null;
+  const touched = () => { pads ??= new TouchPads(() => { if (!mapMode) punch(); }); };
+  if (isTouch()) touched(); else window.addEventListener('touchstart', touched, { once: true });
+  const point = (at: { x: number; y: number } | null) => {
+    mouse.moved = !!at;
+    if (at) { mouse.x = (at.x - lastView.x) * lastView.ppu; mouse.y = (at.y - lastView.y) * lastView.ppu; }
+  };
   // Desplazamiento de la cámara hacia el ratón (suavizado aparte, para que mirar alrededor sea suave)
   const look = { x: 0, y: 0 };
 
@@ -485,6 +494,7 @@ async function start() {
     if (teleporting) teleport();
     battery.update(dt, flashOn && !mapMode);
     if (battery.empty) flashOn = false;
+    pads?.update(dt, character.chestAt, player.facing, point);
     character.lookAt = mouse.moved && !mapMode ? { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu } : null;
     if (rising()) character.scrap.quit();
     if (!mapMode && character.queued) punch();      // (el que espera sale hacia donde apunte el ratón al salir)
