@@ -6,7 +6,7 @@ import type { Stamina } from '../entities/stamina';
 import { PATCH_VERTEX } from '../render/patch';
 
 // De más a menos importante: vida, stamina, combustible del jetpack y batería de la linterna. Para otra más: su alto aquí, sus colores,
-// sus huecos en `cell` (shader) y quién le da el valor (update). Con más de cuatro, los vec4 se quedan cortos.
+// sus huecos y su línea en main (shader) y quién le da el valor (update). Con más de cuatro, los vec4 se quedan cortos.
 const TALL = [2, 4, 1, 1];
 const WIDE = 48;                                                   // de ancho, todas (píxeles de juego)
 const BLOCK = 6;                                                   // stamina: siete bloques de esto, con uno de hueco
@@ -30,38 +30,37 @@ uniform vec4 uPlace;            // lo que ha bajado (píxeles de pantalla)
 uniform vec4 uZap;              // el chispazo (0..1)
 uniform vec4 uOff;              // y lo que se apaga entre chispa y chispa
 uniform float uSpent;           // sin aliento
-// Columna x de la barra i: cuántas columnas encendibles tiene detrás (-1 = es un hueco)
-float cell(int i, float x) {
-  if (i == 0) return x == ${CUTS[0]}.0 || x == ${CUTS[1]}.0 ? -1.0 : x;
-  if (i == 1) return mod(x, ${BLOCK + 1}.0) >= ${BLOCK}.0 ? -1.0 : x - floor(x / ${BLOCK + 1}.0);
-  if (i == 3) return mod(x, 2.0) > 0.5 ? -1.0 : x * 0.5;     // a puntitos
-  return x;
+// (sin listas ni bucles a propósito: hay gráficas de móvil que no los llevan bien y se quedan sin barras)
+float x, row, live;
+vec4 bars;
+vec3 glow;
+// Una barra. k = de la columna x, cuántas columnas encendibles tiene detrás (-1 = es un hueco); cells = las que tiene en total
+void bar(float k, float fill, float show, float place, float z, float cut, float tall, float cells, float halo, vec3 off, vec3 on) {
+  if (show <= 0.0) return;
+  // (cada una con su cuadrícula: mientras se mueve puede estar entre dos píxeles de juego)
+  float y = floor((vScreen.y - uBar.y - place) / uBar.z), n = fill * cells;
+  vec3 full = mix(on, ${rgb(BAR_COLORS.zap)}, z * 0.85) * (1.0 + 0.4 * z - cut);
+  if (x >= 0.0 && x < ${WIDE}.0 && y >= 0.0 && y < tall && k >= 0.0) {
+    // (la columna del borde se enciende poco a poco: así sube y baja sin saltos, y sin partir píxeles)
+    float line = mod(y, 2.0) > 0.5 ? 0.79 : 1.0;
+    bars += vec4(mix(off, full, clamp(n - k, 0.0, 1.0)) * line * live, 1.0 - line * ${(1 - BARS.dim).toFixed(3)}) * show;
+  }
+  float d = length(max(max(-vec2(x, y), vec2(x, y) + 1.0 - vec2(fill * ${WIDE}.0, tall)), 0.0));
+  glow += full * live * show * halo * (${BARS.glow.toFixed(3)} + ${BARS.zapGlow.toFixed(3)} * z) * exp(-d * mix(0.42, 0.2, z)) * (1.0 - smoothstep(3.0, ${M}.0, d)) * min(fill * 12.0, 1.0);
 }
 void main() {
-  const float tall[4] = float[4](${TALL.map((v) => v.toFixed(1)).join(', ')});
-  const float cells[4] = float[4](${WIDE}.0, ${7 * BLOCK}.0, ${WIDE}.0, ${WIDE / 2}.0);
-  const vec3 off[4] = vec3[4](${rgb(BAR_COLORS.lifeOff)}, ${rgb(BAR_COLORS.staminaOff)}, ${rgb(BAR_COLORS.fuelOff)}, ${rgb(BAR_COLORS.lightOff)});
-  const float halo[4] = float[4](0.6, 1.0, 0.45, 0.35);
-  float t = uBar.w, x = floor((vScreen.x - uBar.x) / uBar.z), row = floor((vScreen.y - uBar.y) / uBar.z);
-  vec3 on[4] = vec3[4](${rgb(BAR_COLORS.life)}, mix(${rgb(BAR_COLORS.stamina)}, ${rgb(BAR_COLORS.spent)} * (0.88 + 0.12 * sin(t * 5.0)), uSpent), ${rgb(BAR_COLORS.fuel)}, ${rgb(BAR_COLORS.light)});
+  float t = uBar.w;
+  x = floor((vScreen.x - uBar.x) / uBar.z); row = floor((vScreen.y - uBar.y) / uBar.z);
   float roll = (row - mod(t * 5.0, 34.0) + 6.0) / 1.6;
-  float live = 1.0 + 0.018 * sin(t * 39.0) + 0.014 * sin(t * 23.7 + 1.0) + 0.1 * exp(-roll * roll);
-  vec4 bars = vec4(0.0);
-  vec3 glow = vec3(0.0);
-  for (int i = 0; i < 4; i++) {
-    if (uShow[i] <= 0.0) continue;
-    // (cada una con su cuadrícula: mientras se mueve puede estar entre dos píxeles de juego)
-    float y = floor((vScreen.y - uBar.y - uPlace[i]) / uBar.z), z = uZap[i], n = uFill[i] * cells[i];
-    vec3 full = mix(on[i], ${rgb(BAR_COLORS.zap)}, z * 0.85) * (1.0 + 0.4 * z - uOff[i]);
-    float k = x >= 0.0 && x < ${WIDE}.0 && y >= 0.0 && y < tall[i] ? cell(i, x) : -1.0;
-    if (k >= 0.0) {
-      // (la columna del borde se enciende poco a poco: así sube y baja sin saltos, y sin partir píxeles)
-      float line = mod(y, 2.0) > 0.5 ? 0.79 : 1.0;
-      bars += vec4(mix(off[i], full, clamp(n - k, 0.0, 1.0)) * line * live, 1.0 - line * ${(1 - BARS.dim).toFixed(3)}) * uShow[i];
-    }
-    float d = length(max(max(-vec2(x, y), vec2(x, y) + 1.0 - vec2(uFill[i] * ${WIDE}.0, tall[i])), 0.0));
-    glow += full * live * uShow[i] * halo[i] * (${BARS.glow.toFixed(3)} + ${BARS.zapGlow.toFixed(3)} * z) * exp(-d * mix(0.42, 0.2, z)) * smoothstep(${M}.0, 3.0, d) * min(uFill[i] * 12.0, 1.0);
-  }
+  live = 1.0 + 0.018 * sin(t * 39.0) + 0.014 * sin(t * 23.7 + 1.0) + 0.1 * exp(-roll * roll);
+  bars = vec4(0.0); glow = vec3(0.0);
+  float life = abs(x - ${CUTS[0]}.0) < 0.5 || abs(x - ${CUTS[1]}.0) < 0.5 ? -1.0 : x;
+  float blocks = mod(x, ${BLOCK + 1}.0) > ${BLOCK - 0.5} ? -1.0 : x - floor(x / ${BLOCK + 1}.0);
+  float dots = mod(x, 2.0) > 0.5 ? -1.0 : x * 0.5;
+  bar(life, uFill.x, uShow.x, uPlace.x, uZap.x, uOff.x, ${TALL[0]}.0, ${WIDE}.0, 0.6, ${rgb(BAR_COLORS.lifeOff)}, ${rgb(BAR_COLORS.life)});
+  bar(blocks, uFill.y, uShow.y, uPlace.y, uZap.y, uOff.y, ${TALL[1]}.0, ${7 * BLOCK}.0, 1.0, ${rgb(BAR_COLORS.staminaOff)}, mix(${rgb(BAR_COLORS.stamina)}, ${rgb(BAR_COLORS.spent)} * (0.88 + 0.12 * sin(t * 5.0)), uSpent));
+  bar(x, uFill.z, uShow.z, uPlace.z, uZap.z, uOff.z, ${TALL[2]}.0, ${WIDE}.0, 0.45, ${rgb(BAR_COLORS.fuelOff)}, ${rgb(BAR_COLORS.fuel)});
+  bar(dots, uFill.w, uShow.w, uPlace.w, uZap.w, uOff.w, ${TALL[3]}.0, ${WIDE / 2}.0, 0.35, ${rgb(BAR_COLORS.lightOff)}, ${rgb(BAR_COLORS.light)});
   color = bars.a > 0.0 ? bars : vec4(glow, 0.0);
 }
 `;

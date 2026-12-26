@@ -115,6 +115,8 @@ async function start() {
   // La vista se adapta a la ventana
   function applySize() {
     size = measureScreen();
+    // (al tamaño exacto que se ha medido: si la barra del navegador del móvil lo cambia, la imagen no se estira)
+    Object.assign(app.canvas.style, { width: `${size.cssW}px`, height: `${size.cssH}px` });
     app.renderer.resize(size.canvasW, size.canvasH);
     lowRes.resize(size.gameW + 1, size.gameH + 1);
     screen.scale.set(size.scale);
@@ -491,6 +493,7 @@ async function start() {
   }
   function tick(dt: number) {
     frameDt = dt;
+    if (window.innerWidth !== size.cssW || window.innerHeight !== size.cssH) applySize();      // (al girar el móvil, el aviso llega antes que la medida buena)
     if (teleporting) teleport();
     battery.update(dt, flashOn && !mapMode);
     if (battery.empty) flashOn = false;
