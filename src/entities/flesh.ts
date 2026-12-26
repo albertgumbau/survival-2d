@@ -1,9 +1,7 @@
 import { FEEL_FLOP, FEEL_WIND, FEEL_TUMBLE, GRAVITY, MAX_FALL_SPEED } from '../config';
-
-export interface Pt { x: number; y: number }
-
-const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
-const wrap = (v: number) => Math.atan2(Math.sin(v), Math.cos(v));
+import { Jolt } from '../core/spring';
+import { clamp, wrap } from '../util/math';
+import type { Vec } from './character/skeleton';
 
 /**
  * Un trozo de cuerpo que gira en su articulación. from/to = puntos (los del ragdoll: 0 pelvis, 1 pecho, 2 cabeza,
@@ -19,10 +17,11 @@ interface Part {
   up: Part | null; bend: number;
   turn: number; vel: number;
   last: number; pace: number;                // ángulo de la pose en el fotograma anterior y lo que giraba
+  hurt: number;                              // lo que lo tuerce un golpe (character/shock.ts)
   ease: number; easeV: number;               // lo que falta para llegar a la pose tras un cambio brusco (se desvanece solo, sin rebote)
 }
 const part = (from: number, to: number, stiff: number, flop: number, wind: number, max: number, mass: number, o: Partial<Part> = {}): Part =>
-  ({ from, to, stiff, flop, wind, max, mass, leg: false, arm: -1, up: null, bend: 0, turn: 0, vel: 0, last: NaN, pace: 0, ease: 0, easeV: 0, ...o });
+  ({ from, to, stiff, flop, wind, max, mass, leg: false, arm: -1, up: null, bend: 0, turn: 0, vel: 0, hurt: 0, last: NaN, pace: 0, ease: 0, easeV: 0, ...o });
 
 /**
  * Fuerza del aire a esta velocidad (1 = la del cuerpo cayendo a tope). Al cuadrado sería lo exacto, pero tardaría casi un
@@ -66,8 +65,8 @@ export class Flesh {
   readonly legLo = [0, 1].map((i) => part(10 + i * 3, 11 + i * 3, 12, 0.9, 0.4, 0.8, 3, { leg: true, up: this.legUp[i], bend: -1 }));
   private parts = [this.torso, this.head, ...this.armUp, ...this.armLo, ...this.legUp, ...this.legLo];
   /** dónde queda cada punto respecto a la pose, y su velocidad */
-  readonly off: Pt[] = Array.from({ length: 15 }, () => ({ x: 0, y: 0 }));
-  private vel: Pt[] = Array.from({ length: 15 }, () => ({ x: 0, y: 0 }));
+  readonly off: Vec[] = Array.from({ length: 15 }, () => ({ x: 0, y: 0 }));
+  private vel: Vec[] = Array.from({ length: 15 }, () => ({ x: 0, y: 0 }));
   private legFace = 0;
   private stepT = 0;                         // s que lleva pisando: pasado un momento, las piernas las llevan los pies y solo se suavizan los cambios grandes
   private topFace = 0;
@@ -78,8 +77,24 @@ export class Flesh {
   /** lo que el aire hace girar el cuerpo entero (rad/s²) */
   twist = 0;
 
+  private bow = new Jolt(0.42, 0.05); private snap = new Jolt(0.24);      // lo que el último golpe le ha torcido la espalda y el cuello: tarda en irse
+  private loose = 0;                         // recién golpeado: el cuello y la espalda dan más de sí
+
+  /** Le dan un golpe hacia ese lado: el latigazo del cuello (head) o del tronco. k = lo fuerte (1 = un buen puñetazo) */
+  blow(dir: number, head: boolean, k: number) {
+    this.loose = Math.max(this.loose, k);
+    this.head.vel += dir * (head ? 34 : -10) * k; this.torso.vel += dir * (head ? 18 : 23) * k;
+    this.bow.hit(dir * (head ? 0.24 : 0.36) * k); this.snap.hit(dir * (head ? 0.42 : -0.16) * k);
+    for (const a of this.armUp) a.vel -= dir * 9 * k;
+    for (const a of this.armLo) a.vel -= dir * 13 * k;
+  }
+
+  /** Recién golpeado: todo va más suelto un momento */
+  shaken(k: number) { this.loose = Math.max(this.loose, k); }
+
   reset() {
-    for (const p of this.parts) { p.turn = p.vel = p.pace = p.ease = p.easeV = 0; p.last = NaN; }
+    this.loose = 0; this.bow.reset(); this.snap.reset();
+    for (const p of this.parts) { p.turn = p.vel = p.hurt = p.pace = p.ease = p.easeV = 0; p.last = NaN; }
     this.pushX = this.pushY = 0;
     for (const a of [this.off, this.vel]) for (const q of a) q.x = q.y = 0;
     this.com = this.twist = 0;
@@ -92,13 +107,15 @@ export class Flesh {
    * legFace / topFace = hacia dónde miran las piernas y de cintura para arriba;
    * puncher = qué brazo pega (-1 = ninguno). Mientras pega, los dos brazos son solo de la animación: aquí ni se tocan
    */
-  step(dt: number, pose: Pt[], rots: number[], legFace: number, topFace: number, dvx: number, dvy: number, vx: number, vy: number, grounded: boolean, spin: number, puncher: number, wild: number, solid: (x: number, y: number) => boolean) {
+  step(dt: number, pose: Vec[], rots: number[], legFace: number, topFace: number, dvx: number, dvy: number, vx: number, vy: number, grounded: boolean, spin: number, puncher: number, wild: number, solid: (x: number, y: number) => boolean) {
     // Un golpe no llega a los brazos en un solo fotograma: el cuerpo lo amortigua
     this.pushX = clamp(this.pushX + dvx, -260, 260); this.pushY = clamp(this.pushY + dvy, -260, 260);
     const pass = 1 - Math.exp(-dt / 0.05);
     dvx = this.pushX * pass; dvy = this.pushY * pass;
     this.pushX -= dvx; this.pushY -= dvy;
     this.stepT = grounded ? this.stepT + dt : 0;
+    this.loose *= Math.exp(-dt / 0.4);
+    this.bow.step(dt); this.snap.step(dt);
     const flipLegs = legFace !== this.legFace, flipTop = topFace !== this.topFace;
     this.legFace = legFace; this.topFace = topFace;
     const drag = (v: number) => -Math.sign(v) * airForce(v) * GRAVITY * FEEL_WIND;
@@ -148,9 +165,10 @@ export class Flesh {
       const wy = vy > 0 ? drag(vy) * p.wind : 0;
       const wind = across(drag(vx) * p.wind, wy);
       const w = p.stiff * (1 - 0.35 * wild);
-      p.vel += (-w * w * p.turn - 1.4 * w * p.vel + wind) * dt;
+      const sag = p === this.torso ? this.bow.value : p === this.head ? this.snap.value : 0;
+      p.vel += (-w * w * (p.turn - sag) - 1.4 * w * p.vel + wind) * dt;
       p.turn += p.vel * dt;
-      const max = p.max * (p.leg ? 1.5 + 0.5 * wild : 1);                 // sin control, las piernas van sueltas
+      const max = p.max * (p.leg ? 1.5 + 0.5 * wild : p === this.head ? 1 + 2 * Math.min(1, this.loose) : 1);                 // sin control, las piernas van sueltas
       if (Math.abs(p.turn) > max) { p.turn = Math.sign(p.turn) * max; p.vel = 0; }
       if (p.arm >= 0) {
         const pose0 = Math.PI / 2 - angle(p), own = wrap(pose0) * face, more = 1 + 1.2 * wild;   // 0 = colgando
@@ -218,22 +236,24 @@ export class Flesh {
     }
     this.place(pose, Q);
 
+    // (el equilibrio no cuenta lo que tuerce un golpe: ese ya lleva su empujón)
     let com = 0;
+    for (const p of this.parts) com += (Q[p.to].x - pose[p.to].x) * p.mass;
+    this.com = com / MASS;
+    this.twist = grounded ? 0 : this.airTwist(Q, vx, vy, spin);
+    if (this.parts.some((p) => p.hurt)) this.place(pose, Q, 1);
     for (let i = 0; i < 15; i++) {
       const x = Q[i].x - pose[i].x, y = Q[i].y - pose[i].y, o = this.off[i], v = this.vel[i];
       v.x = clamp((x - o.x) / dt, -400, 400); v.y = clamp((y - o.y) / dt, -400, 400);
       o.x = x; o.y = y;
     }
-    for (const p of this.parts) com += this.off[p.to].x * p.mass;
-    this.com = com / MASS;
-    this.twist = grounded ? 0 : this.airTwist(Q, vx, vy, spin);
   }
 
   /**
    * El aire empuja cada trozo del cuerpo según su superficie y de qué cara le da (de plano mucho, de canto casi nada), y
    * eso hace girar el conjunto alrededor de su centro de gravedad. Girar también roza con el aire, así que se frena solo.
    */
-  private airTwist(Q: Pt[], vx: number, vy: number, spin: number) {
+  private airTwist(Q: Vec[], vx: number, vy: number, spin: number) {
     let m = 0, cx = 0, cy = 0, area = 0;
     for (const [a, b, w] of BODY) { m += w; cx += w * (Q[a].x + Q[b].x) / 2; cy += w * (Q[a].y + Q[b].y) / 2; }
     cx /= m; cy /= m;
@@ -255,14 +275,14 @@ export class Flesh {
   }
 
   /** Coloca los puntos con los giros de cada parte, del tronco hacia fuera */
-  private place(pose: Pt[], Q: Pt[] = pose.map((q) => ({ x: q.x, y: q.y }))) {
+  private place(pose: Vec[], Q: Vec[] = pose.map((q) => ({ x: q.x, y: q.y })), hurt = 0) {
     const put = (from: number, to: number, turn: number) => {
       const dx = pose[to].x - pose[from].x, dy = pose[to].y - pose[from].y, c = Math.cos(turn), s = Math.sin(turn);
       Q[to].x = Q[from].x + dx * c - dy * s; Q[to].y = Q[from].y + dx * s + dy * c;
     };
-    const t = this.torso.turn + this.torso.ease;
+    const t = this.torso.turn + this.torso.ease + this.torso.hurt * hurt;
     put(0, 1, t); put(0, 3, t); put(0, 6, t);
-    for (let i = 1; i < this.parts.length; i++) { const p = this.parts[i]; put(p.from, p.to, p.turn + p.ease); }
+    for (let i = 1; i < this.parts.length; i++) { const p = this.parts[i]; put(p.from, p.to, p.turn + p.ease + p.hurt * hurt); }
     return Q;
   }
 

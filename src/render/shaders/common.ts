@@ -1,8 +1,8 @@
-import { FIELD_RANGE } from '../../world/gen/generator';
+import { FIELD_RANGE } from '../../world/gen/field';
 import {
   MOSS_LIGHT, MOSS_LIGHT_REACH, MOSS_LIGHT_COLOR, MOSS_HAZE, GLOW_HAZE,
   BADLANDS_SHAFT, SHAFT_CAVE_FADE, SHAFT_CAVE_DEPTH, SHAFT_SAMPLES, SHAFT_STEP,
-  LIGHT_KNEE, LIGHT_BURN, SAND_STONES, SAND_WANDER, LIGHT_DARK_STEPS, MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
+  LIGHT_KNEE, LIGHT_BURN, SAND_STONES, SAND_WANDER, LIGHT_DARK_STEPS, MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_OPEN_CONE, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
 } from '../../config';
 
 // Biblioteca GLSL común. Todos los shaders del juego (terreno, mapas de luz, sprites, haces, agua) leen el mundo y la luz
@@ -33,6 +33,7 @@ const float RANGE = ${FIELD_RANGE.toFixed(1)};
 /** Los mapas compartidos y cómo se leen */
 export const MAPS = `
 uniform sampler2D uOcc;
+uniform float uShut;        // 1 = hay casas cerradas cerca y la linterna encendida: su sombra va por uOccFlash
 uniform vec4 uOccRect;      // la zona que cubre: x, y, ancho, alto (píxeles de juego)
 uniform sampler2D uLm;
 uniform sampler2D uLm2;
@@ -119,6 +120,9 @@ uniform float uShadowSoft;   // roca que atraviesa la luz antes de la sombra tot
 uniform float uUnlit;        // 1 = sin iluminación
 /** Dirección de la luz principal en el plano (hacia ella) */
 vec2 sunDir2() { return normalize(uSunDir.xy + vec2(0.0, -0.0001)); }
+/** Lo tenue de la linterna (luz dispersa y rebotes): al aire libre y de día no se nota. Si se sumase, cambiaría de tono piedras sueltas
+ *  por todo el suelo. sky = cielo que llega (lm.g). En las cuevas y de noche, entera */
+float flashSoft(float sky) { return 1.0 - uDay * smoothstep(0.45, 0.85, sky); }
 `;
 
 /**
@@ -328,12 +332,12 @@ export const FLASH = `
 float flashAngle(vec2 d) { return abs(mod(atan(d.y, d.x) - uFlash.z + 3.14159265, 6.2831853) - 3.14159265); }
 // Haz: cono con borde suave, el centro blanco y el borde verdoso-azulado, los colores un poco separados en el borde
 // (como al pasar por una lente), anillos y vetas de la lente
-vec3 flashBeam(vec2 q) {
+vec3 flashCone(vec2 q, float half_, float blur) {
   vec2 d = q - uFlash.xy;
   float L = length(d);
   if (uFlash.w < 0.5 || L >= uFlashCone.x) return vec3(0.0);
   float da = flashAngle(d);
-  float half_ = uFlashCone.y, soft = uFlashCone.z, fr = uFlashCone.w;
+  float soft = uFlashCone.z * blur * half_ / uFlashCone.y, fr = uFlashCone.w * half_ / uFlashCone.y;
   vec3 edge = vec3(half_ - fr, half_, half_ + fr);           // rojo más estrecho, azul más ancho
   vec3 cone = 1.0 - smoothstep(edge - soft, edge, vec3(da));
   float a = da / half_;                                       // 0 en el centro, 1 en el borde
@@ -343,6 +347,7 @@ vec3 flashBeam(vec2 q) {
   float fall = pow(1.0 - L / uFlashCone.x, 1.4) * smoothstep(4.0, 26.0, L);   // se apaga a lo lejos, y no deslumbra al propio jugador
   return col * cone * rings * streak * fall * uFlashFx.x;
 }
+vec3 flashBeam(vec2 q) { return flashCone(q, uFlashCone.y, 1.0); }
 // Luz dispersa alrededor del haz: tenue, amplia y suave, y se apaga antes que el haz
 vec3 flashSpill(vec2 q) {
   vec2 d = q - uFlash.xy;
@@ -352,6 +357,13 @@ vec3 flashSpill(vec2 q) {
   float k = mix(0.5, 1.0, 1.0 - smoothstep(0.0, uFlashCone.y + uFlashSpot.w, flashAngle(d)));   // detrás también llega algo
   return mix(uFlashColor, uFlashEdge, 0.5) * k * pow(1.0 - L / R, 1.5) * uFlashSpot.z * uFlashFx.x;
 }
+// Medio largo y medio ancho de la mancha. Es un óvalo que toca por dentro los dos bordes del cono, para que uno acabe en la otra;
+// de cerca no baja de un mínimo, y entonces es el cono el que se abre hasta tocarla (flashWall)
+vec2 flashSpotSize() {
+  float D = uFlashTarget.z, k = 1.0 + uFlashTarget.w * D / uFlashCone.x, t = tan(uFlashCone.y);
+  float r = max(D * t / sqrt(1.0 + t * t * k * k), ${FLASH_SPOT_MIN.toFixed(1)});
+  return vec2(r * k, r);
+}
 // Mancha que el haz dibuja en la pared del fondo, centrada en el ratón. Su tamaño sale del ángulo del cono y la
 // distancia; se alarga en la dirección del haz cuanto más lejos (llega a la pared más de lado).
 vec3 flashSpot(vec2 q) {
@@ -360,10 +372,9 @@ vec3 flashSpot(vec2 q) {
   vec2 dir = vec2(cos(uFlash.z), sin(uFlash.z));
   vec2 d = q - uFlashTarget.xy;
   float u = dot(d, dir), v = dot(d, vec2(-dir.y, dir.x));
-  float r = max(D * tan(uFlashCone.y), ${FLASH_SPOT_MIN.toFixed(1)});
-  float R = r * (1.0 + uFlashTarget.w * D / uFlashCone.x);
+  vec2 S = flashSpotSize();
   float fr = uFlashCone.w / max(uFlashCone.y, 1e-3);
-  vec3 e = vec3(length(vec2(u / R, v / r))) / vec3(1.0 - fr, 1.0, 1.0 + fr);
+  vec3 e = vec3(length(vec2(u, v) / S)) / vec3(1.0 - fr, 1.0, 1.0 + fr);
   float soft = clamp(uFlashCone.z / uFlashCone.y, 0.05, 0.9);
   vec3 spot = 1.0 - smoothstep(1.0 - soft, 1.0, e);
   float e0 = e.g;
@@ -372,6 +383,45 @@ vec3 flashSpot(vec2 q) {
   float hot = 1.0 + 0.6 * (1.0 - smoothstep(0.0, 0.5, e0));
   float fall = pow(1.0 - clamp(D / uFlashCone.x, 0.0, 1.0) * 0.75, 1.5);
   return col * spot * rings * hot * fall * uFlashFx.x * uFlashSpot.x;
+}
+// Lo que alumbra el haz apuntando al ratón: la mancha y, antes de ella, el cono (con fuerza coneK). Más allá del ratón, nada
+vec3 flashAim(vec2 q, float coneK) {
+  vec3 c = flashSpot(q);
+  vec2 S = flashSpotSize();
+  float D = uFlashTarget.z, h2 = D * D - S.x * S.x;
+  if (h2 > 1.0) {                                             // (con la lámpara dentro de la mancha no hay cono)
+    // El cono, con los bordes tangentes a la mancha, y hasta donde la toca
+    // (el borde, más nítido que el de la mancha: es tan tenue que, difuminado igual, se pierde y el cono se ve más estrecho que ella)
+    vec2 d = q - uFlash.xy, dir = vec2(cos(uFlash.z), sin(uFlash.z)), p = vec2(dot(d, dir), dot(d, vec2(-dir.y, dir.x)));
+    float end = h2 / D, inside = 1.0 - smoothstep(0.8, 1.0, length((p - vec2(D, 0.0)) / S));     // (dentro de la mancha sigue sumando hasta el ratón)
+    float cut = max(1.0 - smoothstep(end * 0.85, end, p.x), inside * (1.0 - smoothstep(D * 0.85, D, length(d))));
+    c += flashCone(q, atan(S.y, sqrt(h2)), 0.25) * coneK * cut;
+  }
+  return c;
+}
+/** Cuánto es al aire libre un punto (0 = cueva), por el cielo que le llega */
+float flashOpen(float sky) { return smoothstep(0.45, 0.85, sky); }
+// Al sol, sin el borde azulado de la lente: junto a lo anaranjado se ve como una mancha azul
+vec3 flashSun(vec3 c, float sky) {
+  return mix(dot(c, vec3(0.299, 0.587, 0.114)) * uFlashColor * mix(vec3(1.0), uSunColor / max(uSunColor.r, 1e-3), 0.5), c, flashSoft(sky));
+}
+// La linterna, SIEMPRE por una de estas dos (flashBeam a secas no sigue al ratón):
+// en una pared que está detrás del aire (fondo de cueva, formación, fachada o interior de una casa). Falta multiplicar por su normal (flashFacing)
+vec3 flashWall(vec2 q, vec4 lm) {
+  if (lm.b <= 0.001) return vec3(0.0);
+  return lm.b * (flashSun(flashAim(q, uFlashSpot.y), lm.g) + flashSpill(q) * flashSoft(lm.g));
+}
+// y en la roca, el suelo y los sprites. Al aire libre también acaba en el ratón; en las cuevas el haz sigue hasta donde alcance
+vec3 flashHit(vec2 q, vec4 lm) {
+  if (lm.b <= 0.001) return vec3(0.0);
+  float open = flashOpen(lm.g);
+  vec3 c = open < 1.0 ? flashBeam(q) * (1.0 - open) : vec3(0.0);
+  if (open > 0.0) c += flashSun(flashAim(q, ${FLASH_OPEN_CONE.toFixed(2)}), lm.g) * open;
+  return lm.b * c;
+}
+float flashFacing(vec3 N, vec2 q) {
+  vec2 d = uFlash.xy - q;
+  return max(dot(N, normalize(vec3(d, length(d) * 0.6 + 8.0))), 0.0) * 1.4;
 }
 `;
 
@@ -384,7 +434,7 @@ vec3 skyLight(vec3 N, vec4 lm, bool isFlat) {
   float caveDir = isFlat ? 1.0 : 0.6 + 0.8 * max(dot(N, normalize(vec3(0.0, -1.0, 0.6))), 0.0);
   float sun = isFlat ? max(uSunDir.z, 0.0) : max(dot(N, uSunDir), 0.0);
   return uAmbient * lm.g + uCaveLight * max(1.0 - lm.g, 0.0) * caveDir + uSunColor * sun * lm.r
-       + uFlashColor * lm.a * (isFlat ? 1.0 : 0.6 + 0.4 * N.z);
+       + uFlashColor * lm.a * flashSoft(lm.g) * (isFlat ? 1.0 : 0.6 + 0.4 * N.z);
 }
 // Luces puntuales: atenuación suave hasta el radio, entran de lado según la normal y con la sombra de los mapas de
 // luz 2 y 3 (las ${SHADOWED_LIGHTS} primeras). flatK > 0 = sin normal, con esta fuerza. through = la luz que llega sin

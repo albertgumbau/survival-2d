@@ -5,29 +5,82 @@ src/
   main.ts            arranque, bucle, entrada, cámara, linterna, orden de capas
   config.ts          todos los valores ajustables (comentados)
   core/              camera, screen (tamaño y escala), spring
-  util/random.ts     hashes y ruido comunes (gpuHash / gpuNoise = los del GLSL)
+  util/
+    math.ts          cuentas pequeñas de todo el juego (clamp, mix, smoothstep, wrap, rgb). No copiarlas en cada archivo
+    random.ts        hashes y ruido comunes (gpuHash / gpuNoise = los del GLSL)
+    chamfer.ts       distancia de cada casilla a la más cercana vacía (casas y ruinas)
   world/
     world.ts         chunks, uniforms compartidos (shared), mapas de luz, raycast
     chunk.ts         mallas de un chunk (terreno + su parte del mapa de obstáculos)
     tiles.ts         Tile y sus propiedades (solid, platform, blocksLight)
-    gen/             generador: field (constantes y limpieza), surface, caves, badlands, generator
+    gen/             generador: generator (junta todo), field (constantes, cómo se guarda la distancia, limpieza), surface, caves,
+                     badlands, mountains, ruins, houses (dónde van) y housePlans (sus planos), buildings (apagado); worker = en otro hilo
   render/
     lighting.ts      la luz: cielo, luz principal (sol/luna, `day`), luces puntuales
     lightMaps.ts     mapas por fotograma: occ, lm, lm2/lm3, fm
     spriteLayers.ts  capas de sprites con material (player, rock, plant, matte, glow, critter)
     playerLayer.ts   el personaje, en su propia imagen a la finura de la pantalla
     rotsprite.ts
+    warmup.ts        compila los shaders al arrancar sin congelar el navegador (un shader nuevo se añade a su lista)
     shaders/
       common.ts      biblioteca GLSL: lectura de mapas, ruido, luz, sombras, linterna, borde del terreno
       terrain.ts     terreno + OCC_FRAGMENT
       lightmaps.ts   mapa de luz, sombras de luces, mapa de formación
       sprite.ts      luz de los sprites
       shaft.ts       haces de luz (godrays)
-  entities/          player, character, balance y flesh (física del cuerpo), critters, beetles, props
-  fx/                water, heat, dust
+      house.ts       casas: fachada, interior y su luz
+  entities/          player, balance y flesh (física del cuerpo), critters, beetles, props
+    character.ts     el dibujo del personaje: junta las partes y coloca pelvis, torso, cabeza y piernas
+    character/       bodyState (lo que le cuenta player), skeleton (medidas), rig (las piezas), ground (busca el suelo), gait (los pies),
+                     arms (brazos y puñetazos), ragdoll, getup (levantarse), steady (si una pieza salta de golpe al cambiar de pose, reparte el salto) y pixelGrid (de lo exacto a píxeles)
+    houses.ts        pone las casas, las abre al entrar
+    house/           shape (junta las partes), frame (plano y distancias), face (por fuera), inside (por dentro), raster (cuentas sobre
+                     la imagen), noise (ruido por tablas) y worker (en otro hilo). El orden en que piden azar decide cómo sale cada casa
+  fx/                water, heat, dust (polvo y humo), smokeView (cómo se ve), trail, palette
   dev/animProbe.ts   solo en desarrollo
+  dev/lightProbe.ts  solo en desarrollo: `await __pruebaLuz()` en la consola. Pasarla siempre que se toque la luz, un shader, las casas o los bichos
 deprecated/          código desactivado guardado "por si acaso" (deprecated.md) y sus assets
 ```
+
+## Ruinas
+Paredes de piedra rotas en la superficie (`world/gen/ruins.ts`, `RUIN_*`): decorado de fondo, sin choque. Van por el mismo canal que las formaciones de los badlands
+(sombra, haces por las ventanas: `Badlands.wallAt`, `holesFor`), pero sin losas. Una como mucho por `RUIN_CELL`; nunca en badlands, en un cortado, junto a los arcos de una montaña ni junto a casas.
+En las montañas sí: cada trozo mide su altura desde el suelo (alisado) que tiene debajo, y donde no cabe una ancha se pone una estrecha.
+Cinco tipos (par, muro, hastial, arco, muralla): cada una se dibuja en una rejilla de 2 px (cima gastada a tramos desiguales, menos los huecos, más lo caído; se quita lo fino y lo que no toca el suelo) y de ahí sale su distancia al borde.
+Su zona se marca con un rojo bajo en el material (`RUIN_MARK`; el metal es rojo alto): ahí el shader del terreno usa `cobblestone.png` y el borde sigue sus piedras.
+Su sitio y el perfil erosionado de cada montaña tardan: el hilo del terreno los busca a `WORLD_AHEAD` px y se los da al juego (`World.lookAhead`, `give`). Preguntar dónde hay montaña no la erosiona.
+
+## Linterna: una sola cuenta
+Toda pared que se ve de frente (fondo de cueva, formación, fachada, interior de casa) usa `flashWall` + `flashFacing` (`shaders/common.ts`):
+la mancha va en el ratón. Roca, suelo y sprites usan `flashHit`: al aire libre también acaba en el ratón (`FLASH_OPEN_CONE`), en las cuevas el haz sigue.
+Con `flashBeam` a secas no sigue al ratón. Con el ratón bajo tierra, en la superficie, la mancha cae donde el haz toca el suelo (`flashCut` en `main.ts`). Lo tenue (luz dispersa, rebote) pasa por
+`flashSoft`: al aire libre y de día, nada. Para el rebote, las casas por fuera no cuentan (`raycast(…, houses)`).
+
+## Casas
+Para los bichos son macizas enteras (`world.inHouse`) y la fachada los tapa (capas `behind` de `spriteLayers.ts`). Sol por los agujeros: `HOUSE_HOLE_SUN`.
+Linterna desde fuera: la casa cerrada la para como la roca (el sol, no: para él es una fachada). Sus paredes van en un segundo mapa de
+obstáculos, `uOccFlash` (`Houses.blockFlash`, `LightMaps.renderFlashOcclusion`; `uShut` = 1 si hace falta), que solo miran la linterna y su rebote.
+La fachada coge luz en sus primeros 24 px desde el borde (`house.ts`); si ese borde es una entrada, nada. Por los agujeros (`HOLE`) solo se ve
+la pared de dentro si el haz ha llegado hasta ella (`HOUSE_HOLE_FLASH`).
+
+- **Dónde** (`gen/houses.ts`): como mucho una por `HOUSE_CELL`, fuera de montañas y badlands. Bajo ella el terreno se suaviza
+  (`grade`), no hay cubetas (`Surface.dry`) y las cuevas pasan por debajo del sótano (`sink`). Solo mira la superficie natural.
+- **Choques**: `World.patches` va encima del terreno en `getTile`. Lo que solo quiere el terreno (props, charcos) usa `terrainTile`.
+- **Planos** (`gen/housePlans.ts`): choza, casa, torre, larga, casona y caserón. Cada uno da su cuerpo por fuera (`lobes`), sus salas
+  (`rooms`), salidas y chimeneas; `house/shape.ts` dibuja cualquiera. Todas se cruzan de lado a lado: si no, cortarían el paso.
+  Por las chimeneas se baja y se sube (jetpack): van algo torcidas y se abren hacia abajo (`shaft`), para que ninguna pared haga de repisa.
+  Piel de la fachada: estratos (`strata`) que se leen por el tono, con algo de grano y sin oscurecer el borde (parecería un contorno). Desde el pie trepan parches del propio terreno (`climb`): su textura y su relieve, en su sitio del mundo (`World.ground`), mezclados con la piel y perdiéndose hacia arriba.
+- **Interior**: la lista `rooms`, en medidas del cuerpo (escalón de salto 46 px, de pie 80). En la planta baja se está de pie en toda ella: ahí se pelea. Cada piso es una plataforma larga y seguida, con un solo hueco (`hole`) y un lomo debajo de su borde (`hump`); por el suelo, bultos de unos 10 px (`bump`) que se pasan andando. Nada de tablones sueltos entre pisos. Toda bifurcación
+  es un salto o una caída. Si se cambia algo hay que volver a recorrerla entera, en varios terrenos.
+- **Agacharse**: solo, al andar hacia un hueco más bajo que él (`Player.lookAhead`, `AUTO_CROUCH`; si el hueco no lleva a ningún sitio cuenta como pared), o a voluntad manteniendo S. Hasta `PLAYER_DUCK` px solo baja la cabeza, sin ir más lento. El ghoul no lo usa: a él se lo dice su cabeza.
+- **Suelos finos** (`Tile.Plank`, 3 en `tiles`): los de arriba, si son finos y hay sala por los dos lados (`HouseInterior.thin`). Son plataformas: se sube a través y con un toque de S se baja (soltarla antes de `PLATFORM_TAP`; mantenida, agacha). Tapan la luz como están dibujados. A cada piso se llega solo saltando (el salto da 57 px), desde un lomo o un escalón a unos 50 px por debajo de su borde; el ghoul, trepando (`THROUGH` en `nav.ts`, `ghoul/climb.ts`). Para la animación y el ragdoll no existen si quedan más de `OVER` px por encima de los pies (`Ground.feet`). El ghoul solo se deja caer si quiere (`Player.sift`, `Nav` `drop`). En el mapa de obstáculos son roca, así que `Houses` pasa sus cajas (`uThin`) para que `covered` no borre ahí a los cuerpos. Para el ghoul: no ataca ni te mide si el suelo no sigue hasta ti (`Nav.flat`), entre pisos los cuerpos no chocan, y los salientes a los que no se sube no cuentan (`Nav.cut`).
+- **Salidas**: todo hueco que da fuera asoma en la fachada con su tubo y su reborde (`back`, `lofts`, `ducts`). Si se añade uno, también.
+- **Coordenadas pares**: la casa y su imagen. En impar, Pixi redondea su sitio en `occ` según la cámara y la luz parpadea.
+- **Sin luz propia**: paredes y sótano solo se ven con la luz que les llega, y se apagan hacia dentro como la roca.
+- **Luz**: cerrada no tapa nada. Al abrirse, sus paredes crecen en `occ` tras la fachada y luego la fachada se va.
+- **Que nunca aparezcan de golpe**: se dibujan en hasta `HOUSE_WORKERS` hilos a `HOUSE_AHEAD` px de la vista (la más cercana primero), se ponen a `HOUSE_BUILD_MARGIN`, y sus imágenes suben a la gráfica de una en una. Las ya dibujadas se guardan (`HOUSE_KEEP`).
+- **Dibujarlas deprisa**: los ruidos van por tablas (`house/noise.ts`, da lo mismo que `noise()`) y las distancias solo se calculan cerca del borde (`near`, `house/raster.ts`).
+- **Luz del día en la fachada**: entra desde el borde y se apaga hacia dentro como en la roca (`rockLight`, `house.ts`), pero `HOUSE_LIGHT_REACH` veces más hondo y sin bajar de `HOUSE_LIGHT_FLOOR`. La distancia (`deep`, `house/shape.ts`) cuenta casa y terreno como una sola masa; la tierra de debajo se oscurece con la misma cuenta (`earth`).
 
 ## Luz: una sola lógica
 
@@ -107,6 +160,8 @@ fotograma en `LightMaps`, en este orden:
   los collados con `dive` y las salas se corren o bajan con `settle`); solo hay boca donde la ladera es empinada (`MOUNTAIN_MOUTH_MAX`); una
   punta estrecha asoma como mucho `MOUNTAIN_TIP`; `cleanup` quita cualquier roca suelta que no sea una losa, `trimSlivers` los filos que se
   dibujarían como puntos, y el shader los granos del borde sin roca al lado.
+- Salidas (`exits`): una sala sin más camino que el de llegada saca una rampa hasta la ladera si la tiene a menos de `MOUNTAIN_EXIT_MAX` px
+  y sale por un agujero pequeño, lejos de arcos y de otras bocas. Se deciden y se excavan las últimas: así no mueven nada de lo demás.
 - Sitios para colocar cosas: `World.poisNear(x0, x1)` → repisas, bocas, salas y cimas, `x`, `y`, `hw`. Solo
   las salas tienen el suelo llano; los rellanos de fuera son los más suaves que deja la erosión.
 - Pizarra (`slateAt`): va en el alfa de `uBuild` con b = 255. Los huecos del borde (`chippedAt`) los deciden siempre las piedras de
@@ -144,12 +199,12 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 
 ## Comprobaciones
 
-- `npx tsc --noEmit` (con `noUnusedLocals`).
+- `npx tsc --noEmit` (con `noUnusedLocals` y `noUnusedParameters`).
 - El generador no debe cambiar sin querer: comparar los chunks con los del último commit (lejos de lo que se toque, idénticos).
 
 ## Personaje: caja, cuerpo y ragdoll
 
-- `player.ts` es la caja (12 × 70 px, en píxeles enteros) y `character.ts` el dibujo procedural. La caja solo se mueve de 1 en 1 px
+- `player.ts` es la caja (12 × 70 px, en píxeles enteros) y `character.ts` el dibujo procedural (con sus partes en `character/`). La caja solo se mueve de 1 en 1 px
   a sitios libres, así que nunca acaba dentro de la roca. Todo paso de lado sale de `step(dir)`: cuánto sube y si tiene que bajar
   la cabeza (`PLAYER_DUCK`), o `null` si hay pared. Pegado a una pared y empujando, la velocidad es 0 (no crece y se borra).
 - Subir está limitado por `PLAYER_CLIMB_SPEED`. En el aire solo se perdona una esquina si encima se puede pisar.
@@ -163,7 +218,7 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
   final; las de saltar y agacharse hay que volver a pulsarlas, y el control vuelve poco a poco (`RAGDOLL_RECOVER`).
 - **Encogerse en el aire** (S volando o saltando, `tuck` en `player.ts`): la caja baja a `PLAYER_CROUCH_MIN` subiendo sobre todo los pies, y al
   soltar se estira solo si cabe de pie entera. `shift` le dice al dibujo cuánto se han movido los pies por eso, para que el cuerpo no salte.
-- `settlePose` borra lo que la animación recordaba del sitio anterior. Hay que llamarla siempre que el cuerpo aparezca en otro lado.
+- `settle` (`character.ts`) borra lo que la animación recordaba del sitio anterior. Hay que llamarla siempre que el cuerpo aparezca en otro lado.
 
 ### Movimiento físico (el clásico está en `deprecated/movimiento-clasico/`)
 
@@ -195,7 +250,7 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 - `impact` es la velocidad que tendría sin aire, según la altura caída: los umbrales del ragdoll son los mismos en los dos modos.
 - Hombros: nunca giran hacia atrás más de `SHOULDER_BACK` (nada de brazos a crol). Es lo último que se aplica en `flesh.step`, y en el ragdoll en `Character.limb`,
   que además limita lo rápido que se ve girar cada miembro (`LIMB_TURN`): tumbado y levantándose no hay saltos aunque la física los dé.
-  Levantarse (`getupGoals`): pasos `GU_STEPS` (mano, mano, rodilla, rodilla, pie delante y mano al muslo, empujar). Lo que apoya se clava al
+  Levantarse (`character/getup.ts`): pasos `GU_STEPS` (mano, mano, rodilla, rodilla, pie delante y mano al muslo, empujar). Lo que apoya se clava al
   suelo de verdad (`support`), el cuerpo se adapta al techo (`roomAt`) y cada paso espera al anterior. El control vuelve cuando acaba (`player.waitBody`).
   Cayendo, `stepRagdoll` no deja que el cuerpo entero gane velocidad de la nada (un pie enganchado en un saliente lo lanzaba hacia arriba).
 - Caer de altura sin llegar a batacazo (`HARD_LAND_*`): se encoge, dobla la espalda y adelanta los brazos, y luego se recompone. Un salto normal no llega (`HARD_LAND_VY`).
@@ -205,6 +260,86 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 - Cuestas: la altura del cuerpo sigue la media del suelo de alrededor (`groundAround`) y pasa por un último filtro (`bodyH`); los pies sí pisan el suelo exacto. Caer más lento que `BUMP_VY` es un bache:
   ni flexión, ni golpe al equilibrio, ni sacudida. En el suelo, brazos y piernas los aparta y los lleva la animación, como en el clásico; la física no los corrige encima.
 - El ragdoll arranca desde la postura y el giro exactos que llevaba.
+
+## Ghouls (entities/ghouls.ts, entities/ghoul/)
+
+- **Quién hace qué**: `ghouls.ts` los pone (uno por casa, siempre el mismo para la misma semilla, con uno de los cuatro colores de piel de `TONES`); `ghoul.ts` es la cabeza
+  (`Mood`: sleep, rouse, roar, chase, maul, lurk, home) y la pelea; `walk.ts` cómo anda, salta, tropieza y cojea; `gestures.ts` la postura de cada momento; `target.ts` en qué parte le dan; `bodies.ts` el choque contigo; `contact.ts` el choque con la roca; `body.ts` lo que hace con el cuerpo; `rig.ts` las piezas; `nav.ts` por dónde se va.
+- **El cuerpo es el del personaje**: un `Player` sin teclado (la cabeza rellena `keys`) y un `Character` con otras piezas. `body.ts` solo añade encima
+  (`trunk`, `torso`, `act`): espalda, cabeza, boca, temblor y manos, cada cosa con su muelle. Manos y mandíbula se pegan al final (`Rig.attach`);
+  ahí se le acortan también los brazos (`GHOUL_ARM`): la física sigue usando los huesos del personaje.
+- **El dolor** (`pain.ts`): por encima de la postura, respira mal, se retuerce despacio y le dan espasmos (tripa, espalda, cuello, costado, pierna) que suben, lo agarrotan y lo
+  sueltan. Cuáles y cada cuánto, en `ACHE` (`ghoul.ts`); `GHOUL_PAIN` = cuánto. Contenido y pesado: los brazos hacia dentro, nunca abiertos; la cabeza no se sacude.
+- **Pesa** (`heft.ts`): cada parte (cadera, espalda, cabeza, manos) persigue su postura con su propio retraso, su rebote y una velocidad tope: nada arranca ni para a la vez, y nada cruza de golpe. Los brazos se quedan atrás cuando el hombro acelera (`GhoulBody.haul`) y cada pisada hunde el cuerpo (`tread`). El vaivén sale de los pies de verdad (`swing`), no de un reloj aparte.
+- **Carga antes de moverse** (`Player.heavy`, solo él): parado, primero se recoge (`gather`) y luego arranca con la pierna de atrás; el impulso entra poco a poco (`thrust`, `surge`) y frena antes de darse la vuelta. En el zarpazo y el revés saca un pie (`Gait.reachOut`) y cae sobre él; la fuerza de los ataques entra en `SHOVE` s, no de golpe.
+- **Los calambrazos** (`nerves.ts`): tirones secos que nacen casi siempre en la espalda y saltan de una parte a la siguiente; cada una se clava torcida un instante y se queda temblando. A ratos,
+  una descarga: muchos seguidos. Cuántos, `nerve` y `storm` en `ACHE`. Van sumados después de los muelles (`body.ts`): si no, se los comerían.
+- **Cabezas** (`GHOUL_HEADS`): `ghoul_head.png` y `ghoul_head_1.png`, `_2`..., cada una con su `ghoul_jaw` del mismo número; en las casas depende de la semilla. Para otra: los dos PNG y subir el número.
+- **Manos y brazos**: la mano cuelga y nunca apunta hacia arriba (`rig.ts`); los brazos van cortos (`GHOUL_ARM`) y las posturas se encogen a su medida (`REACH`).
+- **El grito** (`cry`, `lunge`): se tuerce hacia atrás y se echa encima desde la cadera, cuello fuera y cara baja, en tres arremetidas. Nada de puños al pecho ni agacharse: parecía un crío.
+- **Nada salta**: posturas, hombros, codos y cuello van con muelles (`ease` en `body.ts`), y la velocidad sube y baja poco a poco. Al volverse, las manos pasan de lado por abajo.
+- **De manos y rodillas** (`GhoulRig.ground`): al caer de un tropiezo, cada mano y cada rodilla busca el suelo que tiene debajo. Se hace al final, ya en píxeles, para que toquen. Tirado o levantándose (`lying`),
+  las manos van a donde llegarían las del personaje. Tropieza poco: `steady` es lo que tarda en poder volver a hacerlo.
+- **El temblor desplaza el cuerpo un píxel**, no más: espalda, cadera y rodillas en `SIZE` y `SHAKE`.
+- **Ritmo** (`rhythm`): persiguiendo corre, cojea sujetándose el costado o va a cuatro patas (`GAITS`). Se agacha despacio (`bendSpeed`), salvo saltando: si no, no cabe por los huecos justos.
+- **Saltos** (`aimLeap`): llega, pero nunca igual: con carrera se tira sin pararse, sale torcido (`spin`), las piernas a destiempo (`lead`), y a veces se queda corto (`miss`) y lo repite.
+- **Torpeza**: al caer (`land`) y corriendo (`trip`) se le va el cuerpo: lo salva a trompicones (`reel` empuja el equilibrio), acaba de manos (`crash`) o se cae de bruces (`Player.fall`, el
+  ragdoll del personaje). Persigue por toda la casa igual: tras tocar esto, comprobar que sigue llegando siempre.
+- **Caminos** (`Nav`): salen de los huecos de la casa (`HouseData.tiles`), no del plano: valen para cualquier casa nueva.
+- **Embestida** (`Moves.charge`, `crash`): mientras carga te va apuntando; si huyes, sale antes y te sigue hasta `CHASE` s. Embistiendo, los cuerpos no se apartan (`collide`): el choque es cuando se tocan (`touch`), con toda la velocidad, y por encima de `RAM_TOPPLE` te tira. Se libra uno saltándola, y agachado se aguanta de pie.
+- **Fuera de casa** (`Ghoul.out`, `ghoul/yard.ts`): solo si está cabreado (`grudge`: le has pegado, o `GHOUL_FEUD` s de pelea); si no, se queda dentro como siempre (`lurk`). `Yard` es un segundo mapa con la casa y el terreno de alrededor, hecho a ratos mientras te persigue; al salir se le pasa ese en vez del de la casa, así que pelea y anda con el mismo código. Asoma, duda (`GHOUL_SILL`) y sale. El cabreo (`GHOUL_GRUDGE`) se gasta si no te tiene al lado, y no pasa de `GHOUL_LEASH` px; entonces ruge y se vuelve mirando atrás, y si le pegas se revuelve. Bien dentro (`settles`) recupera el mapa de la casa. Si te vas tan lejos que ya no hay terreno hecho a su alrededor, vuelve a su rincón sin que se vea (`recall`).
+- **Rincones** (`Nav.nooks`): lo más hondo desde la calle y las chimeneas (nunca a menos de `HIDDEN` px de una entrada; si no hay sitio así, la casa se queda sin ghoul), donde no llega el sol (`sunny`), con pared cerca y siempre con camino al resto de la casa. Nacen agachados: de pie no caben y saldrían por el tejado.
+- **Despertar**: linterna encima con el personaje dentro de la casa, o pasar de pie cerca y a la vista. Agachado y sin luz, nunca.
+- **Sin cabrear no sale de casa** (`guard`): suelta la tecla, frena y no salta si va a acabar en la calle (`street`). Contigo fuera, ronda por dentro cerca de la salida (`lurk`); a los `GHOUL_LOST` s
+  sin verte vuelve a su rincón (`home`).
+- **Regla de la pelea**: manda el peso. La tecla responde siempre y la física decide el resultado: ni duraciones ni finales fijos, ni nadie pegado a nadie, ni golpes que cuentan sin tocar, ni invulnerabilidad. Nada se congela al golpear (parecía lag).
+- **Ataques del ghoul** (`moves.ts`, `GHOUL_MOVES`): cuatro, elegidos por distancia (`Ghoul.pick`): `rake` (se alza y se te echa encima), `back` (revés de abajo arriba: de cerca, o si te ha dado y sigues ahí), `ram` (embestida: se salta o se aguanta agachado),
+  y `leap` (se te tira encima). Todos: carga a la vista (`wind`) → sale (`go`) → vendido (`after`). Atacar cansa (`tired`) y alarga la pausa. Entre medias te mide (`stalk`).
+- **Encima de ti** (`rider.ts`): dos masas, cadera y pecho, que el ragdoll mueve a la vez que tu cuerpo (`Ragdoll.load`, renovado en cada fotograma). Se aguanta con las rodillas, la espalda y las manos, todo con tope (`RIDER_*`) y según su `strength`,
+  que baja con tus golpes, si te revuelves (`shaken`) o si lo pillas con la mano arriba (`jolt`). Sin apoyo o volcado (`lost`), se cae con la velocidad que lleve.
+- **Tú debajo** (`character/under.ts`): el mismo ragdoll, con músculos de fuerza limitada (`UNDER_*`). W empuja (al pulsar, golpe de cadera, que gasta aire); A/D te arrastran a empellones; S te tapa; clic, puñetazo. Sales arrastrándote en 2-3 s; machacar W no sirve. **Aún no tienes vida.**
+  Codos y rodillas solo doblan hacia su lado (`ragdoll.ts`, `hinge`, solo consciente). Lo mira, y la cabeza se le va con los golpes (`nod`, solo dibujo); se tapa si le va a pegar (`foe`). Encogido, los pies van al aire: apoyados lo volcaban.
+- **El puño choca con su cuerpo dibujado** (`Arms.strike`, `bodyAt`, `RotSprite.covers`): se para en el primer píxel del tronco, la cabeza o las piernas, con el codo doblado, y ahí da. Sus brazos no lo paran.
+- **Te tira si te toca**: el salto, con su tronco en el tuyo. Más abajo solo te barre las piernas. Encima, si su pecho se aleja del tuyo (`Rider.off`), se cae.
+- **Le pegas** (`Ghoul.hitAt`, `power`): le cambia la velocidad y el equilibrio (`Player.lean`), con el cuadrado de la fuerza; cargando o vendido se aguanta peor. Se cae solo si pierde el equilibrio. Ya lanzado, solo lo para uno fuerte. Peleando no tiene espasmos ni calambrazos.
+- **Cómo lo nota su cuerpo** (`GhoulBody.hurt`, `Blow` en `muscle.ts`): cuello, espalda y cadera son muelles que pesan; la cabeza sale la primera. El cuello, corto (`hitX`, `hitY`): más parecía goma. Cada zona tiene su dolor en `SORE`.
+- **Lo que te dan** (`Character.struck`, `character/shock.ts`): el golpe entra por donde toca (cabeza, pecho, tripa, piernas) y se reparte con retraso por lo demás. No cuenta para el equilibrio, que ya lleva su empujón. Mancha tu dibujo (`PLAYER_BLOOD`) y te encorva (`battered`); se quita solo (`PLAYER_HEAL`). La cámara se va un poco hacia el golpe y vuelve (`HIT_CAMERA`).
+- **Stamina** (`stamina.ts`, `STAMINA`): se va corriendo (también a saltos, `Player.rushing`) y pegando; lo que da devuelve una parte. Vacía te deja cansado (`spent`, hasta `STAMINA.again`): doblado, una mano en la rodilla si está parado (`prop`) y resoplando (`TIRED_*` y `BREATH` en `character.ts`): empieza el pecho, le siguen los hombros y luego la cabeza, cada vez más despacio, y aún le dura un poco ya de pie (`puff`). Solo andas despacio, saltas menos de la mitad (`STAMINA.jump`) y usas el jetpack; los golpes se quedan en un intento (`limp` en `arms.ts`). Con el ghoul encima sí pegas, flojo. La cámara se va un poco hacia donde te pegan (`HIT_CAMERA`) y hacia donde das tú (`PUNCH_CAMERA`). Los ghouls no la usan.
+  Sangre (`entities/blood.ts`: la mancha en el cuerpo; `fx/gore.ts`: gotas y suelo; de quién es, `OF`): también al estamparse tirado (`Character.crash`, `CRASH_BLOOD`), y los bichos al pegarles (`CRITTER_BLOOD`, `BEETLE_BLOOD`, `RotSprite.bleeds`). Sus tonos en pantalla van aparte de la paleta (`BLOOD_TONES`, `GREEN_TONES`).
+  Las barras (`fx/bars.ts`, `BARS`, `BAR_COLORS`): la vida (raya roja; `Bars.life`, siempre 1: aún no la usa nadie), la stamina (siete bloques), el combustible del jetpack (raya amarilla) y la batería de la linterna (puntitos blancos), bajo los pies, que se suman a lo de detrás; un solo dibujo directo a pantalla, sin copiar nada. Cada una solo se ve cuando le falta algo, y la vida un rato al perderla (hoy, cuando te dan). La más importante a la vista va en el primer sitio, y las demás bajan a hacerle hueco. El combustible y la batería son `Tank` (`entities/tank.ts`; `JET_FUEL`, `FLASH_BATTERY`): se gastan al usarlos y vuelven solos; agotados, no encienden hasta recuperar un poco. Con poca batería la linterna se va apagando (`FLASH_WEAK`, `World.dimFlashlight`). Un bajón de golpe (`Zap`), o que te peguen (`Bars.struck`), la hace chispear como un neón. A oscuras se atenúa (`BARS.opacity`).
+- **La sangre** (`entities/blood.ts`, `GHOUL_BLOOD*`): cada golpe salpica donde da y mancha todas las piezas que toque (`RotSprite.stain`). Va en el verde del relieve, propio de cada ghoul, así que gira con la pieza sin pasadas de más; una sola capa, opaca
+  (`shaders/flesh.ts`). Sus cuatro rojos (`BLOOD_TONES`) se suman a la paleta y solo los gana lo que ya es casi ese color.
+- **Sangre que cae** (`fx/gore.ts`, `BLOOD_*`): `onBleed` del ghoul y del personaje suelta gotas (golpe) o una sola (goteo: `Ghoul.leak`). Donde caen pintan el suelo en cuadros de 64 px anclados al mundo, que se aclaran cada 0,4 s y se borran vacíos. Las manchas usan el modo `painted` del shader de sprites (`uBury` = 2: el terreno no las tapa). Ojo: `house.ts` se hace sustituyendo texto de `sprite.ts`; si cambias la línea `if (covered(w)) {`, las casas dejan de dibujarse.
+- **Tus golpes** (`arms.ts`, `PUNCH_COMBO`): el gesto es siempre el mismo directo, con un brazo y luego el otro (el de antes de rehacer el combate: es el que gusta). Se encadenan de tres en tres con ritmo y el tercero pega más; un clic adelantado más de `PUNCH_BUFFER` no cuenta. No hay golpe cargado, ni esquiva, ni rodar: se quitaron por recargados.
+- **Le duele** (`GhoulBody.hurt`, `beat`): cada golpe se nota en su zona, uno en la pierna le hace cojear un momento y cansado va encorvado y jadeando. No hay miembros rotos: se quitaron, daban más problemas que juego.
+- **El acecho** (`ghoul/prowl.ts`): a ratos no ataca. Te ronda desde 105-150 px (`round`) o, si estás en otro piso, te sigue por debajo (`below`), y acaba lanzándose a la carrera (`rush`). Va de muy lento a muy rápido (`GHOUL_PACE`) y cambia de paso cada 1-3 s (`GAITS`): el contraste es lo que lo hace divertido.
+- **Su miedo** (`ghoul/nerve.ts`, `GHOUL_NERVE`): `press` (lo que le cae ahora) hace que se cubra o recule de cara; `sore` (lo que lleva encima) que huya (`Ghoul.refuge`: el sitio más lejos al que llega antes que tú), coja aire y vuelva. Cubierto, los brazos paran lo de arriba; por abajo entra, y el tercer golpe se los abre. Tras parar uno, o acorralado, devuelve el revés. Cargando un ataque, los flojos solo lo retrasan.
+- **Su rabia** (`Nerve.anger`, `mad`): los golpes seguidos se la suben (`fury`, `cool`). Al llegar al tope (sobre el tercero) carga un ataque que ya no le cortas; si le sigues pegando mientras, se mete en tus golpes (`Moves.through`), y si acierta a veces remata saltándote encima (`finish`). Sin aire tú, ataca antes. Un golpe suyo de pie te corta la serie (`Arms.jar`, `PUNCH_JAR`).
+- **Quedar tocado** (`Player.stagger`, `reel`): tras un golpe las piernas no responden un rato; si en ese rato da con una pared se estampa (`slam`).
+- **No atraviesa el suelo** (`contact.ts`): los puntos del ragdoll no tienen grosor, así que se corrige lo dibujado: el tronco sube y cada hueso gira lo justo para salir de la roca, poco a poco (`QUICK`). El tronco y las piernas, solo tirado, a gatas o de rodillas (`rest`): de pie, los pies son cosa de `gait.ts`. La física no se toca.
+- **Los pies, pisando**: el ghoul dobla y saca mucho la cadera, así que le dice al andar dónde la tiene de verdad (`Gait.sway`): da el paso cuando no llega, no antes ni después. Un golpe no le mueve el pie apoyado; si la cadera se va más de lo que da la pierna, el cuerpo se queda (`Character.hold`). En cuesta, la cadera sube o baja para que las piernas ni se estiren ni se plieguen (`legroom`). Y si aun así un pie salta, `steady` reparte el salto del pie y la rodilla lo sigue.
+- **Choque** (`touch`, `bodies.ts`): cabeza, pecho y tripa de los dos son bultos que no se pisan (`lumps`) y se reparten el empujón, salvo saltando por encima. Al que está tirado se le pisa y se aparta (`trample`). Tocar a uno dormido lo despierta.
+- **En el suelo** (`downed.ts`, `character/scrap.ts`): se le puede pegar tirado o levantándose; se tapa y, a los `GHOUL_PINNED_HITS`, deja de poder retrasarse su levantarse, y a veces da un zarpazo a las piernas. Tú también pegas caído (levantándote no: `character.rising`): el brazo va encima de `getup.ts`, que no se toca.
+- **Sin cortes al cambiar de postura**: lo que se suelta, se suelta con peso (`character/glide.ts`: arranca, frena y tiene tope de velocidad). Lo usan la espalda y la cadera al encajar golpes, y la cadera cuando el pie que la sujetaba se levanta (`Character.hold`). Al girarse con las piernas dobladas la rodilla pasa por delante, solapando muslo y espinilla (`ikTurn`, `legTo`), y la cadera nunca baja hasta el pie (`TIGHT`). En el suelo y levantándose, `ghoul/hinges.ts` tiene la última palabra: cadera y rodilla solo doblan por donde doblan. Al caer, el cuerpo físico parte de lo que se está viendo (`asDrawn`).
+- **Levantarse** (`ghoul/rise.ts`, no el `getup.ts` del jugador): se incorpora sobre una mano con la otra delante de la cara, mete los pies debajo, carga y sube en guardia (~1 s). Con los pies ya debajo (`braced`), un golpe flojo de frente lo para y sigue subiendo.
+- **Subir de piso** (`ghoul/climb.ts`): más de 32 px no se salta, se trepa: se encoge, brinca lo justo para agarrarse al canto, cuelga y se iza en dos tirones. Si le pegas colgado, se cae. Los saltos que quedan (`walk.ts`) buscan un arco que no toque el techo y, si no lo hay, no salta; el ataque de salto también se ajusta al techo (`Moves.lid`).
+- **Pasito atrás** (`Nerve.hop`): ~20 px y sin darse la vuelta, si te echas encima, si le llueven golpes o para coger sitio antes de atacar. `Nerve.room` es el sitio que tiene detrás: 0 nada, 1 un paso, 2 recular.
+- **Nada se despega** (`GhoulRig.join`): lo último antes de los píxeles. El cuello es una articulación con tope (`NECK`), así que ningún golpe ni gesto separa la cabeza. Tirado y levantándose, brazos y piernas llegan a la pose del cuerpo físico con muelle (`smooth`), los codos van siempre hacia atrás y la cabeza no se gira hasta que está de pie.
+- **Caer** (`character/scramble.ts`, `SCRAMBLE_*`): tumbado, W, A o D te levantan ya andando hacia ese lado. Sin teclas, el levantarse de siempre.
+- **Sin cortes**: al darse la vuelta, de cintura para arriba pasa de un lado a otro en `turnTime` (`Character.easeTurn`; el personaje lo tiene a 0). A gatas, cada mano va a su apoyo (`GhoulRig.put`) y el cuerpo baja con muelle (`low`).
+- **Vida**: `GHOUL_LIFE` (26: unos 11 golpes); sin barra. La casa cuya semilla está en `Ghouls.dead` no saca otro en esa partida.
+- **Muerto** (`die`, `rot`, `slump` en `ghoul.ts`): se desploma como ragdoll y nunca se queda sentado. Lo apartas al pasar, tropiezas un poco, le caes encima o le pegas. A los `GHOUL_CORPSE[0]` s empieza a consumirse, y tarda `[1]` s (`Ghoul.consume` → `GhoulRig.waste` → `RotSprite.erode`): cada pieza pierde píxeles a lo largo de unas grietas que se van abriendo, con el filo quemado. Las grietas van por el mundo, no por la pieza: las que se tapan se cortan por el mismo sitio y salen cachos enteros. Lo que deja de estar unido a algo que toque el suelo se suelta (`ghoul/crumbs.ts`): es un cuerpo rígido que gira, choca, se puede patear y se sigue quemando. Se mira unas once veces por segundo, sus imágenes se reaprovechan y uno quieto no calcula nada. De donde cae algo sale un hilo de humo (`onAsh` → `Dust.wisp`, `GHOUL_SMOKE`), que no mueve la rejilla del humo si está en otro sitio. Dentro de una casa el humo es de un marrón oxidado (`shaders/smoke.ts`, `DUST_INDOOR`): un tono medio que con poca luz ya se ve y con mucha no se quema, para que destaque en lo oscuro y delante de la pared alumbrada. Ojo: separarlo del fondo píxel a píxel hacía chispas.
+- **El de pruebas** (`GHOUL_SPAWN`, `Ghouls.wild`): uno suelto donde se empieza; su «casa» es una caja invisible de 4000 px. Apagado: para verlo hay que ir a una casa, o ponerlo a true.
+- **Los giros de las piezas** (`rotsprite.ts`) se preparan a ratos muertos (`warm`, 0,4 ms por fotograma y cuerpo) y sin lienzos: hacerlos de golpe en plena pelea daba tirones.
+- **Quién va delante**: los ghouls se dibujan detrás del personaje; en la pelea, `drawGrip` da la silueta de su brazo y pierna de delante y `PlayerLayer.cover` la borra del personaje.
+- **Encima de ti** (`rider.ts`): sentado, te sujeta el cuello y te aporrea la cabeza con el puño, callado y a compás. Con la mano del cuello te levanta la cabeza (`hoist`) y al dar te clava al suelo: los miembros saltan sueltos (`shock` en `under.ts`) y sale polvo. Tus puños lo echan hacia atrás y un momento no se agarra (`reel`). A los `GHOUL_BORED` s se le pasa: se mira las manos y se levanta (`leave`). Tus puñetazos desde abajo te levantan la espalda, le echan hacia atrás (se lleva la mano a la cara) y se acumulan en `rocked`: con 3-4 seguidos cae.
+- **Llora** (`grief.ts`, `weep` en `ghoul.ts`): si estás en el suelo y lo tienes cerca, se mira las manos, te mira, y recula llorando (hipidos y lamento). Acaba al rato de levantarte o si le pegas. No ataca mientras tanto.
+- **Ronchas** (`rash` en `skin.ts`): unas blanquecinas (`GHOUL_PALE`) y otras oscuras (`GHOUL_SPOT`, sin tirar a rojo: parecían sangre). Dos repartos por pieza guardados en el azul y medio verde del relieve, iguales para todos; el tinte de cada pieza dice cuánto se ve de cada uno, así que cada ghoul es distinto sin imágenes ni pasadas de más.
+- **El mal rollo** (`dread.ts`): a ratos cortos se le calla todo (temblor, espasmos, respiración), se yergue con los brazos muertos y ladea la cabeza. Al pasar cerca de él dormido, al despertar
+  (la cabeza se vuelve antes que el cuerpo), acechando, contigo en el suelo, en la salida y al volver a su rincón. Un golpe o un ataque suyo lo corta. A veces cojea así de derecho (`stiff`).
+- **El relieve** (`skin.ts`): al cargar, de cada pieza sale otra imagen con su altura: solo el bulto. Los detalles son los de su dibujo, que manda siempre. `RotSprite.mirror` la
+  hace girar con la pieza, `SpriteLayers.add(…, { relief })` las dibuja en una segunda imagen y `shaders/flesh.ts` ilumina con ella como carne (el rojo se corre bajo la piel, lo fino se transparenta, brillo húmedo: `GHOUL_BLEED`, `GHOUL_THIN`, `GHOUL_WET`), sin dejar que la sombra se coma el dibujo (`GHOUL_SHADE`), y frena la linterna
+  sin perder contraste. Mandos: `GHOUL_RELIEF`, `GHOUL_FOLD`, `GHOUL_SHADE`, `GHOUL_BURN`. Nada de detalle fino (llagas, babas): era ruido.
 
 ## Rendimiento
 
@@ -225,7 +360,7 @@ Casi todo el coste es de la gráfica, y lo más caro son las cuevas (rayos de so
   (props.ts; ver `Critters.touchers`) y pasarse a `props.animate`.
 - **Cochinillas** (`critters.ts`): la cabeza sigue el contorno de la roca (`march`) y guarda el camino; las siete placas y las patas
   van sobre él. Modos `crawl`, `ball` (disco con giro y rozamiento) y `open`. `arch` abomba cada placa para la luz. Los dibujos antiguos
-  (`cochineal_head/body/butt`) solo se cargan para calcular la paleta de 64 colores: si se quitan, cambian los colores del juego.
+  (`assets/palette/old_cochineal_*`) solo se cargan para calcular la paleta de 64 colores: si se quitan, cambian los colores del juego.
 - **Humo** (`fx/dust.ts`, config `DUST_*`): fluido 2D en CPU. Aire en celdas de 2 px, humo píxel a píxel, solo donde lo hay; a paso fijo de
   1/60 s. Para sacar humo de otro sitio: `dust.emit(...)`. Lo remueven el personaje, los `touchers` y el chorro (`dust.jet`).
   Se ve con `fx/smokeView.ts`, que lo mezcla con lo de detrás, en pocos tonos y con tramado entre ellos (sin pasar por la paleta). `dust.step` = pisadas, puño y jetpack; `dust.land` = caer de alto (`player.onLand`) y los golpes del ragdoll contra el suelo (`character.onThud`).

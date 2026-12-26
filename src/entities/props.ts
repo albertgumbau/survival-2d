@@ -6,7 +6,7 @@ import {
   CAVE_PROP_CELL, CAVE_PROP_CHANCE, CAVE_PROP_MIN_DEPTH, GRASS_AMOUNT, GRASS_TUFT_SPACING, GRASS_TUFT_COVER, BUILDING_GRASS,
 } from '../config';
 import type { Building } from '../world/gen/buildings';
-import { BodyState } from './character';
+import type { BodyState } from './character/bodyState';
 import { Lighting, PointLight } from '../render/lighting';
 import { prepare, rotated } from '../render/rotsprite';
 import { hash01, gpuHash, gpuNoise } from '../util/random';
@@ -100,7 +100,7 @@ export class Props {
   get textures(): Texture[] { return [...this.tex.values()].map((t) => t.tex); }
 
   /** Roca (la losa no: sus props van aparte, en spawnSlab) */
-  private solid(x: number, y: number) { return isSolid(this.world.getTile(x + 0.5, y + 0.5)); }
+  private solid(x: number, y: number) { return isSolid(this.world.terrainTile(x + 0.5, y + 0.5)); }
 
   /** Altura del suelo en la columna x cerca de y0 (null si no hay suelo cerca o no está generado) */
   private ground(x: number, y0: number): number | null {
@@ -180,6 +180,7 @@ export class Props {
     const ok = PROPS.filter((d) => !d.cave && !d.grass && Math.abs(slope) <= d.maxSlope && !(d.wavy && grassy));   // (hierba seca, no sobre hierba)
     if (!ok.length) return null;
     const def = pickWeighted(ok, r(3));
+    if (!def.bend && this.world.houseAt(x)) return null;                // delante de una casa, solo matojos
     const flip = r(4) < 0.5 ? -1 : 1;
     // Se inclina con el suelo (las rocas del todo, los árboles poco: crecen hacia arriba)
     return [this.place(def, x, g, Math.atan(slope) * def.tilt * flip, flip, r(5) * 6.283), ...this.clump(def, x, g, (k) => r(40 + k))];
@@ -385,6 +386,11 @@ export class Props {
       const cx = Math.round(key / 92821), cy = key - cx * 92821;
       return cx >= x0 - kc && cx <= x1 + kc && cy >= y0 - kc && cy <= y1 + kc;
     }, (key) => { const cx = Math.round(key / 92821); return this.spawnCave(cx, key - cx * 92821); }, dropAll);
+  }
+
+  /** Lo opaco que es lo que crece en la superficie de x0 a x1 (delante de una casa se va con la fachada) */
+  fade(x0: number, x1: number, alpha: number) {
+    for (const l of [...this.slots.values(), ...this.tufts.values()]) if (l) for (const it of l) if (it.x > x0 && it.x < x1) it.s.alpha = alpha;
   }
 
   /** ¿Bajo el agua de verdad? (los charcos cercanos, los mismos que usa el terreno: orilla a orilla, nivel y fondo) */

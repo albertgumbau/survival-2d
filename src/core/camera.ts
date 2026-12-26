@@ -12,6 +12,7 @@ export class DebugCamera {
     this.y = startY;
     window.addEventListener('keydown', (e) => this.keys.add(e.code));
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => this.keys.clear());
   }
 
   // speedMul: en el mapa alejado se multiplica para que se mueva igual de rápido en pantalla

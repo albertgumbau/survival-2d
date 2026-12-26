@@ -1,7 +1,8 @@
-import { Container, Filter, GlProgram, Rectangle, Renderer, RenderTexture, Sprite, UniformGroup, defaultFilterVert } from 'pixi.js';
+import { Container, Filter, GlProgram, Rectangle, Renderer, RenderTexture, Sprite, Texture, UniformGroup, defaultFilterVert } from 'pixi.js';
 import { SPRITE_LIGHT_FRAGMENT } from './shaders/sprite';
+import { FLESH_FRAGMENT } from './shaders/flesh';
 import { World } from '../world/world';
-import { SPRITE_RELIEF, PLANT_SSS, GLOW_PROP_MIN, CRITTER_DOME, CRITTER_PLATE_RELIEF, CRITTER_SHELL, GLOW_BOUNCE } from '../config';
+import { SPRITE_RELIEF, PLANT_SSS, GLOW_PROP_MIN, CRITTER_DOME, CRITTER_PLATE_RELIEF, CRITTER_SHELL, GLOW_BOUNCE, GHOUL_RELIEF } from '../config';
 
 // Capas de sprites. Todo lo que no es terreno (personaje, props, bichos, polvo) va en una capa con su material; cada
 // capa se ilumina con el mismo filtro (shaders/sprite.ts) y la misma luz que el terreno, cambiando solo el material.
@@ -13,6 +14,7 @@ export interface Material {
   emissive?: number;       // brillo propio mínimo
   highlightOnly?: boolean; // las normales solo suman brillos (el personaje: así no parece de plástico)
   buried?: boolean;        // props: plantados en el terreno, que los tapa con un corte limpio
+  painted?: boolean;       // pintado encima del terreno (manchas): no lo tapa
   dome?: number;           // relieve de cúpula (bichos con caparazón)
   domeR?: number;
   shell?: number;          // caparazón pulido: cuánto refleja las luces
@@ -26,19 +28,23 @@ export const MATERIALS = {
   plant: { relief: 1, sss: PLANT_SSS, buried: true },
   matte: { relief: 0.35, buried: true },                     // hierba seca y demás cosas secas y finas: ni brillan ni dejan pasar la luz
   glow: { relief: 1, emissive: GLOW_PROP_MIN, buried: true },
+  stain: { relief: 0, painted: true },
+  drop: { relief: 0 },
   smoke: { relief: 0, buried: true },
   critter: { relief: 1, dome: CRITTER_DOME, domeR: 3, contrast: CRITTER_PLATE_RELIEF, shell: CRITTER_SHELL, bounce: GLOW_BOUNCE },
   beetle: { relief: 1, dome: CRITTER_DOME, domeR: 3, bounce: GLOW_BOUNCE },
+  ghoul: { relief: GHOUL_RELIEF },      // con su propio relieve (shaders/flesh.ts)
 } satisfies Record<string, Material>;
 
 interface Layer {
   content: Container;           // lo que se dibuja, en coordenadas del mundo
   uniforms: UniformGroup;
   hideOnMap: boolean;
+  hidden?: Sprite;               // lo que se le pone delante (la fachada de una casa), borrándolo
   // Las capas con mallas que se doblan se pintan primero sin filtro en su propia imagen y el filtro se aplica a un
   // sprite quieto de esa imagen: pintadas directamente dentro del filtro, el redondeo de los bordes de las mallas
   // cambiaba según dónde cayera la vista y temblaban al moverse
-  pre?: { holder: Container; rt: RenderTexture; sprite: Sprite };
+  pre?: { holder: Container; rt: RenderTexture; sprite: Sprite; relief?: { content: Container; rt: RenderTexture } };
   area: Rectangle;
 }
 
@@ -46,18 +52,22 @@ export class SpriteLayers {
   /** Todas las capas, en orden (la primera, al fondo). Se dibuja en la imagen de sprites */
   readonly root = new Container();
   private layers: Layer[] = [];
+  /** Lo que tapa a las capas `behind`: una imagen como la de los sprites, con la misma vista */
+  front: Texture | null = null;
 
   constructor(private world: World) {}
 
-  makeFilter(u: UniformGroup) {
+  /** relief = la imagen con su relieve (shaders/flesh.ts) */
+  makeFilter(u: UniformGroup, relief?: RenderTexture, fragment = relief ? FLESH_FRAGMENT : SPRITE_LIGHT_FRAGMENT) {
     return new Filter({
-      glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: SPRITE_LIGHT_FRAGMENT }),
+      glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment }),
       resources: {
         spriteLight: u,
         terrainUniforms: this.world.shared,
         ...this.world.maps.resources(),
         uNormal: this.world.normal.source, uNormalSampler: this.world.normal.source.style,
         uSandNormal: this.world.sandNormal.source, uSandNormalSampler: this.world.sandNormal.source.style,
+        ...(relief && { uRelieve: relief.source, uRelieveSampler: relief.source.style }),
       },
       resolution: 1,
     });
@@ -72,7 +82,7 @@ export class SpriteLayers {
       uSSS: { value: m.sss ?? 0, type: 'f32' },
       uHighlightOnly: { value: m.highlightOnly ? 1 : 0, type: 'f32' },
       uDome: { value: m.dome ?? 0, type: 'f32' },
-      uBury: { value: m.buried ? 1 : 0, type: 'f32' },
+      uBury: { value: m.painted ? 2 : m.buried ? 1 : 0, type: 'f32' },
       uDomeR: { value: m.domeR ?? 2, type: 'f32' },
       uShell: { value: m.shell ?? 0, type: 'f32' },
       uBounce: { value: m.bounce ?? 0, type: 'f32' },
@@ -80,10 +90,12 @@ export class SpriteLayers {
     });
   }
 
-  /** Añade una capa encima de las anteriores. prerender: ver Layer.pre */
-  add(content: Container, m: Material, opts: { prerender?: boolean; hideOnMap?: boolean } = {}): Container {
+  /** Añade una capa encima de las anteriores. prerender: ver Layer.pre. behind (con prerender): va detrás de `front`.
+   *  relief (con prerender): las mismas piezas con su relieve */
+  add(content: Container, m: Material, opts: { prerender?: boolean; hideOnMap?: boolean; behind?: boolean; relief?: Container } = {}): Container {
     const uniforms = this.makeUniforms(m);
-    const filter = this.makeFilter(uniforms);
+    const relief = opts.relief && { content: opts.relief, rt: RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest', dynamic: true }) };
+    const filter = this.makeFilter(uniforms, relief?.rt);
     const layer: Layer = { content, uniforms, hideOnMap: !!opts.hideOnMap, area: new Rectangle(0, 0, 1, 1) };
     if (opts.prerender) {
       const rt = RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest', dynamic: true });   // (dynamic: ver main.ts)
@@ -91,7 +103,8 @@ export class SpriteLayers {
       sprite.filters = [filter];
       const holder = new Container();
       holder.addChild(content);
-      layer.pre = { holder, rt, sprite };
+      if (opts.behind) { layer.hidden = new Sprite(); layer.hidden.blendMode = 'erase'; holder.addChild(layer.hidden); }
+      layer.pre = { holder, rt, sprite, relief };
       this.root.addChild(sprite);
     } else {
       content.filters = [filter];
@@ -113,10 +126,16 @@ export class SpriteLayers {
       // El filtro cubre toda la imagen (área fija y entera). Si no, Pixi ajusta el área al contenido, y como los props
       // están en posiciones con decimales (y el viento los mueve) el filtro se desalinea medio píxel y tiemblan
       if (L.pre) {
-        const { rt, sprite, holder } = L.pre;
+        const { rt, sprite, holder, relief } = L.pre;
         if (rt.width !== w || rt.height !== h) rt.resize(w, h);
         sprite.visible = visible;
+        if (L.hidden) { L.hidden.visible = !!this.front; if (this.front) L.hidden.texture = this.front; }
         if (visible) renderer.render({ container: holder, target: rt, clear: true, clearColor: [0, 0, 0, 0] });
+        if (relief) {
+          if (relief.rt.width !== w || relief.rt.height !== h) relief.rt.resize(w, h);
+          relief.content.position.copyFrom(L.content.position); relief.content.scale.copyFrom(L.content.scale);
+          if (visible) renderer.render({ container: relief.content, target: relief.rt, clear: true, clearColor: [0, 0, 0, 0] });
+        }
         L.area.x = 0; L.area.y = 0; L.area.width = w; L.area.height = h;
         sprite.filterArea = L.area;
       } else {

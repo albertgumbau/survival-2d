@@ -1,14 +1,6 @@
-// Ruido simplex 2D con semilla. Sin dependencias.
+import { mulberry32 } from '../util/random';
 
-function mulberry32(seed: number) {
-  return () => {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+// Ruido simplex 2D con semilla
 
 // Las 8 direcciones del ruido, en dos listas planas (x e y): se lee mucho más rápido que una lista de parejas
 const GX = new Float64Array([1, -1, 1, -1, 1, -1, 0, 0]);

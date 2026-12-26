@@ -6,7 +6,7 @@ import { Trail } from './trail';
 // Onda de calor del jetpack: deforma lo que hay detrás del chorro (su forma viene de fx/trail.ts), con ondas que bajan, y lo aclara
 // un poco para que se vea. Solo repinta el trozo de pantalla donde está. Pixel perfect: se calcula por píxel de juego (anclado al mundo) y
 // solo desplaza píxeles enteros. Al personaje no lo toca: una máscara con su silueta lo deja intacto.
-const FRAG = /* glsl */ `#version 300 es
+export const HEAT_FRAGMENT = /* glsl */ `#version 300 es
 precision highp float;
 ${PATCH_HEADER}out vec4 finalColor;
 uniform sampler2D uMask;
@@ -77,7 +77,7 @@ export class Heat {
   });
   /** mask = la imagen con la silueta del personaje, y maskRect el trozo de mundo que ocupa (render/playerLayer.ts) */
   constructor(mask: RenderTexture, private maskRect: Float32Array, private trail: Trail) {
-    this.patch = new Patch(FRAG, { heat: this.uniforms, uMask: mask.source, uMaskSampler: mask.source.style, uTrail: trail.source, uTrailSampler: trail.source.style });
+    this.patch = new Patch(HEAT_FRAGMENT, { heat: this.uniforms, uMask: mask.source, uMaskSampler: mask.source.style, uTrail: trail.source, uTrailSampler: trail.source.style });
   }
   readonly patch: Patch;
   private on = false;

@@ -1,6 +1,6 @@
 import { BufferImageSource, Filter, GlProgram, Texture, defaultFilterVert } from 'pixi.js';
 import { Lighting } from '../render/lighting';
-import { FLASH_COLOR, PALETTE_COLORS, CAVE_BACKGROUND_COLOR, CAVE_WALL_TEXTURE, CAVE_WALL_BRIGHTNESS, BACK_TINT, BACK_BASE, SHAFT_LIGHT, BADLANDS_SHAFT, SHAFT_WALL_AIR, LIGHT_KNEE, LIGHT_BURN, WATER_COLOR, WATER_DEEP_COLOR, WATER_TINT, WATER_TINT_MAX, WATER_TINT_DEPTH } from '../config';
+import { BLOOD_TONES, GREEN_TONES, FLASH_COLOR, PALETTE_COLORS, CAVE_BACKGROUND_COLOR, CAVE_WALL_TEXTURE, CAVE_WALL_BRIGHTNESS, BACK_TINT, BACK_BASE, SHAFT_LIGHT, BADLANDS_SHAFT, SHAFT_WALL_AIR, LIGHT_KNEE, LIGHT_BURN, WATER_COLOR, WATER_DEEP_COLOR, WATER_TINT, WATER_TINT_MAX, WATER_TINT_DEPTH } from '../config';
 
 // Paleta: el terreno y los sprites, ya dibujados. Cada píxel pasa al color más parecido de una paleta corta, así no quedan
 // degradados finos. La paleta sale de un octree (cuantización de Gervautz-Purgathofer) alimentado con los colores que el
@@ -15,7 +15,7 @@ interface Node { n: number; r: number; g: number; b: number; kids: (Node | undef
 const node = (leaf: boolean): Node => ({ n: 0, r: 0, g: 0, b: 0, kids: leaf ? null : new Array(8) });
 
 /** Los `count` colores que mejor resumen la lista (r, g, b de 0 a 255 y peso, seguidos) */
-export function octreePalette(colors: number[], count: number): RGB[] {
+function octreePalette(colors: number[], count: number): RGB[] {
   const root = node(false);
   const levels: Node[][] = Array.from({ length: DEPTH }, () => []);
   levels[0].push(root);
@@ -53,37 +53,49 @@ export function octreePalette(colors: number[], count: number): RGB[] {
 
 const HUE = 2;         // cuánto más pesa el tono que el brillo al elegir color: una piedra cambia de claro a oscuro, no de rojo a verde
 
-/** El color de L (en Oklab) más parecido a q */
-function nearest(q: RGB, L: RGB[]): number {
+/** El color de L (Oklab, de tres en tres) más parecido a (x, y, z). Se llama millones de veces: sin objetos de por medio */
+function nearest(x: number, y: number, z: number, L: Float64Array): number {
   let best = 0, bd = Infinity;
-  for (let k = 0; k < L.length; k++) {
-    const d = (q[0] - L[k][0]) ** 2 + (q[1] - L[k][1]) ** 2 + (q[2] - L[k][2]) ** 2;
+  for (let k = 0; k < L.length; k += 3) {
+    const a = x - L[k];
+    let d = a * a;
+    if (d >= bd) continue;
+    const b = y - L[k + 1], c = z - L[k + 2];
+    d = d + b * b + c * c;
     if (d < bd) { bd = d; best = k; }
   }
-  return best;
+  return best / 3;
 }
 
 /** Afina la paleta del octree (que junta por cubos de RGB, sin mirar el tono): cada color pasa a la media de los que le tocan */
 function refine(pal: RGB[], colors: number[], passes: number) {
-  const n = colors.length / 4, labs: RGB[] = [];
-  for (let i = 0; i < n; i++) labs.push(lab(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]));
+  const n = colors.length / 4, labs = new Float64Array(n * 3), lin = Float64Array.from({ length: 256 }, (_, v) => linear(v));
+  for (let i = 0; i < n; i++) lab(lin[colors[i * 4]], lin[colors[i * 4 + 1]], lin[colors[i * 4 + 2]], labs, i * 3);
   for (let p = 0; p < passes; p++) {
-    const L = pal.map((c) => lab(...c)), sum = pal.map(() => [0, 0, 0, 0]);
+    const L = labPalette(pal), sum = new Float64Array(pal.length * 4);
     for (let i = 0; i < n; i++) {
-      const s = sum[nearest(labs[i], L)], w = colors[i * 4 + 3];
-      for (let c = 0; c < 3; c++) s[c] += colors[i * 4 + c] * w;
-      s[3] += w;
+      const s = nearest(labs[i * 3], labs[i * 3 + 1], labs[i * 3 + 2], L) * 4, w = colors[i * 4 + 3];
+      for (let c = 0; c < 3; c++) sum[s + c] += colors[i * 4 + c] * w;
+      sum[s + 3] += w;
     }
-    sum.forEach((s, k) => { if (s[3] > 0) pal[k] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]]; });
+    for (let k = 0; k < pal.length; k++) { const s = k * 4, w = sum[s + 3]; if (w > 0) pal[k] = [sum[s] / w, sum[s + 1] / w, sum[s + 2] / w]; }
   }
 }
 
-/** Oklab (con el tono por HUE): la distancia entre dos colores se parece a la que ve el ojo */
-function lab(r: number, g: number, b: number): RGB {
-  const f = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-  r = f(r); g = f(g); b = f(b);
+/** Un canal (0 a 255) en luz lineal */
+const linear = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+
+/** De luz lineal a Oklab (con el tono por HUE), escrito en out[o..]: la distancia entre dos colores se parece a la que ve el ojo */
+function lab(r: number, g: number, b: number, out: Float64Array, o: number) {
   const l = Math.cbrt(0.4122 * r + 0.5363 * g + 0.0815 * b), m = Math.cbrt(0.2119 * r + 0.6807 * g + 0.1074 * b), s = Math.cbrt(0.0883 * r + 0.2817 * g + 0.63 * b);
-  return [0.2105 * l + 0.7936 * m - 0.0041 * s, HUE * (1.978 * l - 2.4286 * m + 0.4506 * s), HUE * (0.0259 * l + 0.7828 * m - 0.8087 * s)];
+  out[o] = 0.2105 * l + 0.7936 * m - 0.0041 * s;
+  out[o + 1] = HUE * (1.978 * l - 2.4286 * m + 0.4506 * s);
+  out[o + 2] = HUE * (0.0259 * l + 0.7828 * m - 0.8087 * s);
+}
+function labPalette(pal: RGB[]) {
+  const L = new Float64Array(pal.length * 3);
+  pal.forEach((c, k) => lab(linear(c[0]), linear(c[1]), linear(c[2]), L, k * 3));
+  return L;
 }
 
 /** El color de la paleta más parecido a c (para los shaders: hay que darles Palette.resources) */
@@ -95,7 +107,7 @@ vec3 toPalette(vec3 c) {
 }
 `;
 
-const FRAG = `#version 300 es
+export const PALETTE_FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 vTextureCoord;
 uniform sampler2D uTexture;
@@ -130,7 +142,7 @@ export class Palette {
       const n = Math.min(160, solid.length);
       for (let k = 0; k < n; k++) { const i = solid[Math.floor(k * solid.length / n)]; this.albedo.push(px[i], px[i + 1], px[i + 2]); }
     }
-    this.filter = new Filter({ glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: FRAG }), resources: this.resources });
+    this.filter = new Filter({ glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: PALETTE_FRAGMENT }), resources: this.resources });
   }
 
   /** Rehace la paleta para este cielo */
@@ -179,11 +191,14 @@ export class Palette {
     const pal = octreePalette(cols, PALETTE_COLORS - 1);
     refine(pal, cols, 5);
     pal.push([0, 0, 0]);                               // el negro de dentro de la roca, siempre exacto
-    const L = pal.map((c) => lab(...c)), at = (i: number) => (i / (LUT - 1)) ** 2 * 255;
+    // Los rojos de la sangre van aparte: la paleta no los tiene, y solo los gana lo que ya es casi ese rojo (nada del resto cambia)
+    const blood = [...BLOOD_TONES, ...GREEN_TONES] as RGB[], B = labPalette(blood), off = (P: Float64Array, k: number) => Math.hypot(q[0] - P[k * 3], q[1] - P[k * 3 + 1], q[2] - P[k * 3 + 2]);
+    const L = labPalette(pal), at = Float64Array.from({ length: LUT }, (_, i) => linear((i / (LUT - 1)) ** 2 * 255)), q = new Float64Array(3);
     for (let bi = 0; bi < LUT; bi++) for (let g = 0; g < LUT; g++) for (let r = 0; r < LUT; r++) {
-      const best = nearest(lab(at(r), at(g), at(bi)), L);
+      lab(at[r], at[g], at[bi], q, 0);
+      const best = nearest(q[0], q[1], q[2], L), red = nearest(q[0], q[1], q[2], B), c = off(B, red) < off(L, best) * 0.6 ? blood[red] : pal[best];
       const o = (g * LUT * LUT + bi * LUT + r) * 4;
-      this.data[o] = Math.round(pal[best][0]); this.data[o + 1] = Math.round(pal[best][1]); this.data[o + 2] = Math.round(pal[best][2]); this.data[o + 3] = 255;
+      this.data[o] = Math.round(c[0]); this.data[o + 1] = Math.round(c[1]); this.data[o + 2] = Math.round(c[2]); this.data[o + 3] = 255;
     }
     // Cada color de la paleta se queda como está
     for (const c of pal) {

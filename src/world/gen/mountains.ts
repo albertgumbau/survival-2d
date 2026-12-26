@@ -1,9 +1,10 @@
-import { mulberry32, hashInt, clamp01 } from '../../util/random';
+import { mulberry32, hashInt } from '../../util/random';
+import { clamp01, smooth01 } from '../../util/math';
 import { Noise } from '../noise';
 import type { Surface } from './surface';
 import { S, N, FIELD_RANGE } from './field';
 import {
-  MOUNTAIN_ROOF, MOUNTAIN_MOUTH_MAX, MOUNTAIN_TIP, PLAYER_HEIGHT, MOUNTAIN_FORMS, MOUNTAIN_CELL, MOUNTAIN_CHANCE, MOUNTAIN_HALF, MOUNTAIN_HEIGHT, MOUNTAIN_OVERHANG, MOUNTAIN_CLEAR, MOUNTAIN_SLATE_BELOW,
+  MOUNTAIN_ROOF, MOUNTAIN_MOUTH_MAX, MOUNTAIN_TIP, PLAYER_HEIGHT, MOUNTAIN_FORMS, MOUNTAIN_CELL, MOUNTAIN_CHANCE, MOUNTAIN_HALF, MOUNTAIN_HEIGHT, MOUNTAIN_OVERHANG, MOUNTAIN_CLEAR, MOUNTAIN_SLATE_BELOW, MOUNTAIN_EXIT_MAX, MOUNTAIN_TUNNEL,
 } from '../../config';
 
 // Montañas: macizos sueltos (como mucho uno por tramo). Su perfil se levanta con crestas y luego se erosiona de verdad: la
@@ -15,6 +16,8 @@ export interface Poi { kind: 'ledge' | 'mouth' | 'room' | 'summit'; x: number; y
 export interface Room { x: number; floor: number; rx: number; ry: number }
 /** open = lo que entra (px) hasta que hay techo de sobra: solo ahí se puede abrir la ladera */
 export interface Mouth { room: number; x: number; floor: number; dir: number; open: number }
+/** Salida de una sala sin más camino que el de llegada: una rampa que sube hasta la ladera. rise = lo que sube por px */
+export interface Exit extends Mouth { from: Room; rise: number }
 export interface Mountain {
   c: number; x: number; half: number;
   /** Salas de abajo arriba. Cada una se une con la siguiente */
@@ -23,6 +26,7 @@ export interface Mountain {
   side: (Room & { to: number })[];
   /** Bocas: túnel de la sala k a la pared, a la altura del suelo de la sala o algo más arriba */
   mouths: Mouth[];
+  exits: Exit[];
   pois: Poi[];
 }
 interface Shape {
@@ -30,8 +34,10 @@ interface Shape {
   /** Lo que bajan los estratos por cada px hacia la derecha */
   dip: number;
   layers: Float32Array;
-  /** Altura (y) del terreno cada STEP px desde x0 */
-  x0: number; ys: Float32Array;
+  /** Cuánto tiene de sierra y dónde cae la cumbre (los usa erode) */
+  range: number; sx: number;
+  /** Altura (y) del terreno cada STEP px desde x0. null = aún no se ha erosionado: tarda, y para saber dónde hay montaña no hace falta */
+  x0: number; ys: Float32Array | null;
 }
 
 interface Column { x: number; m: Shape | null; w: number; g: number; far: number; bend: number; natural: number }
@@ -40,7 +46,6 @@ const FOOT = 90;       // a cada lado, lo que tarda el bioma en empezar (px)
 const LAYERS = 5200;   // alto de la tabla de estratos (px)
 const STEP = 4;        // separación entre puntos del perfil (px)
 const TIP = 9;         // media anchura de lo que ya no es una punta (puntos del perfil)
-const smooth = (t: number) => { t = clamp01(t); return t * t * (3 - 2 * t); };
 
 export class Mountains {
   private shapes = new Map<number, Shape | null>();
@@ -63,14 +68,16 @@ export class Mountains {
     const H = MOUNTAIN_HEIGHT[0] + k * (MOUNTAIN_HEIGHT[1] - MOUNTAIN_HEIGHT[0]);
     let out: Shape | null = null;
     if (go && Math.abs(x) - half > MOUNTAIN_CLEAR) {
-      out = { x, half, H, phase: rng() * 100, rng, dip: (rng() < 0.5 ? -1 : 1) * (0.06 + rng() * 0.3), x0: x - half, ys: new Float32Array(0), layers: new Float32Array(0) };
+      out = { x, half, H, phase: rng() * 100, rng, dip: (rng() < 0.5 ? -1 : 1) * (0.06 + rng() * 0.3), range: rng(), sx: (rng() - 0.5) * 1.1, x0: x - half, ys: null, layers: new Float32Array(0) };
       out.layers = this.strata(out.phase);
-      this.shapes.set(c, out);                                 // (antes de erosionar: el terreno de debajo pregunta dónde hay montaña)
-      out.ys = this.erode(out);
     }
     this.shapes.set(c, out);
     return out;
   }
+
+  /** El perfil de la montaña del tramo c (null = no hay). Un hilo lo calcula y se lo da a otro (give), que así no espera */
+  profile(c: number): Float32Array | null { const m = this.shape(c); return m && (m.ys ??= this.erode(m)); }
+  give(c: number, ys: Float32Array) { const m = this.shape(c); if (m) m.ys ??= ys; }
 
   private lastC = NaN;
   private lastShape: Shape | null = null;
@@ -84,7 +91,7 @@ export class Mountains {
   /** Montaña en la columna x: 0 = nada, 1 = dentro. Suave en el pie */
   weight(x: number): number {
     const m = this.shapeAt(x);
-    return m ? smooth((m.half + FOOT - Math.abs(x - m.x)) / FOOT) : 0;
+    return m ? smooth01((m.half + FOOT - Math.abs(x - m.x)) / FOOT) : 0;
   }
 
   /** Lo que están desplazados los estratos en la columna x */
@@ -99,7 +106,7 @@ export class Mountains {
     const out = new Float32Array(LAYERS / 2);
     for (let i = 0; i < out.length; i++) {
       const v = i * 2;
-      out[i] = smooth((this.noise.noise2(v * 0.0062, phase + 50) + 0.3 * this.noise.noise2(v * 0.03, phase + 70) + 0.15) / 0.45);
+      out[i] = smooth01((this.noise.noise2(v * 0.0062, phase + 50) + 0.3 * this.noise.noise2(v * 0.03, phase + 70) + 0.15) / 0.45);
     }
     return out;
   }
@@ -117,15 +124,14 @@ export class Mountains {
 
   /** El perfil de la montaña: primero se levanta, luego se desgasta */
   private erode(m: Shape): Float32Array {
-    const { rng, half, H, phase } = m, n = Math.floor(2 * half / STEP) + 1;
+    const { range, sx, half, H, phase } = m, n = Math.floor(2 * half / STEP) + 1;
     const ground = new Float32Array(n), rock = new Float32Array(n), scree = new Float32Array(n);
-    // De un pico dominante (0) a una sierra de cimas parecidas (1); la cumbre, donde caiga
-    const range = rng(), sx = (rng() - 0.5) * 1.1;
+    // De un pico dominante (range 0) a una sierra de cimas parecidas (1); la cumbre, donde caiga (sx)
     for (let i = 0; i < n; i++) {
       const x = m.x0 + i * STEP, u = (x - m.x) / half;
       ground[i] = this.s.naturalHeightF(x);
       const t = clamp01(u < sx ? (u + 1) / (sx + 1) : (1 - u) / (1 - sx));
-      const env = (Math.pow(t, 1.15) * (1 - range) + (1 - (1 - t) ** 2.4) * 0.8 * range) * smooth(t * 5);
+      const env = (Math.pow(t, 1.15) * (1 - range) + (1 - (1 - t) ** 2.4) * 0.8 * range) * smooth01(t * 5);
       rock[i] = -ground[i] + H * env * (0.3 + 0.95 * this.ridges(x, phase));      // aquí, altura hacia arriba
     }
     const top = (i: number) => rock[i] + scree[i];
@@ -178,7 +184,7 @@ export class Mountains {
     for (let i = 0; i < n; i++) {
       const x = m.x0 + i * STEP, bare = 1 - Math.min(1, scree[i] / 8) * 0.6;
       const y = -top(i) - bare * (this.noise.noise2(x * 0.03, phase + 7) * 6 + this.noise.noise2(x * 0.085, phase + 9) * 3.5);
-      ys[i] = ground[i] + Math.min(0, y - ground[i]) * smooth(Math.min(i, n - 1 - i) * STEP / 160);
+      ys[i] = ground[i] + Math.min(0, y - ground[i]) * smooth01(Math.min(i, n - 1 - i) * STEP / 160);
     }
     return ys;
   }
@@ -187,9 +193,9 @@ export class Mountains {
   height(x: number): number {
     const m = this.shapeAt(x);
     if (!m) return this.s.naturalHeightF(x);
-    const f = (x - m.x0) / STEP, i = Math.floor(f);
-    if (i < 0 || i >= m.ys.length - 1) return this.s.naturalHeightF(x);
-    return m.ys[i] + (m.ys[i + 1] - m.ys[i]) * (f - i);
+    const ys = m.ys ??= this.erode(m), f = (x - m.x0) / STEP, i = Math.floor(f);
+    if (i < 0 || i >= ys.length - 1) return this.s.naturalHeightF(x);
+    return ys[i] + (ys[i + 1] - ys[i]) * (f - i);
   }
 
   /** Píxeles bajo la superficie en (x, y), en vertical. En las paredes las capas blandas quedan metidas y las duras asoman */
@@ -234,7 +240,7 @@ export class Mountains {
     if (!m) return 0;
     const g = this.s.naturalHeightF(x), n = this.noise.fbm2(x * 0.012 + 80, y * 0.012, 2);
     const up = (g - this.height(x)) / 45 - 0.4, down = (g + MOUNTAIN_SLATE_BELOW - y) / 90;
-    return clamp01(0.5 + Math.min(up, down) + n * 0.6) * smooth(this.weight(x) * 2);
+    return clamp01(0.5 + Math.min(up, down) + n * 0.6) * smooth01(this.weight(x) * 2);
   }
 
   /** ¿Hay formaciones (arcos y pilares, ver badlands.ts) en la columna x? margin = px de más a cada lado */
@@ -266,11 +272,11 @@ export class Mountains {
   }
 
   /** Cuánto se puede abrir la ladera en (x, y): 1 = en una boca, 0 = tiene que quedar techo */
-  static openAt(bs: Mouth[], x: number, y: number): number {
+  static openAt(bs: (Mouth & { rise?: number })[], x: number, y: number): number {
     let o = 0;
     for (const b of bs) {
       const into = (b.x - x) * b.dir;                          // hacia dentro de la montaña
-      o = Math.max(o, Math.min(clamp01((Math.min(b.open, MOUNTAIN_MOUTH_MAX) + 30 - into) / 30), clamp01((into + 80) / 30), clamp01((100 - Math.abs(y - b.floor + 45)) / 30)));
+      o = Math.max(o, Math.min(clamp01((Math.min(b.open, MOUNTAIN_MOUTH_MAX) + 30 - into) / 30), clamp01((into + 80) / 30), clamp01((100 - Math.abs(y - b.floor - (b.rise ?? 0) * into + 45)) / 30)));
     }
     return o;
   }
@@ -291,7 +297,7 @@ export class Mountains {
     const m = this.shape(c);
     if (!m) return null;
     const { rng } = m;
-    const out: Mountain = { c, x: m.x, half: m.half, rooms: [], side: [], mouths: [], pois: [] };
+    const out: Mountain = { c, x: m.x, half: m.half, rooms: [], side: [], mouths: [], exits: [], pois: [] };
     this.plans.set(c, out);
     let ref = Infinity, topY = Infinity, topX = m.x;
     for (let x = Math.round(m.x - m.half); x <= m.x + m.half; x += 8) {
@@ -375,7 +381,45 @@ export class Mountains {
     }
     out.pois.unshift({ kind: 'summit', x: topX, y: Math.round(topY), hw: 14 + rng() * 14 });
     for (const r of [...out.rooms, ...out.side]) out.pois.push({ kind: 'room', x: r.x, y: r.floor, hw: r.rx * 0.8 });
+    // Salas sin salida: si la ladera no queda lejos, una rampa hasta ella (lo último: así nada de lo demás se mueve)
+    const between = (o: Room) => out.rooms.some((a, k) => out.rooms[k + 1] && out.side.find((q) => q.to === k + 1 && (q.x - a.x) * (q.x - out.rooms[k + 1].x) < 0) === o);
+    const forms = this.formZones(c), top = out.rooms.length - 1;
+    const ends = out.side.filter((o) => !between(o)).map((from) => ({ from, room: from.to }));
+    if (top > 0 && !out.mouths.some((b) => b.room === top) && !out.side.some((o) => o.to === top)) ends.push({ from: out.rooms[top] as Room & { to: number }, room: top });
+    for (const { from, room } of ends) {
+      const b = this.exit(m, out, from, room, forms);
+      if (!b) continue;
+      out.exits.push(b);
+      out.pois.push({ kind: 'mouth', x: b.x - b.dir * 40, y: Math.round(b.floor + b.rise * 74), hw: 34 });
+    }
     return out;
+  }
+
+  /** La mejor rampa de la sala `from` a la ladera (la más corta que salga por un agujero pequeño), o null si no hay ninguna buena */
+  private exit(m: Shape, plan: Mountain, from: Room, room: number, forms: { x: number; hw: number }[]): Exit | null {
+    const need = PLAYER_HEIGHT + 8 + MOUNTAIN_ROOF, high = 2 * MOUNTAIN_TUNNEL[1], rooms = [...plan.rooms, ...plan.side];
+    let best: Exit | null = null, cost = Infinity;
+    for (const dir of [-1, 1]) for (let rise = -0.4; rise < 0.62; rise += 0.1) {
+      const floor = (d: number) => from.floor - rise * Math.max(0, d - from.rx);      // d = lo que se ha alejado de la sala
+      let d = from.rx;
+      while (d < MOUNTAIN_EXIT_MAX && this.height(from.x + dir * d) < floor(d) - 30) d += 4;
+      const x = from.x + dir * d, fl = Math.round(floor(d));
+      if (d >= MOUNTAIN_EXIT_MAX || d < from.rx + 60 || Math.abs(x - m.x) > m.half - 30) continue;
+      const roof = (q: number) => floor(q) - this.height(from.x + dir * q);
+      let open = 0;
+      while (open < d - from.rx && roof(d - open) < need) open += 4;
+      const c = d + 3 * open;
+      if (open > (rise < -0.05 ? 0.45 : 1) * MOUNTAIN_MOUTH_MAX || c >= cost) continue;      // (hacia abajo, solo por una pared empinada: si no, es una rendija)
+      // Con roca encima todo el camino, y sin cruzarse con otra sala ni salir pegada a otra boca o bajo un arco
+      let ok = ![...plan.mouths, ...plan.exits].some((o) => Math.abs(o.x - x) < 330 && Math.abs(o.floor - fl) < 270) && !forms.some((z) => Math.abs(z.x - x) < z.hw);
+      for (let q = from.rx; q < d - open && ok; q += 12) {
+        const xx = from.x + dir * q, y = floor(q);
+        ok = roof(q) > high + MOUNTAIN_ROOF || q > d - open - 120;
+        ok &&= !rooms.some((o) => o !== from && Math.abs(o.x - xx) < o.rx + 60 && y > o.floor - 2 * o.ry - 40 && y < o.floor + high + 50);
+      }
+      if (ok) { cost = c; best = { room, from, x, floor: fl, dir, open, rise }; }
+    }
+    return best;
   }
 
   /**

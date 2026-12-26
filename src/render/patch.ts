@@ -11,7 +11,7 @@ vec3 behind(vec2 p) {
   return texelFetch(uBehind, ivec2(i.x, int(uPatch.w) - 1 - i.y), 0).rgb;
 }
 `;
-const VERTEX = `#version 300 es
+export const PATCH_VERTEX = `#version 300 es
 in vec2 aPosition;
 out vec2 vScreen;
 uniform vec4 uPatch;
@@ -42,7 +42,7 @@ export class Patch {
   constructor(fragment: string, resources: Record<string, unknown>) {
     this.view.visible = false;
     const quad = new Geometry({ attributes: { aPosition: [0, 0, 1, 0, 1, 1, 0, 1] }, indexBuffer: [0, 1, 2, 0, 2, 3] });
-    const shader = Shader.from({ gl: { vertex: VERTEX, fragment }, resources: { patchU: this.uniforms, uBehind: this.copy.source, uBehindSampler: this.copy.source.style, ...resources } });
+    const shader = Shader.from({ gl: { vertex: PATCH_VERTEX, fragment }, resources: { patchU: this.uniforms, uBehind: this.copy.source, uBehindSampler: this.copy.source.style, ...resources } });
     const mesh = new Mesh<Geometry, Shader>({ geometry: quad, shader });
     mesh.blendMode = 'none';
     this.view.addChild(new RenderContainer((renderer: Renderer) => {

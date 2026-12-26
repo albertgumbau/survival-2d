@@ -23,6 +23,8 @@ interface View { x: number; y: number; w: number; h: number }
 
 export class LightMaps {
   readonly occ = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
+  /** El mismo, con las casas cerradas también: para la linterna */
+  readonly occFlash = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
   // La luz, con decimales (16 bits): con 8 bits los tonos y el relieve de lo oscuro saltaban con cambios mínimos
   readonly lm = RenderTexture.create({ format: 'rgba16float', width: 256, height: 256, scaleMode: 'linear' });
   readonly lm2 = RenderTexture.create({ width: 256, height: 256, scaleMode: 'linear' });
@@ -65,6 +67,14 @@ export class LightMaps {
     (this.shared.uniforms.uOccRect as Float32Array).set(r.rect);
   }
 
+  /** El de la linterna, si hace falta (shut): después de renderOcclusion y con las paredes de las casas ya puestas */
+  renderFlashOcclusion(renderer: Renderer, shut: boolean) {
+    this.shared.uniforms.uShut = shut ? 1 : 0;
+    if (!shut) return;
+    if (this.occFlash.width !== this.occ.width || this.occFlash.height !== this.occ.height) this.occFlash.resize(this.occ.width, this.occ.height);
+    renderer.render({ container: this.occContainer, target: this.occFlash, clear: true, clearColor: [1, 0, 0, 1] });
+  }
+
   /** Los mapas de luz: llamar cada fotograma, después de renderOcclusion y con la luz ya puesta en los uniforms */
   renderLight(renderer: Renderer, v: View, badlands: boolean) {
     if (!this.passes.length) {
@@ -75,7 +85,7 @@ export class LightMaps {
       const add = (fragment: string, target: RenderTexture, extra: Record<string, unknown> = {}) => {
         const mesh = new Mesh<Geometry, Shader>({
           geometry: quad,
-          shader: Shader.from({ gl: { vertex: TERRAIN_VERTEX, fragment }, resources: { uOcc: this.occ.source, uOccSampler: this.occ.source.style, terrainUniforms: this.shared, ...extra } }),
+          shader: Shader.from({ gl: { vertex: TERRAIN_VERTEX, fragment }, resources: { uOcc: this.occ.source, uOccSampler: this.occ.source.style, uOccFlash: this.occFlash.source, uOccFlashSampler: this.occFlash.source.style, terrainUniforms: this.shared, ...extra } }),
         });
         mesh.blendMode = 'none';   // se escribe tal cual (el alfa también es un dato)
         const holder = new Container();

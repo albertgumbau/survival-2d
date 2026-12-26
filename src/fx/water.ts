@@ -2,9 +2,10 @@ import { Filter, GlProgram, UniformGroup, defaultFilterVert } from 'pixi.js';
 import { World } from '../world/world';
 import { isGround } from '../world/tiles';
 import { hash01 as hash } from '../util/random';
+import { rgb } from '../util/math';
 import { HEADER, MAPS, LIGHT_UNIFORMS, LIGHT } from '../render/shaders/common';
 import { Palette, TO_PALETTE } from './palette';
-import { BodyState } from '../entities/character';
+import type { BodyState } from '../entities/character/bodyState';
 import { JET_HEAT_REACH, JET_HEAT_ANGLE, JET_WATER_PUSH } from '../config';
 import {
   POOL_CELL, POOL_SCAN_MARGIN, WATER_COLOR, WATER_DEEP_COLOR, CAVE_POOL_CELL, CAVE_POOL_CHANCE, CAVE_POOL_MIN_DEPTH,
@@ -31,9 +32,8 @@ interface Pool {
 }
 
 
-const rgb = (c: number) => [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255];
 
-const waterFragment = (palette: boolean) => HEADER + `
+export const waterFragment = (palette: boolean) => HEADER + `
 in vec2 vTextureCoord;
 uniform sampler2D uTexture;
 uniform vec4 uInputSize;
@@ -169,7 +169,7 @@ export class Water {
     });
   }
 
-  private solid(x: number, y: number) { return isGround(this.world.getTile(x + 0.5, y + 0.5)); }
+  private solid(x: number, y: number) { return isGround(this.world.terrainTile(x + 0.5, y + 0.5)); }
 
   /** Altura del suelo real en la columna x, cerca de y0 (null si no hay suelo cerca) */
   private ground(x: number, y0: number): number | null {
@@ -208,6 +208,9 @@ export class Water {
     }
     this.add('s' + c, x0, x1, level, deepest - level);
   }
+
+  /** ¿Es agua ese punto? */
+  covers(x: number, y: number) { for (const p of this.pools.values()) if (x > p.x0 && x < p.x1 && y > p.level && y < p.level + p.depth + 4) return true; return false; }
 
   private add(key: string, x0: number, x1: number, level: number, depth: number) {
     for (const q of this.pools.values()) if (Math.abs(q.level - level) < 4 && q.x0 <= x1 && q.x1 >= x0) return;   // ya está (otra celda la encontró)

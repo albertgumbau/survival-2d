@@ -2,6 +2,7 @@ import { isGround } from '../world/tiles';
 import { Sprite, Texture } from 'pixi.js';
 import { World } from '../world/world';
 import { Toucher } from '../entities/props';
+import { rnd } from '../util/random';
 import {
   DUST_AMOUNT, DUST_LAND, DUST_FADE, DUST_RISE, DUST_CURL, DUST_KICK, DUST_DRAG, DUST_TURBULENCE, DUST_COLOR, DUST_SAND_COLOR,
 } from '../config';
@@ -29,7 +30,6 @@ interface Emitter {
 }
 interface Jet { x: number; y: number; dx: number; dy: number; len: number; spread: number; power: number }
 
-const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
 export class Dust {
   readonly width = W;
@@ -125,6 +125,13 @@ export class Dust {
         this.emit({ x: px, y: g - 1.5, vx: Math.sin(a) * v, vy: -Math.cos(a) * v, r: rnd(1.6, 2.8) + force, rate: much * rnd(0.6, 1.2) * left, life: rnd(0.1, 0.22) + 0.1 * force, t: -k * rnd(0.015, 0.03), sand, spin: rnd(-0.5, 0.5) * f, wag: 0.5, seed: rnd(0, 99) });
       }
     }
+  }
+
+  /** Un hilo de humo que sube de (x, y), sin empujar. Si la rejilla está ocupada en otro sitio, no la mueve */
+  wisp(x: number, y: number, much = 1) {
+    if (much <= 0 || this.live && (x < this.ox + EDGE || x > this.ox + W - EDGE || y < this.oy + EDGE || y > this.oy + H - EDGE / 2)) return;
+    if (!this.live) this.size = this.sizeTo = 0.5;
+    this.emit({ x, y, vx: rnd(-7, 7), vy: rnd(-26, -12), r: rnd(1.3, 2.3), rate: DUST_AMOUNT * 0.07 * much, life: rnd(0.35, 0.7), t: -rnd(0, 0.09), sand: 0, spin: rnd(-8, 8), wag: 0.8, seed: rnd(0, 99) });
   }
 
   /** Empieza a salir humo de un punto */

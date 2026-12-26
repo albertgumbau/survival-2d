@@ -1,4 +1,5 @@
 import { Texture } from 'pixi.js';
+import { rgb, smoothstep } from '../util/math';
 import {
   SUN_ANGLE, SUN_FRONT, SUN_SKY_MIX, LIGHT_SATURATION, SUN_INTENSITY, AMBIENT_INTENSITY, CAVE_AMBIENT, MAX_LIGHTS, TEXTURE_NORMAL_BAKE,
 } from '../config';
@@ -25,11 +26,9 @@ export interface PointLight {
   haze?: boolean;               // hace halo en el aire (las setas; la linterna y su rebote, no)
 }
 
-const rgb = (hex: number): RGB => [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
 const mix3 = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 /** El mismo brillo con menos color */
 const fade = (c: RGB): RGB => { const l = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114; return mix3([l, l, l], c, LIGHT_SATURATION); };
-const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export class Lighting {
   skyTop = 0;
@@ -67,7 +66,7 @@ export class Lighting {
     // En las cuevas queda una luz tenue con el tono del cielo, pero menos saturada
     const am = Math.max(amb[0], amb[1], amb[2], 0.001);
     this.caveLight = [0, 1, 2].map((i) => (0.5 + 0.5 * amb[i] / am) * CAVE_AMBIENT) as RGB;
-    this.day = smooth(0.2, 0.8, Math.max(...this.sunColor));
+    this.day = smoothstep(0.2, 0.8, Math.max(...this.sunColor));
     this.version++;
   }
 
@@ -127,22 +126,26 @@ export class Lighting {
 
 }
 
+/** Una textura del terreno en píxeles: su color y su mapa de normales (RGBA) */
+export interface TilePixels { w: number; h: number; color: Uint8ClampedArray<ArrayBuffer>; normal: Uint8ClampedArray<ArrayBuffer> }
+export function tilePixels(tex: Texture): TilePixels {
+  const src = tex.source, w = src.pixelWidth, h = src.pixelHeight, canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(src.resource as CanvasImageSource, 0, 0);
+  const color = ctx.getImageData(0, 0, w, h).data as Uint8ClampedArray<ArrayBuffer>;
+  return { w, h, color, normal: normalsFromPixels(color, w, h, TEXTURE_NORMAL_BAKE) };
+}
+
 /**
  * Calcula el mapa de normales de una textura a partir de sus luces y sombras: lo claro se toma como alto
  * (las piedras) y lo oscuro como bajo (las juntas). Esa "altura" se suaviza un poco, para que las piedras
  * queden redondeadas, y su pendiente da la normal. La textura se repite, así que el mapa también.
  */
 export function buildNormalMap(tex: Texture): Texture {
-  const src = tex.source;
-  const w = src.pixelWidth, h = src.pixelHeight;
-  const canvas = document.createElement('canvas');
+  const { w, h, normal } = tilePixels(tex), canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(src.resource as CanvasImageSource, 0, 0);
-  const img = ctx.getImageData(0, 0, w, h);
-  const out = normalsFromPixels(img.data, w, h, TEXTURE_NORMAL_BAKE);
-  img.data.set(out);
-  ctx.putImageData(img, 0, 0);
+  canvas.getContext('2d')!.putImageData(new ImageData(normal, w, h), 0, 0);
   const nt = Texture.from(canvas);
   const s = nt.source;
   s.autoGenerateMipmaps = true;
@@ -171,10 +174,10 @@ export function buildAtlas(list: Texture[]): Texture {
   s.style.mipmapFilter = 'linear';
   return at;
 }
-export const ATLAS_TILE = 32;
+const ATLAS_TILE = 32;
 
 /** La cuenta del mapa de normales, separada para poder probarla sin navegador. Devuelve RGBA: rg = normal xy * 0.5 + 0.5, b = altura. */
-export function normalsFromPixels(px: ArrayLike<number>, w: number, h: number, strength: number): Uint8ClampedArray {
+function normalsFromPixels(px: ArrayLike<number>, w: number, h: number, strength: number): Uint8ClampedArray<ArrayBuffer> {
   // Altura = brillo, de 0 a 1 entre el píxel más oscuro y el más claro
   let hgt = new Float32Array(w * h);
   let lo = Infinity, hi = -Infinity;

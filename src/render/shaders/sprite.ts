@@ -1,5 +1,5 @@
 import { HEADER, LIB, EDGE, FLASH, LIGHT, SHADOWED_LIGHTS } from './common';
-import { SSS_TINT, MOSS_LIGHT_COLOR, GLOW_BOUNCE_REACH } from '../../config';
+import { SSS_TINT, MOSS_LIGHT_COLOR, GLOW_BOUNCE_REACH, THIN_BOXES } from '../../config';
 
 // Luz de los sprites (personaje, props, bichos, polvo). Cada capa de sprites se pinta en su imagen y este filtro la
 // ilumina píxel a píxel con la misma luz que el terreno. El sprite mira a la cámara; su relieve sale de su dibujo.
@@ -20,10 +20,11 @@ uniform float uEmissive;        // brillo propio mínimo (setas): el dibujo nunc
 uniform float uSSS;             // subsurface scattering (plantas): cuánta luz las atraviesa
 uniform float uHighlightOnly;   // 1 = las normales solo añaden brillos (el personaje)
 uniform float uDome;            // > 0 = relieve de cúpula (criaturas): la altura es la opacidad media en un radio
-uniform float uBury;            // 1 = prop: lo tapa el terreno con un corte limpio
+uniform float uBury;            // 1 = prop: lo tapa el terreno con un corte limpio; 2 = va pintado encima del terreno (manchas)
 uniform float uContrast;        // cuánto se exagera el brillo del dibujo al sacar su relieve (dibujos muy oscuros)
 uniform float uShell;           // > 0 = caparazón pulido: refleja las luces, con un tornasol
 uniform float uBounce;          // cuánto rebota en él la luz de setas y musgo (bichos)
+uniform vec4 uThin[${THIN_BOXES}];        // los suelos finos de la casa en la que estás (world.ts)
 uniform float uDomeR;           // separación entre anillos de esa media
 const vec3 SSS_TINT = vec3(${SSS_TINT.map((v) => v.toFixed(3)).join(', ')});
 out vec4 fragColor;
@@ -47,7 +48,7 @@ vec3 spriteLight(vec3 N, bool isFlat, vec2 w, vec4 lm, vec4 s0, vec4 s1, out vec
     vec2 d = w - uFlash.xy;
     float L = length(d);
     if (L < uFlashCone.x) {
-      vec3 fl = lm.b * flashBeam(w) + max(lm.b, step(L, 20.0)) * flashSpill(w) * 1.5;
+      vec3 fl = flashHit(w, lm) + max(lm.b, step(L, 20.0)) * flashSpill(w) * flashSoft(lm.g) * 1.5;
       light += fl * (isFlat ? 1.0 : max(dot(N, normalize(vec3(-d, L * 0.3))), 0.0) * 1.4);
       through += fl;
     }
@@ -76,7 +77,7 @@ vec3 shellLight(vec3 N, vec2 w, vec4 lm, vec4 s0, vec4 s1) {
   if (uFlash.w > 0.5) {
     vec2 d = w - uFlash.xy;
     float L = length(d);
-    if (L < uFlashCone.x) l += (lm.b * flashBeam(w) + max(lm.b, step(L, 20.0)) * flashSpill(w) * 1.5) * gloss(R, normalize(vec3(-d, L * 0.3)));
+    if (L < uFlashCone.x) l += (flashHit(w, lm) + max(lm.b, step(L, 20.0)) * flashSpill(w) * flashSoft(lm.g) * 1.5) * gloss(R, normalize(vec3(-d, L * 0.3)));
   }
   // Tornasol: el color del reflejo cambia según lo inclinada que esté la placa (la capa fina del caparazón)
   vec3 film = 0.6 + 0.4 * cos(6.2832 * (N.z * 1.3 + vec3(0.0, 0.33, 0.62)));
@@ -107,15 +108,22 @@ vec3 glowBounce(vec3 N, vec3 shellN, vec2 w, vec4 s0, vec4 s1) {
   return l;
 }
 
+// Se sube a través de los suelos finos: ahí los cuerpos van por delante
+bool onThin(vec2 w) {
+  for (int i = 0; i < ${THIN_BOXES}; i++) if (all(greaterThan(w, uThin[i].xy)) && all(lessThan(w, uThin[i].zw))) return true;
+  return false;
+}
 // ¿Pinta el terreno en este punto? La misma cuenta que en shaders/terrain.ts: donde borra las juntas de las piedras se ve
 // lo de detrás, así que el sprite también. Las losas y el fondo no tapan
 bool covered(vec2 w) {
+  if (uBury > 1.5) return false;
   float unit = terrainUnit();
   vec2 cell = floor(w / unit), q = (cell + 0.5) * unit;
   vec4 oc = occAt(q);
   float rock = decodeField(oc.r);
   if (rock >= 3.0 * unit || isSlab(decodeField(oc.g))) return false;
   if (uBury > 0.5 && rock >= 0.0) return false;       // props: el grano suelto por encima del borde no les muerde píxeles
+  if (uBury < 0.5 && onThin(q)) return false;
   Edge E = terrainEdge(cell, q, rock, oc.b);
   if (E.f > -0.5) return false;                      // (este mapa redondea un poco: en la duda, se ve el sprite)
   if (E.mud || uChipDepth <= 0.0 || -E.f >= uChipDepth) return true;
@@ -145,6 +153,7 @@ void main() {
   // Normal simulada, como el mapa de normales del terreno: la altura sale de la forma del sprite (el borde baja, como un
   // bisel) y del brillo del dibujo (lo claro sobresale). Se mide en la imagen ya dibujada, así vale para todo:
   // girados, reflejados o doblados por el viento.
+  if (uBury > 1.5) w.y -= 3.0;                       // manchas: la luz que le da al suelo es la de justo encima
   vec2 tx = uInputSize.zw * uFine.x;
   float hR1 = sprH(vTextureCoord + vec2(tx.x, 0.0)), hL1 = sprH(vTextureCoord - vec2(tx.x, 0.0));
   float hD1 = sprH(vTextureCoord + vec2(0.0, tx.y)), hU1 = sprH(vTextureCoord - vec2(0.0, tx.y));

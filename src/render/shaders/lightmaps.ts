@@ -1,5 +1,5 @@
 import { HEADER, MAPS, NOISE, LIGHT_UNIFORMS, SHADOW, SHAFT_CALC, FLASH } from './common';
-import { SUN_RAY_LENGTH, SKY_RAYS, SKY_RAY_LENGTH, SKY_RAY_SPREAD, BADLANDS_DEPTH, BADLANDS_ARCH_SHADOW,
+import { FLASH_BOUNCE_RADIUS, SUN_RAY_LENGTH, SKY_RAYS, SKY_RAY_LENGTH, SKY_RAY_SPREAD, BADLANDS_DEPTH, BADLANDS_ARCH_SHADOW,
   GI_TEXEL, GI_RAYS, GI_STEPS, GI_REACH, GI_ALBEDO, GI_AIR, GI_STRENGTH, GI_MARGIN, GI_BLEND } from '../../config';
 
 // Mapas de luz: lo caro (los rayos de sombra) se calcula aquí, a baja resolución, una vez por fotograma. Los demás
@@ -10,6 +10,11 @@ in vec2 vWorld;
 out vec4 fragColor;
 ${MAPS}${NOISE}${LIGHT_UNIFORMS}${SHADOW}
 `;
+// Las casas cerradas tapan la linterna y su rebote, pero no el sol (son una fachada): para ella hay otro mapa de obstáculos, uOccFlash.
+// Con forFlash a true, todo lo que mira obstáculos mira ese
+const FLASH_HEAD = MAP_HEAD.replace(/vec4 occAt\(vec2 p\) \{ return texture\(uOcc, (.*?)\); \}/, `uniform sampler2D uOccFlash;
+bool forFlash = false;
+vec4 occAt(vec2 p) { vec2 q = $1; return forFlash ? texture(uOccFlash, q) : texture(uOcc, q); }`);
 
 // ── Luz indirecta ──
 // Propagación de verdad de la luz en 2D, en una rejilla de GI_TEXEL px anclada al mundo:
@@ -26,7 +31,7 @@ uniform vec4 uGiPrevRect;
 `;
 
 /** r = llega la luz principal, g = luz de la linterna (haz y mancha, 0..1 = 0..2.5) */
-export const DIRECT_FRAGMENT = MAP_HEAD + FLASH + `
+export const DIRECT_FRAGMENT = FLASH_HEAD + FLASH + `
 uniform vec4 uGiRect;
 void main() {
   vec2 p = uGiRect.xy + vWorld * uGiRect.zw;
@@ -36,7 +41,7 @@ void main() {
   float fl = 0.0;
   if (uFlash.w > 0.5 && distance(p, uFlash.xy) < uFlashCone.x) {
     vec3 l = flashBeam(p) + flashSpot(p) * 0.6;
-    if (l.g > 0.004) fl = l.g * shadowTo(p, uFlash.xy, f0);
+    if (l.g > 0.004) { forFlash = uShut > 0.5; fl = l.g * shadowTo(p, uFlash.xy, occ(p)); }
   }
   fragColor = vec4(sun, fl / 2.5, 0.0, 1.0);
 }
@@ -113,7 +118,7 @@ void main() { fragColor = texture(uGi, vUV); }
 `;
 
 /** rojo = luz principal (un rayo hacia ella), verde = cielo con sus rebotes, azul = linterna, alfa = su luz indirecta */
-export const LIGHTMAP_FRAGMENT = MAP_HEAD + GI_DECODE + `
+export const LIGHTMAP_FRAGMENT = FLASH_HEAD + GI_DECODE + `
 // Hasta 0.6 tal cual y luego se comprime hacia 2 sin llegar nunca: con un tope seco, junto a las bocas la luz sería igual
 // en todas partes, sin dirección, y las piedras quedarían planas
 float skyCurve(float x) { return x < 0.6 ? x : 0.6 + 1.4 * (1.0 - exp(-(x - 0.6) / 1.4)); }
@@ -162,24 +167,24 @@ void main() {
     float L = length(d);
     float da = abs(mod(atan(d.y, d.x) - uFlash.z + 3.14159265, 6.2831853) - 3.14159265);
     // solo se lanza el rayo dentro del cono (con su borde) o si hay luz dispersa
-    if (L < uFlashCone.x * 1.4 && (uFlashSpot.z > 0.0 || da < (uFlashCone.y + uFlashCone.z + uFlashCone.w) * 1.3 + 0.05)) flash = shadowTo(p, uFlash.xy, f0);
+    if (L < uFlashCone.x * 1.4 && (uFlashSpot.z > 0.0 || da < (uFlashCone.y + uFlashCone.z + uFlashCone.w) * 1.3 + 0.05)) { forFlash = uShut > 0.5; flash = shadowTo(p, uFlash.xy, occ(p)); }
   }
   fragColor = vec4(sun, sky * 0.5, flash, min(gi.y, 1.0));
 }
 `;
 
 /** Sombra de 4 luces puntuales (desde uLightOffset): una por canal */
-export const POINT_SHADOW_FRAGMENT = MAP_HEAD + `
+export const POINT_SHADOW_FRAGMENT = FLASH_HEAD + `
 uniform float uLightOffset;
 void main() {
   vec2 p = uLmRect.xy + vWorld * uLmRect.zw;
-  float f0 = occ(p);
   vec4 v = vec4(1.0);
   for (int c = 0; c < 4; c++) {
     int i = int(uLightOffset) + c;
     if (float(i) >= uLightCount) break;
     vec4 L = uLights[i];
-    v[c] = distance(p, L.xy) < L.z ? shadowTo(p, L.xy, f0) : 0.0;
+    forFlash = uShut > 0.5 && L.z == ${FLASH_BOUNCE_RADIUS.toFixed(1)};      // (el rebote de la linterna: el único con ese radio)
+    v[c] = distance(p, L.xy) < L.z ? shadowTo(p, L.xy, occ(p)) : 0.0;
   }
   fragColor = v;
 }

@@ -1,4 +1,4 @@
-import { Container, RenderTexture, Renderer, Sprite, UniformGroup } from 'pixi.js';
+import { Container, RenderTexture, Renderer, Sprite, Texture, UniformGroup } from 'pixi.js';
 import { MATERIALS, SpriteLayers } from './spriteLayers';
 
 const BOX = 176;                            // lado del trozo de mundo que se pinta (píxeles de juego): cabe tumbado y estirado
@@ -18,12 +18,18 @@ export class PlayerLayer {
   private holder = new Container();
   private src = new Sprite(this.raw);
   private uniforms: UniformGroup;
+  /** Lo que se le pone delante (la fachada de una casa, el brazo de quien lo agarra): su opacidad lo borra. x, y = el mundo en su esquina */
+  private front = [new Sprite(), new Sprite()];
+  private eraser = new Container();
+  cover: { textures: (Texture | null)[]; x: number; y: number } = { textures: [], x: 0, y: 0 };
 
   constructor(layers: SpriteLayers, private content: Container) {
     this.holder.addChild(content);
     this.uniforms = layers.makeUniforms(MATERIALS.player);
     this.src.filters = [layers.makeFilter(this.uniforms)];
     this.view = new Sprite(this.lit);
+    for (const s of this.front) s.blendMode = 'erase';
+    this.eraser.addChild(...this.front);
   }
 
   /** camX, camY = el mundo en el píxel (0, 0) de la pantalla; anchor = de dónde parte su cuadrícula de píxeles (la pelvis) */
@@ -43,6 +49,16 @@ export class PlayerLayer {
     // La cuadrícula: dónde cae, dentro de la imagen, el borde de uno de sus píxeles (la pelvis está en n / 2)
     (u.uFine as Float32Array).set([ppu, (n / 2) % ppu, (n / 2) % ppu, 0]);
     renderer.render({ container: this.src, target: this.lit, clear: true, clearColor: [0, 0, 0, 0] });
+    const { cover } = this;
+    this.front.forEach((s, i) => {
+      const t = cover.textures[i];
+      s.visible = !!t;
+      if (!t) return;
+      s.texture = t;
+      s.scale.set(ppu);
+      s.position.set(Math.round((cover.x - x) * ppu), Math.round((cover.y - y) * ppu));
+    });
+    if (this.front.some((s) => s.visible)) renderer.render({ container: this.eraser, target: this.lit, clear: false });
     this.view.position.set(sx, sy);
     this.rect.set([x, y, BOX, BOX]);
   }

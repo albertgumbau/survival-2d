@@ -54,6 +54,7 @@ export const BACK_TINT = [0.84, 0.9, 1.0];   // color del fondo: más oscuro y f
 export const BACK_BASE = 0.6;                  // luz de base de todo el fondo (formaciones y cuevas): oscuro salvo donde le da el sol
 export const BACK_RELIEF = 0.5;                // relieve de las piedras del fondo (el terreno tiene más)
 export const ROCK_VARIATION = 0.14;            // manchas grandes más claras y más oscuras en el terreno (0 = todo igual)
+export const THIN_BOXES = 12;                 // suelos finos de una casa (los que se cruzan al saltar) que caben a la vez en la luz de los sprites
 export const MAX_LIGHTS = 16;
 // Sombras de las luces dinámicas: cada píxel lanza un rayo hacia cada luz por el campo del terreno, a saltos (sphere tracing)
 export const SHADOW_STEPS = 32;                // saltos máximos por rayo (más = sombras correctas más lejos, pero más caro)
@@ -81,6 +82,8 @@ export const LIGHT_HAZE = 0.15;                 // polvo en el aire de las cueva
 
 // ── Linterna ──
 export const FLASHLIGHT_KEY = 'KeyF';          // enciende y apaga la linterna (apunta al ratón)
+export const FLASH_BATTERY = { last: 90, refill: 25, wait: 1, again: 0.1 };      // su batería (como JET_FUEL)
+export const FLASH_WEAK = 0.12;                // con menos batería que esto, la luz se va apagando
 export const FLASH_RANGE = 300;                // alcance (píxeles)
 export const FLASH_ANGLE = 17;                 // media apertura del cono (grados)
 export const FLASH_SOFT = 4;                   // lo difuminado del borde del cono (grados)
@@ -93,6 +96,7 @@ export const FLASH_STREAKS = 0.12;              // vetas e imperfecciones a lo l
 export const FLASH_SPOT_BRIGHTNESS = 1.0;      // brillo de la mancha que el haz dibuja en la pared del fondo, sobre el ratón
 export const FLASH_SPOT_ELONGATION = 0.9;      // cuánto se alarga esa mancha en la dirección del haz cuanto más lejos (0 = siempre círculo)
 export const FLASH_BEAM_AIR = 0.3;             // brillo del cono sobre la pared del fondo antes de la mancha (0 = solo la mancha)
+export const FLASH_OPEN_CONE = 0.45;           // al aire libre, brillo del cono en el suelo y los objetos que hay antes de la mancha
 export const FLASH_SPOT_MIN = 22;              // radio mínimo de la mancha (con el ratón muy cerca no se queda en un puntito)
 export const FLASH_SPILL = 0.2;               // luz dispersa fuera del cono: tenue pero cubre mucha más zona (0 = sin)
 export const FLASH_SPILL_ANGLE = 120;           // cuántos grados más allá del borde del cono llega esa luz dispersa
@@ -109,6 +113,7 @@ export const NEW_SEED_KEY = 'KeyR';      // al pulsarla, se carga un mundo nuevo
 // Cuántos chunks extra se cargan alrededor de la pantalla
 export const CHUNK_LOAD_MARGIN = 1;
 // Máximo de chunks generados por frame (para que no se trabe)
+export const WORLD_AHEAD = 4000;               // montañas y ruinas se buscan (en otro hilo) a tantos px de la vista
 export const CHUNKS_PER_FRAME = 1;
 
 // ── Generación: acabado del terreno ──────────────────────
@@ -186,6 +191,7 @@ export const FILL_SMALL_HOLES = 1920;         // huecos cerrados con menos píxe
 
 // ── Mapa alejado ─────────────────────────────────────────
 export const MAP_KEY = 'KeyJ';              // mapa alejado con cámara libre (WASD); al salir vuelve al personaje
+export const GOTO_KEY = 'KeyP';             // pide unas coordenadas y lleva allí al personaje
 export const TELEPORT_KEY = 'KeyT';         // en el mapa: aparecer en la marca del centro
 export const MAP_HOLD_TO_VIEW = false;      // false = pulsar para activar/desactivar, true = solo mientras la mantienes
 export const MAP_ZOOM = 2;                  // cuántas veces más lejos (2 o 4; 4 ya carga bastante)
@@ -204,7 +210,8 @@ export const JUMP_MIN_HEADROOM = 12;         // espacio libre que hace falta sob
 export const MAX_FALL_SPEED = 700;
 export const PLAYER_WIDTH = 12;               // caja de colisión del cuerpo
 export const PLAYER_HEIGHT = 70;
-export const PLAYER_CROUCH_MIN = 48;          // agachado del todo: solo si el techo lo pide (el agachado se adapta al hueco)
+export const PLAYER_CROUCH_MIN = 42;          // lo más que se aprieta: solo si el techo lo pide (el agachado se adapta al hueco), o encogido en el aire
+export const PLAYER_CROUCH_FULL = 48;         // altura a la que la postura ya está agachada del todo (más abajo solo se aprieta)
 export const PLAYER_CROUCH_HEIGHT = 58;      // altura de la caja agachado: pasa por túneles de ese alto (los de menos de PLAYER_HEIGHT los pasa solo agachado)
 export const RUN_SPEED_MULT = 1.9;            // velocidad al correr (multiplica a PLAYER_SPEED)
 export const PLAYER_TUCK_FEET = 16;           // encogido en el aire, de lo que mengua (hasta PLAYER_CROUCH_MIN), lo que suben los pies; el resto lo baja la cabeza
@@ -218,7 +225,8 @@ export const PLAYER_STEP_UP = 2;              // píxeles que sube por cada píx
 export const PLAYER_AIR_STEP = 6;             // en el aire, si roza una esquina con los pies, sube por encima hasta tantos píxeles
 export const PLAYER_CORNER_NUDGE = 4;         // saltando, si roza una esquina del techo con la cabeza, se aparta hasta tantos píxeles
 export const PLAYER_CLIMB_SPEED = 95;         // lo más rápido que gana altura andando (px/s): en una pared muy empinada avanza despacio en vez de salir disparado
-export const PLAYER_DUCK = 10;                // si el techo baja hasta tantos píxeles, agacha la cabeza solo y sigue (más bajo: con S)
+export const PLAYER_DUCK = 10;                // si el techo baja hasta tantos píxeles, agacha la cabeza solo y sigue, sin ir más lento
+export const AUTO_CROUCH = [8, 0.16, 24];     // más bajo, se agacha entero: empieza a tantos px del hueco (más tantos s de lo que corre), y solo si sigue habiendo paso tantos px más allá
 export const PLAYER_LEDGE = 10;               // escalones de hasta tantos píxeles los sube de golpe (y sin saltar)
 // ── Movimiento físico (ver entities/balance.ts y entities/flesh.ts) ──
 // Inercia
@@ -427,6 +435,9 @@ export const WATER_SPLASH = 2.6;               // cuánto la agita el personaje
 // ── Jetpack ──
 // En el aire, volver a pulsar W (o pulsarla al caer) lo enciende mientras se mantiene. Empuja hacia arriba y hacia el lado
 // que se pulse (A / D), y el cuerpo se inclina hacia donde empuja.
+// Combustible (entities/tank.ts): last = s que dura lleno; refill = s que tarda en volver; wait = s sin usarlo hasta que empieza;
+// again = agotado, con cuánto vuelve a encender
+export const JET_FUEL = { last: 6, refill: 4, wait: 0.6, again: 0.15 };
 export const JET_ACCEL = 1250;                // empuje hacia arriba (píxeles/s²; la gravedad es 900)
 export const JET_BRAKE = 2200;                // empuje extra mientras se cae: frena la caída enseguida
 export const JET_SIDE_ACCEL = 260;            // empuje de lado (con A / D)
@@ -509,6 +520,10 @@ export const DUST_TONES = 4;                  // en cuántos tonos se pinta (ent
 export const DUST_TINT = 0.2;                  // cuánto color le quita a lo que se ve a través (0 = nada)
 export const DUST_DRAG = 0.22;                // cuánto lo arrastran los cuerpos que lo cruzan (0..1)
 export const DUST_OPACITY = 0.44;             // opacidad como mucho
+export const DUST_INDOOR = [0.47, 0.34, 0.24];    // dentro de una casa es de este color, óxido tirando a beige...
+export const DUST_INDOOR_OPACITY = 0.62;        // ...y más tupido
+export const DUST_BEAM = 0.55;                  // cuánto se enciende en el haz de la linterna (0 = nada)
+export const DUST_INDOOR_MORE = 2.4;            // y a un ghoul le sale tantas veces más
 export const DUST_COLOR = 0x4a3026;           // polvo de tierra
 export const DUST_SAND_COLOR = 0x7a5c40;      // polvo de arena
 
@@ -519,9 +534,21 @@ export const PRINT_DEPTH = 2.2;               // lo que se hunde la arena (píxe
 export const PRINT_WIDTH = 4;                 // media anchura de la huella (píxeles)
 
 // ── Puñetazo (clic izquierdo) ──
-export const PUNCH_TIME = 0.6;                // lo que dura el golpe entero (cargar, golpear, volver), en segundos
-export const PUNCH_WINDUP = 0.25;             // parte del golpe que es la carga (0..1)
+// Tres golpes que se encadenan si les coges el ritmo, cada uno más cargado que el anterior. El gesto es el mismo: un directo.
+// wind = la carga; hold = hasta cuándo empuja; chain = desde cuándo sale el siguiente; time = lo que dura entero (s).
+// push = lo que empujan las piernas (px/s); power = lo que pega
+export const PUNCH_COMBO = [
+  { wind: 0.09, hold: 0.23, chain: 0.37, time: 0.56, push: 60, power: 1 },
+  { wind: 0.13, hold: 0.29, chain: 0.46, time: 0.68, push: 80, power: 1.35 },
+  { wind: 0.23, hold: 0.42, chain: 0.66, time: 0.95, push: 95, power: 2 },
+];
+export const PUNCH_JAR = 0.4;                 // si te dan de pie, la serie se te corta y no puedes pegar durante esto (s)
+export const PUNCH_AGAIN = 0.35;              // s sin pegar para que el siguiente vuelva a ser el primero
+export const PUNCH_BUFFER = 0.28;             // un clic adelantado menos que esto (s) espera su turno; antes, no cuenta
 export const PUNCH_SNAP = 34;                 // rapidez del brazo al golpear (más = más seco)
+export const PUNCH_STEP = 2;                  // lo que alarga el paso por cada px que le falta para llegar a quien tiene delante
+export const SCRAP_PUNCH = 0.46;              // ídem desde el suelo o levantándose (scrap.ts)
+export const GHOUL_PINNED_HITS = 2;           // golpes en el suelo que retrasan que el ghoul se levante; al último se aparta
 export const PUNCH_LUNGE = 3;                 // lo que el cuerpo se echa hacia el golpe (píxeles)
 export const PUNCH_TWIST = 0.35;              // lo que gira el torso hacia el golpe (radianes)
 export const PUNCH_DIP = 1.5;                 // lo que baja el cuerpo al cargar y golpear (píxeles)
@@ -529,6 +556,20 @@ export const PUNCH_PUSH = 70;                 // empujón real hacia delante al 
 export const PUNCH_AIM_LIMIT = 1.3;           // lo que puede apuntar arriba o abajo (radianes desde la horizontal)
 export const PUNCH_RECOIL = 40;               // al chocar el puño, lo que retrocede el cuerpo (velocidad)
 export const PUNCH_KNOCK = 150;               // lo fuerte que salen despedidas las criaturas
+
+// ── Stamina (entities/stamina.ts), de 0 a 1 ──
+// run = lo que gasta por segundo corriendo; punch = cada golpe de la serie; scrap = los del suelo; back = la parte que devuelve si da.
+// rest / walk = lo que vuelve por segundo quieto y andando; wait = s sin gastar hasta que empieza a volver; gasp = ídem si se vacía;
+// again = con cuánto puede volver a correr; low = por debajo de esto pega peor: con weak de su fuerza y slow de su velocidad, vacío; jump = la fuerza con la que salta vacío
+export const STAMINA = { run: 0.06, punch: [0.09, 0.12, 0.18], scrap: 0.07, back: 0.35, rest: 0.3, walk: 0.2, wait: 0.8, gasp: 1.3, again: 0.4, tired: 0.5, low: 0.3, weak: 0.5, slow: 0.78, jump: 0.68 };
+
+// Las barras de vida y stamina, bajo los pies (fx/bars.ts): below = px por debajo; smooth = s que tarda en llegar al valor; linger = s que aguanta ya llena;
+// glow = resplandor (0 = nada); zap = s que dura el chispazo cuando algo baja de golpe, zapLight, lo blanca que se pone (0..1), y zapGlow, el resplandor de más; opacity = a plena luz y a oscuras;
+// lifeStay = s que se queda la de vida al perderla; slide = s que tarda la otra en hacerle sitio (la mitad del camino);
+// dim = lo que oscurece el fondo para leerse contra el cielo
+export const BARS = { below: 7, smooth: 0.09, linger: 0.35, glow: 0.15, dim: 0.42, zap: 0.4, zapLight: 0.4, zapGlow: 0.3, opacity: [0.8, 0.42], lifeStay: 2.5, slide: 0.045 };
+// Sus colores (0..1), que se suman al fondo: lleno, vacío (Off), la stamina sin aliento, y el chispazo
+export const BAR_COLORS = { life: [0.68, 0.1, 0.08], lifeOff: [0.25, 0.02, 0.03], stamina: [0.74, 0.32, 0.07], staminaOff: [0.23, 0.045, 0.02], fuel: [0.56, 0.4, 0.04], fuelOff: [0.15, 0.09, 0.02], light: [0.5, 0.49, 0.6], lightOff: [0.12, 0.12, 0.15], spent: [0.6, 0.13, 0.05], zap: [1, 0.86, 0.7] };
 
 // ── Onda de calor del jetpack ──
 export const JET_NOZZLE_BACK = 5;             // la boquilla, detrás del torso (píxeles)
@@ -572,6 +613,27 @@ export const RAGDOLL_MAX = 7;                  // si no para de rodar, se levant
 export const RAGDOLL_RECOVER = 0.25;           // al levantarse, el control vuelve poco a poco en tantos segundos
 export const RAGDOLL_GRAVITY = 900;
 export const RAGDOLL_THUD = 180;              // tumbado: golpes contra el suelo más fuertes que esto (px/s) levantan polvo
+export const SCRAMBLE_WAIT = 0.22;             // tumbado y pidiendo levantarse con las teclas: s que tiene que llevar en el suelo...
+export const SCRAMBLE_WAIT_HARD = 0.5;         // ...y si ha sido un batacazo
+export const SCRAMBLE_LOW = 0.25;              // lo que tarda en meter los pies debajo (s)...
+export const SCRAMBLE_RISE = 0.32;             // ...y en subir
+
+// ── Con alguien encima (under.ts, ghoul/rider.ts): aceleraciones en px/s² (la gravedad son 900) ──
+export const UNDER_LIFT = 3000;               // lo que empuja tu tronco para levantarse: a ti solo te sobra; con él encima, casi
+export const UNDER_BURST = 5200;              // ...y el golpe de cadera al pulsar W
+export const UNDER_WIND = 0.38;               // el aire que gasta cada golpe de cadera (0..1)
+export const UNDER_PUSH = 1500;               // lo que tiras de lado
+export const UNDER_PUNCH = 0.46;              // lo que dura un puñetazo desde el suelo (s)
+export const GHOUL_BORED = 3.1;               // s que te tiene en el suelo hasta que se cansa de ti (y 0,7 más mirándose las manos antes de levantarse)
+export const RIDER_BACK = 58;                 // la fuerza de su espalda para no torcerse (rad/s²)
+export const RIDER_HANDS = 1700;              // lo que aguantan sus manos agarradas a tu pecho; con una arriba, la mitad
+export const RIDER_TIRE = 1.5;                // lo que se le afloja el agarre por segundo aguantándote mientras te revuelves
+export const RIDER_KNEES = 700;               // lo que agarran sus rodillas al suelo
+export const RIDER_LEGS = 0.3;                // la parte de su peso que se queda en las rodillas (el resto lo aguantas tú)
+
+export const HURT_LEGS = 0.55;                 // recién golpeado, lo menos que obedecen las piernas (0..1)
+export const HURT_BRACE = 10;                  // recién golpeado, lo que ayuda a no caer pulsar hacia el otro lado (rad/s²)
+export const CRASH_BLOOD = [320, 400];         // estamparse contra la roca más fuerte que esto (px/s) hace sangre, y con tanto más, a tope
 export const RAGDOLL_BOUNCE = 0.25;            // rebote al chocar con la roca
 export const RAGDOLL_FRICTION = 0.75;          // rozamiento con la roca (0 = hielo, 1 = se pega)
 
@@ -587,7 +649,8 @@ export const BADLANDS_EDGE = 1.7;              // lo clara que queda junto al ai
 export const BADLANDS_SLAB_MIN = 45;         // las losas solo por encima de tantos px sobre el suelo (así no molestan al andar)
 export const BADLANDS_SLAB_SLOPE = 1.5;      // pendiente máxima de la cara de arriba para llevar losa (1 = 45°)
 export const SLAB_ABOVE = 4;                // la roca que queda tantos px por encima de la superficie es losa (losas)
-export const PLATFORM_DROP_TIME = 0.22;        // al pulsar S sobre una plataforma, cuánto tiempo deja de pisarlas (s)
+export const PLATFORM_TAP = 0.22;               // soltar la S antes de esto es un toque: baja de la plataforma. Más, es agacharse (s)
+export const PLATFORM_DROP_TIME = 0.22;        // al bajar de una plataforma, cuánto tiempo deja de pisarlas (s)
 export const SHAFT_SAMPLES = 48;              // haces: muestras hacia la luz (más = más largos y suaves)
 export const SHAFT_STEP = 4;                  // separación entre muestras (px): SAMPLES × STEP = largo máximo del haz
 export const SHAFT_CAVE_DEPTH = 220;          // en las bocas de cueva, el haz se apaga tras recorrer tanto desde la boca (px)
@@ -607,6 +670,7 @@ export const MOUNTAIN_OVERHANG = 24;          // cuánto entran y salen las pare
 export const MOUNTAIN_TUNNEL = [46, 54];       // semialtura de sus túneles (mín, máx)
 export const MOUNTAIN_ROOF = 24;              // roca que queda siempre sobre sus cuevas, salvo en las bocas (px): sin esto se abren zanjas y quedan trozos sueltos
 export const MOUNTAIN_MOUTH_MAX = 84;         // una boca se abre en menos de tantos px; donde la ladera es más tendida, no hay boca
+export const MOUNTAIN_EXIT_MAX = 700;         // una sala sin salida saca una rampa a la ladera si la tiene a menos de tantos px (0 = nunca)
 export const MOUNTAIN_TIP = 26;               // lo que puede asomar una punta estrecha sobre la roca de alrededor (px)
 export const MOUNTAIN_FORMS = 3;              // zonas con formaciones (arcos y pilares) por montaña, como mucho (0 = ninguna)
 export const MOUNTAIN_FORM_HEIGHT = 0.72;     // lo altas que son, respecto a las de los badlands
@@ -628,3 +692,93 @@ export const CONCRETE_BRIGHTNESS = 0.7;       // lo claro que es el concreto (1 
 export const CONCRETE_GRAIN = 0.22;            // cuánto se notan las motas y poros de su textura (0 = liso)
 export const CONCRETE_BACK = 0.4;              // lo clara que es la pared del fondo de dentro, respecto a las de delante
 export const BUILDING_GRASS = 0.55;           // cuánta hierba crece dentro (0..1)
+
+// ─── Ruinas ───
+// Paredes de piedra rotas en la superficie, detrás del jugador y sin choque, como los arcos (world/gen/ruins.ts)
+export const COBBLE_TEXTURE = './assets/tiles/cobblestone.png';
+export const RUIN_CELL = 900;                 // como mucho una por tramo de tantos px
+export const RUIN_CHANCE = 0.9;               // probabilidad en cada tramo (si hay un sitio que valga)
+export const RUIN_HEIGHT = [135, 185];        // altura de lo que queda en pie (px)
+export const RUIN_START_CLEAR = 120;          // ninguna a menos de tantos px del inicio
+export const RUIN_BRIGHTNESS = 1.8;            // lo clara que es su piedra (1 = como en su textura)
+export const RUIN_RELIEF = 0.6;               // cuánto se marcan sus piedras
+
+// ─── Casas ───
+// Ruinas de la superficie con su interior (entities/house/shape.ts). Salen en terreno suave, seco y sin cuevas debajo.
+export const HOUSES: boolean = true;
+export const HOUSE_CELL = 3000;               // como mucho una casa por tramo de tantos px
+export const HOUSE_CHANCE = 0.85;             // probabilidad de casa en cada tramo (si hay un sitio que valga)
+export const HOUSE_START_CLEAR = 250;         // ninguna a menos de tantos px del inicio
+export const HOUSE_AHEAD = 5500;              // se dibujan (en otros hilos) a tantos px de la vista: tardan alrededor de un segundo
+export const HOUSE_BUILD_MARGIN = 1700;       // y se ponen en el mundo a tantos
+export const HOUSE_WORKERS = 3;               // hilos para dibujarlas, como mucho
+export const HOUSE_KEEP = 7;                  // las ya dibujadas que se guardan, para no repetirlas al volver
+export const HOUSE_FADE = 0.55;               // s que tarda la fachada en desvanecerse al entrar (y en volver)
+export const HOUSE_HOLE_FLASH = 4;              // cuánto se ve desde fuera, por los agujeros, la pared de dentro alumbrada con la linterna
+export const HOUSE_LIGHT_REACH = 3.6;   // la luz del día entra en la fachada desde el borde, como en la roca, pero tantas veces más hondo
+export const HOUSE_LIGHT_FLOOR = 0.3;   // y en el centro queda esta parte (0 = negro, como la roca)
+export const HOUSE_HOLE_SUN = 1.6;            // cuánto sol dejan en la pared del fondo los agujeros de la fachada (0 = nada; con mucho, parecen pegatinas)
+
+// ── Ghouls ──
+export const GHOULS: boolean = true;             // duerme uno en el rincón más oscuro de cada casa
+export const GHOUL_LIT = 0.22;                   // s que tiene que darle la linterna para despertarlo
+export const GHOUL_HEAR = 62;                    // pasar de pie más cerca que esto (px) lo despierta aunque no haya luz...
+export const GHOUL_HEAR_RUN = 130;               // ...y corriendo, desde aquí. A gatas, nunca
+export const GHOUL_ROAR = 2.7;                   // lo que dura el grito (s)
+export const GHOUL_PACE = [0.5, 2];           // persiguiendo: lo despacio y lo deprisa que va (1 = el personaje andando)
+export const GHOUL_PAIN = 0.55;                     // cuánto le duele: cada cuánto le dan espasmos y calambrazos (0.5 = la mitad, 2 = el doble)
+export const GHOUL_ARM = [5, 6];                 // lo que se le acortan el brazo y el antebrazo respecto a su dibujo (px)
+export const GHOUL_LINGER = 14;                  // s que da vueltas cerca de la salida, si te sigue viendo fuera
+export const GHOUL_LOST = 1.1;                   // s sin verte (estando tú fuera) para volverse adentro
+export const GHOUL_HEADS = 2;                    // cabezas distintas: ghoul_head.png y ghoul_head_1.png, _2..., cada una con su ghoul_jaw del mismo número
+export const GHOUL_SPAWN: boolean = false;       // uno suelto donde se empieza, para probar la pelea a campo abierto
+export const GHOUL_DOOR = 44;                    // no se acerca a la calle más que esto (px)
+// Si lo cabreas (le pegas, o lleváis un rato peleando) y te vas, sale a por ti
+export const GHOUL_GRUDGE = [13, 5];             // lo que le dura fuera (s): se le gasta si no te tiene al lado, y sin verte 2,5 veces más deprisa; y lo que recupera de un golpe volviéndose a casa
+export const GHOUL_FEUD = 7;                     // s de pelea dentro que lo cabrean sin que le pegues
+export const GHOUL_LEASH = 560;                  // lo que se aleja de su casa (px)
+export const GHOUL_SILL = 0.95;                  // s que duda en el umbral antes de salir
+export const GHOUL_LIFE = 26;                    // lo que aguanta: un puñetazo quita 1, y en la cabeza 2 (Infinity = no muere, para probar la pelea)
+export const GHOUL_CORPSE = [3.5, 13];           // muerto: s hasta que empieza a consumirse, y lo que tarda en no quedar nada
+export const GHOUL_SMOKE = 1;                    // el humo que echa al consumirse (0 = nada, 2 = el doble)
+export const GHOUL_HAND = 210;                  // la velocidad de la mano (px/s) a la que un zarpazo empuja eso; más lenta, menos
+// Cada ataque: wind = lo que se le ve venir; go = lo que dura el golpe; after = lo que tarda en rehacerse (s); back = lo que recula al cargar,
+// step = el paso que da al salir, mínimo y máximo (px/s); tilt = lo que se echa atrás (rad/s²); over = lo que se le va el cuerpo si falla; air = lo que le cansa
+export const GHOUL_MOVES = {
+  rake: { wind: 0.9, go: 0.4, after: 0.75, back: 24, step: [55, 135], tilt: 5, over: 42, air: 0.24 },
+  back: { wind: 0.6, go: 0.38, after: 0.75, back: 0, step: [35, 75], tilt: 0, over: 30, air: 0.18 },
+  ram: { wind: 1.05, go: 1.05, after: 0.7, back: 38, step: [90, 150], tilt: 3, over: 85, air: 0.34 },
+  leap: { wind: 0.95, go: 1.2, after: 0.6, back: 22, step: [0, 0], tilt: 2, over: 0, air: 0.4 },
+};
+// Su miedo (nerve.ts): limit = lo que aguanta encima antes de salir corriendo (1 = un directo); heal = lo que se le pasa por segundo;
+// wits = las veces que ve venir un puñetazo (0..1); counter = las que devuelve uno que ha parado; block = lo que le llega de un golpe parado
+// fury = los golpes seguidos que aguanta antes de devolvértela pase lo que pase (entre uno y otro), y cool = lo que se le pasa por segundo;
+// finish = las veces que, si te ha dado así, remata echándosete encima; spring = los pasitos atrás que son para coger impulso y volver
+export const GHOUL_NERVE = { limit: 6, heal: 0.25, wits: 0.42, counter: 0.7, block: 0.3, fury: [2.4, 3.6], cool: 0.8, finish: 0.7, spring: 0.8 };
+export const GHOUL_REST = [0.2, 1];         // lo que espera entre un ataque y otro: fresco y cansado (s)
+export const RAKE_PUSH = 125;                  // lo que te empuja una garra (px/s) a la velocidad GHOUL_HAND
+export const RAM_TOPPLE = 120;                  // embistiendo: desde qué choque te tira al suelo (px/s). Agachado lo aguantas; yendo andando hacia él, casi
+export const GHOUL_BLOOD = [52, 2, 7];          // el color de su sangre (rojo muy oscuro), antes de la luz
+export const BLOOD_TONES = [[22, 2, 5], [42, 4, 8], [64, 6, 10], [90, 9, 13]];   // ...y como queda en pantalla, de sombra a sol (se suman a la paleta)
+export const PLAYER_BLOOD = [80, 5, 9];         // la del jugador, antes de la luz
+export const CRITTER_BLOOD = [15, 34, 7];        // la de las cochinillas (verde muy oscuro), antes de la luz
+export const GREEN_TONES = [[6, 13, 4], [11, 25, 7], [19, 40, 11], [30, 60, 17]];   // ...y como queda en pantalla
+export const BEETLE_BLOOD = [17, 1, 3];         // la de los coleópteros (casi negra, con un punto de rojo)
+export const PLAYER_BLOOD_MOST = 0.45;          // lo más que se llega a cubrir cada pieza suya (0..1)
+export const PLAYER_HEAL = [12, 25];            // s sin recibir hasta que empieza a reponerse, y lo que tarda en quedar limpio y derecho
+export const PUNCH_CAMERA = 2.4;                // y hacia donde pegas tú, con el primer golpe de la serie (los otros, más)
+export const HIT_CAMERA = 3;                    // lo que se va la cámara hacia donde te pegan (px), en un buen golpe
+export const BLOOD_DROPS = 1;                   // cuántas gotas saltan con cada golpe (0 = ninguna, 2 = el doble)
+export const BLOOD_STAIN = 45;                  // lo que dura una mancha en el suelo (s)...
+export const BLOOD_DRY = 0.7;                   // ...y qué parte de ese tiempo pasa desvaneciéndose (0..1)
+export const GHOUL_BLOOD_SIZE = 0.8;             // lo grandes que son las salpicaduras
+export const GHOUL_BLOOD_MOST = 0.7;           // lo más que se llega a cubrir cada pieza (0..1): entero, parecería otro bicho
+export const GHOUL_RELIEF = 0.5;                // el relieve de su cuerpo (el bulto de cada pieza; 0 = plano)
+export const GHOUL_FOLD = 0.4;                  // cuánto se oscurece lo que queda detrás de otra pieza
+export const GHOUL_SHADE = [0.7, 1.25];           // lo más oscuro y lo más claro que el relieve deja una parte, respecto a la luz que hay: más, y se come su dibujo
+export const GHOUL_BLEED = [0.36, 0.16, 0.2];     // carne: cuánto se corre la luz bajo la piel, en rojo, verde y azul (0 = dibujo nítido). El rojo llega más lejos
+export const GHOUL_SPOT = [0.48, 0.46, 0.44];       // ronchas oscuras: lo que oscurecen la piel, en rojo, verde y azul (con menos verde y azul que rojo parecen sangre)
+export const GHOUL_PALE = [1.2, 1.09, 0.93];         // ronchas blanquecinas: su color
+export const GHOUL_THIN = 0.2;                  // cuánta luz atraviesa lo fino (dedos, bordes, mandíbula)
+export const GHOUL_WET = 0.38;                  // brillo húmedo
+export const GHOUL_BURN = 1.05;                   // desde cuánta luz se frena, para que la linterna no lo queme

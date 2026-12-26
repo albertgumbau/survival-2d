@@ -1,7 +1,7 @@
-import { FIELD_RANGE } from '../../world/gen/generator';
+import { FIELD_RANGE } from '../../world/gen/field';
 import { HEADER, LIB, EDGE, FLASH, LIGHT, SHAFT_COLOR } from './common';
 import {
-  WET_DARK, BACK_SHADOW, BACK_SHADOW_WIDTH, EDGE_RIM, BACK_TINT, BACK_RELIEF, BACK_BASE, ROCK_VARIATION, SAND_DUST, CONCRETE_BRIGHTNESS, CONCRETE_GRAIN, CONCRETE_BACK, BUILDING_STEP, SHAFT_LIGHT, SHAFT_WALL_AIR, BG_LUMP_WIDTH, BG_LUMP_DEPTH, BADLANDS_FORM_BELOW, BADLANDS_EDGE, SURFACE_BG_MARGIN, SLAB_ABOVE } from '../../config';
+  WET_DARK, BACK_SHADOW, BACK_SHADOW_WIDTH, EDGE_RIM, BACK_TINT, BACK_RELIEF, BACK_BASE, ROCK_VARIATION, SAND_DUST, CONCRETE_BRIGHTNESS, CONCRETE_GRAIN, CONCRETE_BACK, BUILDING_STEP, SHAFT_LIGHT, SHAFT_WALL_AIR, RUIN_BRIGHTNESS, RUIN_RELIEF, BG_LUMP_WIDTH, BG_LUMP_DEPTH, BADLANDS_FORM_BELOW, BADLANDS_EDGE, SURFACE_BG_MARGIN, SLAB_ABOVE } from '../../config';
 
 // Terreno: cada chunk es un cuadrado con su campo en una textura pequeña (r = borde, g = bajo la superficie, b = arena,
 // a = musgo bajo tierra / formación de los badlands sobre la superficie). La GPU interpola el campo, así que el borde
@@ -48,7 +48,7 @@ void main() {
   float form = under < ${BADLANDS_FORM_BELOW.toFixed(1)} ? smoothstep(0.45, 0.55, t.a) : 0.0;
   // Edificio (su concreto y su aire de dentro): alfa = 0.75 (nunca hay edificios en los badlands)
   // Alfa: formación de 0 (dentro) a 0.5 (fuera), hueco de la formación 0.55, aire 1
-  bool hole = bm.a > 0.5 && (bm.b < 0.01 || (max(bm.r, bm.g) < 0.01 && bm.b < 0.8));    // (b = 0.63: hueco en la pizarra; 1: pizarra)
+  bool hole = bm.a > 0.5 && (bm.b < 0.01 || (bm.g < 0.01 && bm.r < 0.3 && bm.b < 0.8));    // (b = 0.63: hueco en la pizarra; 1: pizarra)
   fragColor = vec4(r, t.g, t.b, bm.g > 0.5 ? 0.75 : form > 0.0 ? 0.5 * (1.0 - form) : hole ? 0.55 : under > 32.0 ? 1.0 - 0.08 * smoothstep(0.42, 0.6, t.a) : 1.0);
 }
 `;
@@ -94,7 +94,7 @@ ${EDGE}
 ${FLASH}
 ${LIGHT}
 float field(vec2 uv) { return decodeField(texture(uField, uv).r); }
-const float SLAB = 0.0, CONCRETE = 1.0, METAL = 2.0, MOSS = 3.0, MUD = 4.0, GRASS = 5.0, SLATE = 6.0, SLATE_N = 3.0;   // (SLATE_N: su sitio en la tira de relieves)
+const float SLAB = 0.0, CONCRETE = 1.0, METAL = 2.0, MOSS = 3.0, MUD = 4.0, GRASS = 5.0, SLATE = 6.0, COBBLE = 7.0, SLATE_N = 3.0, COBBLE_N = 4.0;   // (SLATE_N: su sitio en la tira de relieves)
 vec2 matUV(sampler2D A, float i, vec2 q) { vec2 f = mod(q, 32.0); return vec2((i * 32.0 + f.x) / float(textureSize(A, 0).x), f.y / 32.0); }
 vec3 matA(float i, vec2 q, float lod) { return textureLod(uMatA, matUV(uMatA, i, q), lod).rgb; }
 vec3 matN(float i, vec2 q, float lod) { return textureLod(uMatN, matUV(uMatN, i, q), lod).rgb; }
@@ -221,6 +221,9 @@ void main() {
   bool house = bm.g > 0.5;                       // edificio: su concreto y su aire de dentro
   // Lo que se sabe ya cómo sale, sin hacer la cuenta de la luz: el cielo (nada) y el interior de la roca, donde ya no llega
   // ninguna (negro). Es casi media pantalla
+  // Ruina: el borde de su pared sigue sus piedras (las que asoman, enteras; las juntas, comidas)
+  bool ruin = !metalCell && !house && bm.r > 0.12;
+  if (ruin && t.a > 0.3 && t.a < 0.7) t.a += (matN(COBBLE_N, q, 0.0).b - 0.6) * 0.22;
   float f0 = decodeField(t.r);
   if (!metalCell && f0 > (uRough + uDirtRough + 3.0) * unit && under <= 0.0 && t.a <= 0.5) { fragColor = vec4(0.0); return; }
   if (!metalCell && !house && f0 < -${(FIELD_RANGE - 0.4).toFixed(1)} && uRockDepth * uRockTail < ${(FIELD_RANGE + 4).toFixed(1)} && uRough * uRoughFreq == 0.0 && !isSlab(under) && uUnlit < 0.5) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
@@ -242,8 +245,8 @@ void main() {
   // Luz principal, cielo y linterna que llegan aquí, ya con sombras (del mapa de luz)
   vec4 lm = lmAt(q);
   if (f <= 0.0) lm.r *= wallShadow(q);       // suelo y losas a la sombra de la pared de fondo de los badlands
-  vec3 flash = lm.b > 0.001 ? lm.b * flashBeam(q) : vec3(0.0);
-  vec3 spill = lm.b > 0.001 ? lm.b * flashSpill(q) : vec3(0.0);
+  vec3 flash = flashHit(q, lm);
+  vec3 spill = lm.b > 0.001 ? lm.b * flashSpill(q) * flashSoft(lm.g) : vec3(0.0);
   float lod = clamp(log2(max(unit, 1.0)), 0.0, 6.0);
 
   // La losa tiene su propio relieve (sus poros quedan hundidos y en sombra, no planos)
@@ -350,13 +353,12 @@ void main() {
     // (siempre roca: la arena del fondo se confundía con la de delante). Dentro de un edificio, una pared lisa de concreto
     vec2 buv = q / vec2(textureSize(uTile, 0));
     bool slateB = slateA > 0.5;
-    vec3 rockB = slateB ? matA(SLATE, q, lod) : textureLod(uTile, buv, lod).rgb;
+    bool ruinB = ruin && under < ${BADLANDS_FORM_BELOW.toFixed(1)} && t.a > 0.5;
+    vec3 rockB = ruinB ? matA(COBBLE, q, lod) * ${RUIN_BRIGHTNESS.toFixed(2)} : slateB ? matA(SLATE, q, lod) : textureLod(uTile, buv, lod).rgb;
     vec3 alb = mix(uCave, rockB * uCaveTexBright, uCaveTex) * vec3(${BACK_TINT.map((v) => v.toFixed(2)).join(', ')});
     if (house) alb = concreteAlb(q, lod) * ${CONCRETE_BACK.toFixed(2)};
-    vec3 nmB = house ? vec3(0.5, 0.5, 1.0) : slateB ? matN(SLATE_N, q, lod) : textureLod(uNormal, buv, lod).rgb;
-    vec3 Nb = normalize(vec3((nmB.rg * 2.0 - 1.0) * ${BACK_RELIEF.toFixed(2)}, 1.0));
-    vec2 fd = uFlash.xy - q;
-    float fndl = max(dot(Nb, normalize(vec3(fd, length(fd) * 0.6 + 8.0))), 0.0);
+    vec3 nmB = house ? vec3(0.5, 0.5, 1.0) : ruinB ? matN(COBBLE_N, q, lod) : slateB ? matN(SLATE_N, q, lod) : textureLod(uNormal, buv, lod).rgb;
+    vec3 Nb = normalize(vec3((nmB.rg * 2.0 - 1.0) * (ruinB ? ${RUIN_RELIEF.toFixed(2)} : ${BACK_RELIEF.toFixed(2)}), 1.0));
     // El fondo es una pared lejana: su sombra es suave. La luz principal se promedia en un círculo pequeño, así el
     // corte entre tonos sigue una curva y no la rejilla del mapa de luz (escalones cuadrados)
     vec4 lmB = lm;
@@ -364,9 +366,6 @@ void main() {
     for (int k = 0; k < 8; k++) { float an = float(k) * 0.785398; sr += lmAt(q + vec2(cos(an), sin(an)) * 5.0).r; }
     lmB.r = sr / 9.0;
     vec3 haze = uFlashFx.w * uSunColor * floor(lmB.r * max(1.0 - lm.g, 0.0) * 4.0 + 0.5) / 4.0;
-    // Sobre la pared del fondo: la mancha en el ratón y, antes de ella, el cono tenue
-    vec3 flashBg = lm.b > 0.001 ? lm.b * flashSpot(q) : vec3(0.0);
-    flashBg += flash * uFlashSpot.y * (1.0 - smoothstep(uFlashTarget.z * 0.85, uFlashTarget.z, length(fd))) + spill;
     // Pared de fondo de los badlands: clara junto al aire del lado de la luz, oscura hacia dentro, por bandas
     // Todo el fondo parte de la misma base oscura (BACK_BASE), en la formación y bajo tierra: así no hay línea entre las
     // dos. Solo lo aclara el sol que le da, por los arcos o por la boca de una cueva (shaftL y el aire iluminado)
@@ -378,9 +377,9 @@ void main() {
     // pared esté en la parte oscura de las bandas)
     float sh = shaftWallAt(q);
     vec3 shaftL = sh > 0.0 ? uSunColor * sh * ${SHAFT_LIGHT.toFixed(2)} * max(dot(Nb, uSunDir), 0.0) / band : vec3(0.0);
-    float relB = dot(rockB, LUM) / max(slateB ? dot(matA(SLATE, q, 5.0), LUM) : dot(uRock, LUM), 1e-3);
+    float relB = dot(rockB, LUM) / max(ruinB ? dot(matA(COBBLE, q, 5.0), LUM) * ${RUIN_BRIGHTNESS.toFixed(2)} : slateB ? dot(matA(SLATE, q, 5.0), LUM) : dot(uRock, LUM), 1e-3);
     vec3 moss = mossLight(q);
-    vec3 lightB = shade(Nb, q, lmB, 1.0) * ao + shaftL * ao + flashBg * fndl * 1.4 * ao + moss * 1.6 / band;
+    vec3 lightB = shade(Nb, q, lmB, 1.0) * ao + shaftL * ao + flashWall(q, lm) * flashFacing(Nb, q) * ao + moss * 1.6 / band;
     // (la pared lisa de un edificio, sin azar en el corte entre tonos: saldría punteado)
     fragColor = vec4(alb * (house ? steps(lightB) : terrainTone(lightB, relB, 0.0, cell)) * band + haze * uCave, 1.0);
     // El halo de las setas y del musgo: no es la pared, es el aire de delante

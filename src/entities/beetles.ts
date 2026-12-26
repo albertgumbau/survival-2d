@@ -1,11 +1,13 @@
+import { bleed } from './blood';
 import { Assets, Container, Sprite, Texture } from 'pixi.js';
 import { World } from '../world/world';
 import { isGround } from '../world/tiles';
 import { RotSprite, prepare, rotated } from '../render/rotsprite';
-import { hashSeq } from '../util/random';
-import { BodyState } from './character';
+import { hashSeq, rnd } from '../util/random';
+import { clamp } from '../util/math';
+import type { BodyState } from './character/bodyState';
 import { Toucher } from './props';
-import {
+import { BEETLE_BLOOD,
   BEETLE_CELL, BEETLE_CHANCE, BEETLE_MAX, BEETLE_FLY_SPEED, BEETLE_FLY_TIME, BEETLE_GROUND_TIME, BEETLE_ALTITUDE, BEETLE_WALK_SPEED, BEETLE_WING_HZ,
   BEETLE_WING_SWING, BEETLE_WING_ALPHA, BEETLE_WING_BLUR, BEETLE_WOBBLE, BEETLE_SCARE, BEETLE_ACCEL, BEETLE_OUCH,
 } from '../config';
@@ -75,8 +77,6 @@ interface Beetle {
   legs: Leg[]; wings: Wing[]; thorax: RotSprite; abdomen: RotSprite; head: RotSprite;
 }
 
-const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 const between = (r: readonly number[]) => rnd(r[0], r[1]);
 const ease = (dt: number, tau: number) => 1 - Math.exp(-dt / tau);
 
@@ -85,6 +85,8 @@ export class Beetles {
   /** Los coleópteros, tal como los notan los props */
   readonly touchers: Toucher[] = [];
   private list: Beetle[] = [];
+  /** Un golpe le ha hecho sangre: en (x, y), hacia (dx, dy) */
+  onBleed: ((x: number, y: number, dx: number, dy: number) => void) | null = null;
   private cells = new Set<number>();
   private started = false;
   private age = 0;
@@ -106,7 +108,8 @@ export class Beetles {
   }
 
   // ── El mundo ──
-  private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)); }
+  /** Las casas, macizas enteras para ellos: no entran por sus huecos */
+  private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)) || this.world.inHouse(x, y); }
 
   /** Suelo debajo de (x, y), como mucho a `max` px (si empieza dentro de roca, sube). Infinity = no hay, o no está cargado */
   private ground(x: number, y: number, max = 400): number {
@@ -130,6 +133,7 @@ export class Beetles {
 
   /** ¿Se puede estar de pie en x? Más o menos llano, sin agua y con sitio encima. Devuelve el suelo, o null */
   private perch(x: number, y: number): number | null {
+    if (this.world.houseAt(x, 30)) return null;               // en las casas, tampoco
     const g = this.ground(x, y);
     if (!isFinite(g) || !this.world.isLoaded(x, g + 20)) return null;
     for (const d of [-18, 16]) if (Math.abs(this.ground(x + d, g - 24, 60) - g) > 9) return null;
@@ -143,13 +147,14 @@ export class Beetles {
     const p = PART[name], s = new Sprite(this.tex[p.tex]);
     s.anchor.set(p.px / p.w, p.py / p.h);
     if (far) s.tint = FAR_TINT;
-    return new RotSprite(s, `beetle:${name}`, this.tex[p.tex], p.px / p.w, p.py / p.h, name === 'wing' ? 96 : 192);
+    return new RotSprite(s, `beetle:${name}`, this.tex[p.tex], p.px / p.w, p.py / p.h, name === 'wing' ? 96 : 192).bleeds(BEETLE_BLOOD);
   }
 
   private spawn(cell: number, viewX: number, viewW: number) {
     const h = (k: number) => hashSeq(this.seed ^ 0x3c0e, cell, k);
     if (h(1) > BEETLE_CHANCE) return;
     const x = Math.round((cell + 0.1 + h(2) * 0.8) * BEETLE_CELL), s = this.world.surfaceHeight(x), y = s - 70 - h(3) * 60;
+    if (this.world.houseAt(x, 60)) return;
     // Nunca aparece a la vista (salvo al empezar la partida): se espera a que ese sitio quede fuera de la pantalla
     if (this.started && x > viewX - 60 && x < viewX + viewW + 60) { this.cells.delete(cell); return; }
     for (const [dx, dy] of [[-80, 0], [80, 0], [-80, 90], [80, 90]]) if (!this.world.isLoaded(x + dx, y + dy)) { this.cells.delete(cell); return; }
@@ -182,6 +187,7 @@ export class Beetles {
   }
 
   private remove(b: Beetle) {
+    for (const r of [b.thorax, b.abdomen, b.head, ...b.legs.flatMap((L) => [L.rUp, L.rLo])]) r.dispose();
     b.view.destroy({ children: true });
     this.list.splice(this.list.indexOf(b), 1);
     this.touchers.splice(this.touchers.indexOf(b.touch), 1);
@@ -214,6 +220,8 @@ export class Beetles {
       // estaban y llegan tarde. Cada cosa vuelve con su muelle
       const air = b.mode === 'fly' || b.mode === 'land', q = BEETLE_OUCH, back = dx * b.m;      // back < 0 = le han dado de frente
       b.hurt = HURT;
+      const cut = bleed([b.thorax, b.abdomen, b.head, ...b.legs.flatMap((L) => [L.rUp, L.rLo])], x, y, dx, dy, 1);
+      this.onBleed?.(cut.x, cut.y, dx, dy);
       b.pushX = dx * force * 2.6; b.pushY = air ? dy * force * 0.8 : 0;
       b.vx *= 0.3;
       if (air) b.vy = this.ground(b.x, b.y, 50) < b.y + 48 ? -30 * q : 55 * q; else { b.bob = -130 * q; b.goV = 0; b.act = HURT + 0.1; }

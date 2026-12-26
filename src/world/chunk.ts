@@ -2,7 +2,7 @@ import { BufferImageSource, Geometry, Mesh, Shader, Texture, UniformGroup } from
 import type { ChunkData } from './gen/generator';
 import { Tile } from './tiles';
 import { CHUNK_SIZE, GEN_STEP, SURFACE_BG_MARGIN, SLAB_ABOVE, BUILDING_STEP } from '../config';
-import { FIELD_SIZE, FIELD_RANGE } from './gen/generator';
+import { FIELD_SIZE, fieldByte } from './gen/field';
 import { TERRAIN_VERTEX, TERRAIN_FRAGMENT, OCC_FRAGMENT } from '../render/shaders/terrain';
 import type { LightMaps } from '../render/lightMaps';
 
@@ -11,7 +11,6 @@ const K = FIELD_SIZE;
 let noBuild: BufferImageSource | null = null;
 const emptyBuild = () => noBuild ??= new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, format: 'rgba8unorm', alphaMode: 'no-premultiply-alpha', scaleMode: 'nearest' });
 
-const enc = (v: number) => Math.max(0, Math.min(255, Math.round(128 + (v / FIELD_RANGE) * 127)));
 
 export class Chunk {
   readonly cx: number;
@@ -100,8 +99,8 @@ export class Chunk {
     // El campo viaja a la GPU como una textura pequeña: rojo = borde, verde = bajo tierra, azul = arena
     const data = new Uint8Array(K * K * 4);
     for (let k = 0; k < K * K; k++) {
-      data[k * 4] = enc(this.field[k]);
-      data[k * 4 + 1] = enc(this.under[k]);
+      data[k * 4] = fieldByte(this.field[k]);
+      data[k * 4 + 1] = fieldByte(this.under[k]);
       data[k * 4 + 2] = Math.round(this.sand[k] * 255);
       data[k * 4 + 3] = Math.round(this.moss[k] * 255);    // alfa = bioma de musgo
     }

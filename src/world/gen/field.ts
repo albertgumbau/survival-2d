@@ -1,4 +1,5 @@
 import { CHUNK_SIZE, GEN_STEP, SMOOTH_PASSES, REMOVE_FLOATING_ROCK, FLOATING_ROCK_MAX_SIZE, FILL_SMALL_HOLES } from '../../config';
+import { clamp } from '../../util/math';
 
 // La rejilla del campo y las pasadas que lo limpian.
 // El terreno es un CAMPO continuo: un número por punto que dice cuántos píxeles hay hasta el borde.
@@ -11,6 +12,8 @@ const SAMPLES = CHUNK_SIZE / S;
 export const FIELD_SIZE = SAMPLES + 1;
 /** Los valores del campo se limitan a ± este valor (en píxeles) al guardarlos */
 export const FIELD_RANGE = 64;
+/** Un valor del campo, guardado en un byte (128 = el borde) */
+export const fieldByte = (v: number) => clamp(Math.round(128 + v / FIELD_RANGE * 127), 0, 255);
 
 // Muestras extra alrededor de cada chunk. Se genera el chunk + este margen,
 // se limpia todo junto y luego se recorta el centro. Así el suavizado y la limpieza
@@ -49,12 +52,6 @@ export function blur(F: Float32Array, tmp: Float32Array, N: number) {
   }
 }
 
-/**
- * Busca grupos de puntos conectados (roca o aire). Un grupo que no toca el borde de la ventana
- * está cerrado del todo:
- *  - roca cerrada (rodeada de aire) = trozo flotante → se borra si es pequeño
- *  - aire cerrado (rodeado de roca) = hueco → se rellena si es pequeño
- */
 const BAD_SPECK = 12;   // trozos sueltos de menos de tantas muestras se quitan (píxeles flotantes)
 
 /** Quita de la formación de los badlands (BG > 0 = dentro) los trozos sueltos diminutos que no tocan el borde */
@@ -92,7 +89,13 @@ export function trimSlivers(F: Float32Array, N: number, where: (k: number) => bo
   for (const k of out) F[k] = S;
 }
 
-/** loose: ¿lo que hay en esa muestra, por encima de la superficie, puede ir suelto? */
+/**
+ * Busca grupos de puntos conectados (roca o aire). Un grupo que no toca el borde de la ventana
+ * está cerrado del todo:
+ *  - roca cerrada (rodeada de aire) = trozo flotante → se borra si es pequeño
+ *  - aire cerrado (rodeado de roca) = hueco → se rellena si es pequeño
+ * loose: ¿lo que hay en esa muestra, por encima de la superficie, puede ir suelto?
+ */
 export function cleanup(F: Float32Array, N: number, hAll: Float32Array, y0: number, loose: (k: number) => boolean) {
   const visited = new Uint8Array(N * N);
   const stack: number[] = [];

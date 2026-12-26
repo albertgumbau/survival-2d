@@ -1,9 +1,10 @@
+import { Blow } from './entities/character/blow';
 import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphics, RenderTexture, Sprite, Texture, TextureSource, UniformGroup, defaultFilterVert } from 'pixi.js';
 import {
-  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, SEED, NEW_SEED_KEY,
+  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE, SEED, NEW_SEED_KEY,
   TERRAIN_PIXEL_SIZE, CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
-  CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
-  PALETTE_COLORS, PUNCH_PUSH, PUNCH_KNOCK, PUNCH_RECOIL, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
+  CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, GOTO_KEY, PLAYER_HEIGHT, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
+  FLASH_BATTERY, FLASH_WEAK, PALETTE_COLORS, PUNCH_COMBO, PUNCH_STEP, PUNCH_KNOCK, PUNCH_RECOIL, STAMINA, HIT_CAMERA, PUNCH_CAMERA, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, GHOUL_SMOKE, DUST_INDOOR_MORE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
 } from './config';
 import { World } from './world/world';
 import { isGround } from './world/tiles';
@@ -12,6 +13,7 @@ import { PlayerLayer } from './render/playerLayer';
 import { SHAFT_FRAGMENT } from './render/shaders/shaft';
 import { Water } from './fx/water';
 import { Heat } from './fx/heat';
+import { Gore, OF } from './fx/gore';
 import { Trail } from './fx/trail';
 import { Palette } from './fx/palette';
 import { Critters } from './entities/critters';
@@ -21,10 +23,16 @@ import { DebugCamera } from './core/camera';
 import { Spring } from './core/spring';
 import { measureScreen } from './core/screen';
 import { Player } from './entities/player';
-import { Character, CHAR_PARTS } from './entities/character';
+import { Tank } from './entities/tank';
+import { Character } from './entities/character';
+import { CHAR_PARTS, Rig } from './entities/character/rig';
 import { Lighting } from './render/lighting';
 import { Dust } from './fx/dust';
+import { Houses } from './entities/houses';
+import { Ghouls } from './entities/ghouls';
 import { SmokeView } from './fx/smokeView';
+import { Bars } from './fx/bars';
+import { breathe, warmShaders } from './render/warmup';
 
 // Todo pixelado, sin suavizado
 TextureSource.defaultOptions.scaleMode = 'nearest';
@@ -42,8 +50,9 @@ async function start() {
     antialias: false,
     roundPixels: true,
     preference: 'webgl',
+    autoStart: false,     // nada se dibuja hasta que está todo
   });
-  document.body.appendChild(app.canvas);
+  const shaders = warmShaders(app.renderer);     // la gráfica los va compilando mientras se carga lo demás
 
   // El terreno se dibuja directamente en pantalla, a resolución real (bordes finos)
   // La semilla puede venir en la dirección (?seed=123). La tecla de nuevo mundo recarga con una aleatoria.
@@ -52,8 +61,9 @@ async function start() {
   const rockTexture = await Assets.load(TERRAIN_TEXTURE);
   const sandTexture = await Assets.load(SAND_TEXTURE);
   const mossTexture = await Assets.load(MOSS_TEXTURE);
-  const [mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture] = await Promise.all([MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE].map((u) => Assets.load(u)));
-  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture);
+  const [mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture] = await Promise.all([MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE].map((u) => Assets.load(u)));
+  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture);
+  await breathe();
   // La luz sale del cielo: para cambiar el cielo (día, noche...) basta con lighting.setSky(arriba, abajo)
   const lighting = new Lighting(SKY_TOP_COLOR, SKY_BOTTOM_COLOR);
   window.addEventListener('keydown', (e) => {
@@ -127,13 +137,19 @@ async function start() {
   const startX = Number(qs.get('x')), startY = Number(qs.get('y'));
   const hasStart = qs.has('x') && Number.isFinite(startX);
   const player = new Player(world, hasStart ? startX : 0, hasStart && qs.has('y') && Number.isFinite(startY) ? startY : world.surfaceHeight(hasStart ? startX : 0));
-  const character = new Character(textures, world);
+  const character = new Character(new Rig(textures), world);
+  camera.x = player.x; camera.y = player.y - 36;
+  await breathe();
   const props = await Props.create(world, seed, lighting);
+  await breathe();
   const critters = await Critters.create(world, seed);
+  await breathe();
   const beetles = await Beetles.create(world, seed);
+  await breathe();
   const dust = new Dust(world);
   const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, ...Object.values(textures), ...props.textures, ...critters.paletteTextures]) : null;
   const water = new Water(world, seed, palette);
+  await breathe();
   // Onda de calor del jetpack (encima de todo, solo mientras se vuela)
   // El personaje va en su propia capa, encima de los demás sprites
   const layers = new SpriteLayers(world);
@@ -142,11 +158,15 @@ async function start() {
   const trail = new Trail(world);
   const heat = new Heat(playerLayer.raw, playerLayer.rect, trail);
   palette?.rebuild(lighting);
+
+  await breathe();
   if (palette) land.filters = [palette.filter];
   const smoke = new SmokeView(dust, layers, playerLayer.raw, playerLayer.rect);
   scene.filters = [water.filter];
   app.stage.addChildAt(smoke.patch.view, app.stage.getChildIndex(scene) + 1);
   app.stage.addChildAt(heat.patch.view, app.stage.getChildIndex(scene) + 2);
+  const bars = new Bars();
+  app.stage.addChildAt(bars.view, app.stage.getChildIndex(heat.patch.view) + 1);
   let jetPow = 0, jetSmokeT = 0;
 
   // ── Capas de sprites, de atrás adelante ──
@@ -161,12 +181,20 @@ async function start() {
   root.addChild(shaftSprite);
   // Luego los sprites, cada capa con su material (misma luz que el terreno). Las de mallas que se doblan van aparte
   root.addChild(layers.root);
+  // Entre los dos, las casas
+  const houses = new Houses(world, seed, layers.makeUniforms({ relief: 1, buried: true }), props);
+  root.addChildAt(houses.view, 1);
   layers.add(props.layers.glow, MATERIALS.glow, { prerender: true });
   layers.add(props.layers.plant, MATERIALS.plant, { prerender: true });
   layers.add(props.layers.matte, MATERIALS.matte, { prerender: true });
   layers.add(props.layers.rock, MATERIALS.rock, { prerender: true });
-  layers.add(critters.container, MATERIALS.critter, { prerender: true, hideOnMap: true });
-  layers.add(beetles.container, MATERIALS.beetle, { prerender: true, hideOnMap: true });
+  const gore = new Gore(world, (x, y) => water.covers(x, y));
+  layers.add(gore.stains, MATERIALS.stain, { prerender: true, hideOnMap: true, behind: true });
+  layers.add(critters.container, MATERIALS.critter, { prerender: true, hideOnMap: true, behind: true });
+  layers.add(beetles.container, MATERIALS.beetle, { prerender: true, hideOnMap: true, behind: true });
+  const ghouls = await Ghouls.create(world, houses);
+  layers.add(ghouls.container, MATERIALS.ghoul, { prerender: true, hideOnMap: true, behind: true, relief: ghouls.relief });
+  layers.add(gore.drops, MATERIALS.drop, { prerender: true, hideOnMap: true, behind: true });
   root.addChild(marker);
 
   // ── Mapa alejado con cámara libre (J) ──
@@ -177,9 +205,27 @@ async function start() {
     mapMode = on;
     teleporting = false;
   };
+  /** P: pide a dónde ir. Vale "x y", solo "x" (a la superficie), "casa" (la más cercana) o el texto entero de arriba a la izquierda, con su semilla */
+  function askWhere() {
+    const text = prompt('¿A dónde vas?   x y   (solo x: a la superficie)   o   casa', `${Math.round(player.x)} ${Math.round(player.y)}`);
+    window.dispatchEvent(new Event('blur'));                  // (mientras está abierto no llega el soltar de las teclas)
+    if (!text) return;
+    const home = /casa/i.test(text) ? houses.nearest(player.x) : null;
+    const tag = (k: string) => { const m = text.match(new RegExp(`${k}\\W*?(-?\\d+)`, 'i')); return m ? Number(m[1]) : undefined; };
+    const n = (text.match(/-?\d+/g) ?? []).map(Number);
+    let to = tag('seed'), x = tag('x'), y = tag('y');
+    if (home) { to = undefined; x = home.x; y = home.y; }
+    if (x === undefined) [to, x, y] = n.length > 2 ? n : [to, ...n];
+    if (x === undefined) return;
+    if (to !== undefined && to > 0 && to !== seed) { location.search = `?seed=${to}&x=${x}${y === undefined ? '' : `&y=${y}`}`; return; }
+    setMap(false);
+    camera.x = x; camera.y = (y ?? world.surfaceHeight(x)) - PLAYER_HEIGHT / 2;
+    teleporting = true;
+  }
   window.addEventListener('keydown', (e) => {
     if (e.code === UNLIT_KEY && !e.repeat) world.shared.uniforms.uUnlit = world.shared.uniforms.uUnlit > 0.5 ? 0 : 1;
     if (e.code === TELEPORT_KEY && !e.repeat && mapMode) teleporting = true;
+    if (e.code === GOTO_KEY && !e.repeat) askWhere();
     if (e.code !== MAP_KEY || e.repeat) return;
     setMap(MAP_HOLD_TO_VIEW ? true : !mapMode);
   });
@@ -191,16 +237,23 @@ async function start() {
 
   // La página no hace nada con el ratón (menú, selección, arrastrar, zoom, autoscroll): solo lo lee el juego
   for (const ev of ['contextmenu', 'selectstart', 'dragstart', 'auxclick'] as const) window.addEventListener(ev, (e) => e.preventDefault());
+  /** Levantándose del suelo: hasta estar de pie no se pega */
+  const rising = () => character.rising || player.scrambling;
+  /** Puñetazo hacia el ratón (si está detrás, se gira) */
+  function punch() {
+    if (rising()) return;
+    const at = { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu };
+    // Quieto se gira entero; corriendo o volando gira solo de cintura para arriba y las piernas siguen a lo suyo
+    const side = !mouse.moved || Math.abs(at.x - player.x) < 2 ? player.facing : Math.sign(at.x - player.x);
+    if (!player.knocked && Math.abs(player.vx) < 30 && player.steering === 0) player.facing = side;
+    // Al que está en el suelo hay que agacharse a darle
+    if (!player.knocked && at.y > player.y - 34 && ghouls.downNear(player.x, player.y)) player.stoop(0.5);
+    character.punch(side);
+  }
   window.addEventListener('mousedown', (e) => {
     e.preventDefault();
-    if (e.button === 0 && !mapMode && !player.knocked) {                     // clic izquierdo: puñetazo (si el ratón está detrás, se gira)
-      const dpr = window.devicePixelRatio || 1;
-      const mx = lastView.x + (e.clientX * dpr) / lastView.ppu;
-      // Quieto se gira entero; corriendo o volando gira solo de cintura para arriba y las piernas siguen a lo suyo
-      const side = Math.abs(mx - player.x) < 2 ? player.facing : Math.sign(mx - player.x);
-      if (Math.abs(player.vx) < 30 && player.steering === 0) player.facing = side;
-      character.punch(side);
-    }
+    { const dpr = window.devicePixelRatio || 1; mouse.x = e.clientX * dpr; mouse.y = e.clientY * dpr; mouse.moved = true; }
+    if (e.button === 0 && !mapMode) punch();         // clic izquierdo: puñetazo
   });
   window.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
   document.body.style.userSelect = 'none';
@@ -229,23 +282,55 @@ async function start() {
   // ── Linterna ──
   // Además de su haz, una luz puntual donde rebota el centro del haz (va la primera: tiene sombra)
   let flashOn = false;
+  const battery = new Tank(FLASH_BATTERY);
+  let flashCut = 0;                         // linterna: cuánto antes del ratón se queda la mancha, porque el haz da en el suelo
   let lampLimp = 0, lampAng = 0;            // linterna: cuánto manda la cabeza en vez del ratón (0-1), y hacia dónde mira ella
   const bounce = { x: 0, y: 0, radius: FLASH_BOUNCE_RADIUS, color: FLASH_COLOR, intensity: 0 };
   lighting.lights.unshift(bounce);
   window.addEventListener('keydown', (e) => {
-    if (e.code === FLASHLIGHT_KEY && !e.repeat) flashOn = !flashOn;
+    if (e.code === FLASHLIGHT_KEY && !e.repeat) flashOn = !flashOn && !battery.empty;
   });
 
   // Al soltar el puñetazo el cuerpo se lanza un poco hacia delante (solo en el suelo)
-  character.onPunch = (dir) => { if (player.onGround && dir * player.vx > -30) player.lunge(dir, PUNCH_PUSH); };
+  // Las piernas empujan detrás del golpe; si hay alguien a un paso, el paso llega justo hasta él
+  character.onPunch = (dir, blow) => {
+    let far = Infinity;
+    for (const g of ghouls.list) if (!g.dead && Math.abs(g.body.y - player.y) < 34) { const d = (g.char.anchor.x - player.x) * dir; if (d > 0 && d < far) far = d; }
+    const push = PUNCH_COMBO[blow].push, need = far < 70 ? Math.max(0, far - 24) * PUNCH_STEP : 0;
+    player.stamina.swing(STAMINA.punch[blow]);
+    if (player.onGround) player.thrust(dir, far < 24 ? push * 0.35 : push + need, 155);
+    else player.thrust(dir, push * 0.3, 90);
+  };
   // El puño choca: el cuerpo retrocede un poco y, si es roca, salta polvo; a las criaturas las lanza
-  character.punchProbe = (x, y, dx, dy) => critters.hitAt(x, y, dx, dy, PUNCH_KNOCK) || beetles.hitAt(x, y, dx, dy, PUNCH_KNOCK);
-  character.onPunchHit = (x, y, dx, _dy, rock) => {
-    player.shove(-dx * PUNCH_RECOIL, 0.8);
+  character.punchProbe = (x, y, dx, dy, power = 1) => {
+    if (vain && player.knocked) return false;
+    power *= player.stamina.power;
+    const force = PUNCH_KNOCK * (power > 1.6 ? 1.5 : 1) * (1 + Math.min(0.6, Math.max(0, Math.abs(player.vx) - 80) / 150));     // (con carrera, más)
+    return ghouls.hitAt(x, y, dx, dy, power) || critters.hitAt(x, y, dx, dy, force) || beetles.hitAt(x, y, dx, dy, force);
+  };
+  // En el suelo sin aliento tampoco le sale; con alguien encima sí, flojo: si no, no se lo quitaría nunca
+  let vain = false;
+  character.onScrap = () => { vain = player.stamina.spent && !player.pinned; player.stamina.swing(STAMINA.scrap); };
+  // Un golpe que te dan: la cámara se va un poco hacia ese lado y vuelve
+  const jolt = { x: new Blow(12, 5), y: new Blow(12, 5) };
+  character.onStruck = (dx, dy, k) => { bars.struck(k); jolt.x.hit(dx * k * HIT_CAMERA); jolt.y.hit(dy * k * HIT_CAMERA * 0.7); };
+  character.bodyAt = (x, y) => ghouls.bodyAt(x, y);
+  character.onPunchHit = (x, y, dx, dy, rock, blow = 0) => {
+    const k = PUNCH_CAMERA * (1 + 0.35 * blow) * (rock ? 0.7 : 1) * player.stamina.power;
+    jolt.x.hit(dx * k); jolt.y.hit(dy * k * 0.7);
+    if (!rock) player.stamina.landed();
+    if (!player.knocked) player.shove(-dx * PUNCH_RECOIL * (0.6 + 0.4 * blow), 0.8);
     if (rock) dust.step(x, y, (dx >= 0 ? -1 : 1) * 160);
   };
+  ghouls.onAsh = (x, y) => dust.wisp(x, y, GHOUL_SMOKE * (houses.indoors ? DUST_INDOOR_MORE : 1));
+  // Sangre: con cada golpe salta; sin golpe, gotea
+  ghouls.onBleed = (x, y, dx, dy, power) => (power > 0 ? gore.burst(x, y, dx, dy, power) : gore.drop(x, y, 0, 0, OF.ghoul, Math.random() < 0.35));
+  character.onBleed = (x, y, dx, dy, power) => gore.burst(x, y, dx, dy, power, OF.player);
+  critters.onBleed = (x, y, dx, dy) => gore.burst(x, y, dx, dy, 0.8, OF.critter);
+  beetles.onBleed = (x, y, dx, dy) => gore.burst(x, y, dx, dy, 0.8, OF.beetle);
   // Cada paso levanta polvo
-  character.onStep = (x, y, vx) => dust.step(x, y, vx, DUST_STEP);
+  ghouls.victim = character;
+  character.onStep = ghouls.onStep = (x, y, vx) => dust.step(x, y, vx, DUST_STEP);
 
   // Y caer de alto, mucho más
   player.onLand = (v) => { if (v > HARD_LAND_VY) dust.land(player.view().x, player.y, Math.min(1, (v - HARD_LAND_VY) / HARD_LAND_RANGE)); };
@@ -285,7 +370,9 @@ async function start() {
     world.setPixelsPerUnit(ppu, zoom);
     world.update(viewX, viewY, viewW, viewH, maxNewChunks);
     world.updateSwamp(viewX, viewW);
+    houses.blockLight(viewX, viewW);
     world.renderOcclusion(app.renderer, viewX, viewY, viewW, viewH);
+    world.maps.renderFlashOcclusion(app.renderer, flashOn && !mapMode && houses.blockFlash(viewX, viewW));
     water.update(frameDt, viewX, viewY, viewW, viewH, viewX + offX / ppu, viewY + offY / ppu, ppu, player.view());
     lastView.x = viewX; lastView.y = viewY; lastView.ppu = ppu;
     // Linterna: va en la frente del personaje, dibujado como esté (de pie, encogido, dando tumbos). Apunta al ratón, y
@@ -302,9 +389,18 @@ async function start() {
       const aim = Math.atan2(my - oy, mx - ox), ang = aim + (turn(aim, lampAng) - aim) * lampLimp;
       // La mancha va sobre el ratón (como mucho, al alcance de la linterna)
       const far = Math.min(Math.hypot(mx - ox, my - oy), FLASH_RANGE);
-      const dist = Math.max(8, far + (FLASH_RANGE * 0.5 - far) * lampLimp);
+      let dist = Math.max(8, far + (FLASH_RANGE * 0.5 - far) * lampLimp);
+      const indoors = houses.indoors;
+      // Al aire libre, con el ratón metido en la tierra o en una casa, la mancha cae donde el haz la toca (suavizado: el suelo tiene bultos)
+      const within = (x: number, y: number) => isGround(world.terrainTile(x, y)) || world.inHouse(x, y);
+      const ground = !indoors && oy < world.surfaceHeight(ox) + 10 && within(ox + Math.cos(ang) * dist, oy + Math.sin(ang) * dist)
+        ? world.raycast(ox, oy, ang, dist) : null;
+      flashCut += ((ground ? Math.max(0, dist - ground.dist - 4) : 0) - flashCut) * (1 - Math.exp(-frameDt / 0.06));
+      if (flashCut < 0.05) flashCut = 0;
+      dist = Math.max(8, dist - flashCut);
       const tx = ox + Math.cos(ang) * dist, ty = oy + Math.sin(ang) * dist;
       world.setFlashlight(true, ox, oy, ang, tx, ty, dist);
+      Object.assign(ghouls.beam, { on: true, x: ox, y: oy, angle: ang, dist });
       // El rebote sale de lo que para el haz si choca antes de llegar al ratón; si no, de la mancha en la pared del fondo
       const hit = world.raycast(ox, oy, ang, dist);
       if (hit) {
@@ -314,8 +410,14 @@ async function start() {
         bounce.x = tx; bounce.y = ty;
         bounce.intensity = FLASH_BOUNCE_LIGHT * 0.6 * (1 - dist / FLASH_RANGE) ** 1.4;
       }
+      // Al aire libre y de día no rebota: apuntando al cielo saldría una luz de la nada (y el sol la taparía igual). Ver flashSoft
+      if (!indoors && world.inHouse(bounce.x, bounce.y)) bounce.intensity = 0;             // (ha entrado en una casa cerrada: no se ve por fuera)
+      const power = Math.min(1, battery.value / FLASH_WEAK);
+      bounce.intensity *= power; world.dimFlashlight(power);
+      if (!indoors) bounce.intensity *= 1 - lighting.day * (1 - Math.max(0, Math.min(1, (bounce.y - world.surfaceHeight(bounce.x)) / 24)));
     } else {
       world.setFlashlight(false);
+      ghouls.beam.on = false;
       bounce.intensity = 0;
     }
     world.applyLighting(lighting, viewX, viewY, viewW, viewH);
@@ -341,24 +443,35 @@ async function start() {
         app.renderer.render({ container: terrainHolder, target: terrainRT, clear: true, clearColor: [0, 0, 0, 0] });
       }
     }
+    houses.draw(app.renderer, viewX, viewY, viewW, zoom, lowRes.width, lowRes.height);
+    const front = layers.front = houses.front;               // va por delante de los bichos y del personaje
     layers.update(app.renderer, viewX, viewY, zoom, lowRes.width, lowRes.height, mapMode);
     app.renderer.render({ container: root, target: lowRes, clear: true, clearColor: [0, 0, 0, 0] });
     // Onda de calor: la vista (anclada a los píxeles del mundo) y la silueta del personaje (que no se deforma)
+    playerLayer.cover = { textures: [front, ghouls.drawGrip(app.renderer, viewX, viewY, lowRes.width, lowRes.height)], x: viewX, y: viewY };
     playerLayer.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, character.anchor, !mapMode);
-    smoke.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, !mapMode);
+    smoke.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, !mapMode, houses.opened);
     heat.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu);
+    bars.draw(viewX + offX / ppu, viewY + offY / ppu, ppu, app.renderer.width, app.renderer.height, !mapMode);
   }
 
-  // Carga todo lo que se ve de golpe antes de empezar, para que no salga a trozos. El humo y el chorro del jetpack se pintan un
+  // Todo lo que se ve se carga antes de empezar, para que no salga a trozos. El humo y el chorro del jetpack se pintan un
   // instante en una esquina: así sus shaders se compilan ahora y no dan un parón la primera vez que salen
+  await world.preload(Math.floor(camera.x - size.gameW / 2), Math.floor(camera.y - size.gameH / 2), size.gameW, size.gameH, breathe);
+  await houses.preload(camera.x - size.gameW / 2, size.gameW);
+  if (houses.blocked(player)) { player.teleport(player.x, player.y - PLAYER_HEIGHT / 2); character.teleport(player.view()); }     // (empieza donde hay una pared)
+  await shaders;
   draw(Infinity);
   for (const p of [smoke.patch, heat.patch]) p.place(app.renderer, 0, 0, 8, 8);
   app.render();
+  document.getElementById('loading')?.remove();
+  document.body.appendChild(app.canvas);
 
   const camX = new Spring(camera.x), camY = new Spring(camera.y);          // dónde está la cámara siguiendo al personaje (sin el ratón)
-  /** T en el mapa: en cuanto está cargado lo de alrededor de la marca, el personaje aparece ahí y se vuelve a la vista normal */
+  /** T en el mapa, o P: en cuanto está cargado lo de alrededor de la marca, el personaje aparece ahí y se vuelve a la vista normal */
   function teleport() {
     for (const [dx, dy] of [[-200, -200], [200, -200], [0, 0], [-200, 200], [200, 200]]) if (!world.isLoaded(camera.x + dx, camera.y + dy)) return;
+    if (!houses.loaded(camera.x, 200)) return;
     const res = player.teleport(camera.x, camera.y);
     if (typeof res === 'object') { camera.x = res.x; camera.y = res.y; return; }   // en el aire y sin suelo a la vista: la vista baja a buscarlo
     teleporting = false;
@@ -370,13 +483,22 @@ async function start() {
   function tick(dt: number) {
     frameDt = dt;
     if (teleporting) teleport();
-    player.update(dt, !mapMode);
+    battery.update(dt, flashOn && !mapMode);
+    if (battery.empty) flashOn = false;
     character.lookAt = mouse.moved && !mapMode ? { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu } : null;
+    if (rising()) character.scrap.quit();
+    if (!mapMode && character.queued) punch();      // (el que espera sale hacia donde apunte el ratón al salir)
+    player.update(dt, !mapMode && !teleporting);
+    character.tempo = player.stamina.tempo; character.weary = player.stamina.spent;
     character.update(dt, player.view());
     player.feelBody(character.flesh.com, character.flesh.twist);
     if (character.ragdolling) player.followBody(character.bodyX, character.bodyY, character.bodyCalm);
     if (character.standFace !== null) player.facing = character.standFace;
     player.waitBody(character.getupLeft);
+    {
+      const v = player.view(), deep = (v.y - 40 - world.surfaceHeight(v.x)) / 60;      // (bajo tierra, en una casa o de noche)
+      bars.update(dt, player.stamina, player.fuel.value, battery.value, v.x, v.y, Math.max(houses.indoors ? 1 : 0, 1 - lighting.day, Math.min(1, deep)));
+    }
     // Jetpack: el chorro (cono de calor) va de la boquilla hasta el suelo; donde lo toca, levanta humo a los lados
     {
       jetPow += ((player.jetting ? 1 : 0) - jetPow) * (1 - Math.exp(-dt * (player.jetting ? 10 : 5)));
@@ -398,6 +520,9 @@ async function start() {
         dust.step(gx + side * spread * Math.random(), gy, -side * 160, (0.3 + 0.7 * (1 - len / JET_HEAT_REACH)) * jetPow);   // hacia fuera del chorro, y más cuanto más cerca del suelo
       }
     }
+    { const w = size.gameW * (mapMode ? MAP_ZOOM : 1); houses.update(dt, player, camera.x - w / 2, w); }
+    ghouls.update(dt, player);
+    gore.update(dt, { x: camera.x - size.gameW / 2 - 16, y: camera.y - size.gameH / 2 - 16, w: size.gameW + 32, h: size.gameH + 32 });
     dust.update(dt, [...critters.touchers, ...beetles.touchers], player.view());
     world.updateFootprints(dt, character.feet(player.onGround && !player.knocked));
     props.animate(dt, player.view(), [...critters.touchers, ...beetles.touchers]);
@@ -412,7 +537,7 @@ async function start() {
     }
     if (mapMode) {
       camera.update(dt, mapMode ? MAP_ZOOM : 1);
-    } else {
+    } else if (!teleporting) {                                   // (yendo a otro sitio, la vista espera allí a que cargue)
       // Mirar alrededor: el ratón respecto al centro de la pantalla (-1..1), con zona muerta y curva suave
       let gx = 0, gy = 0;
       if (mouse.moved && !mapMode) {
@@ -426,18 +551,21 @@ async function start() {
       const lk = 1 - Math.exp(-CAMERA_LOOK_SMOOTH * dt);
       look.x += (gx - look.x) * lk;
       look.y += (gy - look.y) * lk;
-      camera.x = camX.value + look.x;
-      camera.y = camY.value + look.y;
+      jolt.x.step(dt, 0); jolt.y.step(dt, 0);
+      camera.x = camX.value + look.x + jolt.x.value;
+      camera.y = camY.value + look.y + jolt.y.value;
     }
-    draw(mapMode ? MAP_CHUNKS_PER_FRAME : CHUNKS_PER_FRAME);
+    draw(mapMode || teleporting ? MAP_CHUNKS_PER_FRAME : CHUNKS_PER_FRAME);
   }
   app.ticker.add((ticker) => tick(ticker.deltaMS / 1000));
+  app.start();
 
   // Solo en desarrollo: acceso desde la consola para depurar (no va en el juego final)
   if (import.meta.env.DEV) {
-    const g = { app, world, player, character, tick, water, props, critters, beetles, camera, draw, lowRes, dust, trail };
+    const g = { app, world, player, character, tick, water, props, critters, beetles, ghouls, gore, camera, draw, lowRes, dust, trail, houses, lighting, ppu: () => lastView.ppu };
     (window as any).__game = g;
     import('./dev/animProbe').then((m) => m.installAnimProbe(g));
+    import('./dev/lightProbe').then((m) => m.installLightProbe(g));
   }
 }
 

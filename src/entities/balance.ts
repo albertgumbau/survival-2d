@@ -1,6 +1,6 @@
 import { FEEL_BASE, FEEL_STIFF, FEEL_DAMP, FEEL_MUSCLE, FEEL_AIR_STIFF, FEEL_AIR_DAMP, FEEL_JET_STIFF, FEEL_JET_DAMP, FEEL_LOSE, FEEL_FIGHT, GRAVITY } from '../config';
+import { clamp } from '../util/math';
 
-const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 
 /**
  * El equilibrio: el cuerpo entero es un péndulo invertido, con el peso arriba y los pies abajo. angle = inclinación

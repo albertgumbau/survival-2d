@@ -1,6 +1,7 @@
 import { Noise } from '../noise';
 import { Mountains } from './mountains';
-import { hashSeq, clamp01 } from '../../util/random';
+import { hashSeq } from '../../util/random';
+import { clamp01 } from '../../util/math';
 import {
   SURFACE_LEVEL, SURFACE_AMPLITUDE, SURFACE_FREQUENCY, POOL_CELL, POOL_CHANCE, POOL_WIDTH, POOL_DEPTH, POOL_FLATNESS,
   SWAMP_FREQUENCY, GRASS_WATER_REACH, SWAMP_AMOUNT, SWAMP_FLATTEN, SWAMP_DROP, SWAMP_LAKE_CHANCE, SWAMP_LAKE_WIDTH,
@@ -88,7 +89,7 @@ export class Surface {
         if (hi - lo < best) { best = hi - lo; center = cx; }
       }
       const dry = this.mountains.weight(center - half - 40) === 0 && this.mountains.weight(center + half + 40) === 0;
-      if (dry && best <= POOL_FLATNESS * (lake ? 2.5 : 1)) {
+      if (dry && !this.dry?.(center - half - 60, center + half + 60) && best <= POOL_FLATNESS * (lake ? 2.5 : 1)) {
         // El agua llega hasta el borde más bajo de los dos (así no se sale por ningún lado)
         let lipL = Infinity, lipR = Infinity;
         for (let dx = half * 0.8; dx <= half + 16; dx += 2) {
@@ -133,6 +134,9 @@ export class Surface {
     this.memoX[k] = x; this.memoH[k] = h;
     return h;
   }
+
+  /** Lo pone el generador: donde hay una casa no hay cubetas (ver HouseSites) */
+  dry: ((x0: number, x1: number) => boolean) | null = null;
 
   /** Lo pone el generador: allana el terreno bajo los edificios (ver Buildings.grade) */
   grade: ((x: number, h: number) => number) | null = null;

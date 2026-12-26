@@ -1,10 +1,14 @@
+import { bleed } from './blood';
 import { Assets, Container, Sprite, Texture } from 'pixi.js';
 import { World } from '../world/world';
+import { HOUSE_DEPTH } from '../world/gen/houses';
 import { isGround } from '../world/tiles';
 import { RotSprite, prepare } from '../render/rotsprite';
-import { BodyState } from './character';
+import { hash3 } from '../util/random';
+import { clamp, smooth01 } from '../util/math';
+import type { BodyState } from './character/bodyState';
 import { Toucher } from './props';
-import {
+import { CRITTER_BLOOD,
   CRITTER_CELL, CRITTER_CHANCE, CRITTER_SPEED, CRITTER_FLEE_SPEED, CRITTER_FLEE_DIST, CRITTER_GRAVITY, CRITTER_BOUNCE, CRITTER_ROLL_DRAG, CRITTER_HIT_LIFT,
   CRITTER_CEILING_DROP, CRITTER_MAX, CRITTER_CAVE_DEPTH, CRITTER_CEILING_SPAWN, CRITTER_PUSH, CRITTER_BALL_TIME, CRITTER_FEET_COLOR, CRITTER_PLATE_ARCH,
 } from '../config';
@@ -58,14 +62,6 @@ interface Critter {
   curl: number; air: number; still: number; wait: number; from: number;          // lo enrollada que está (0..1), s que lleva en el aire, s que lleva quieta, s que espera, giro al abrirse
 }
 
-function hash(a: number, b: number, c: number): number {
-  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35) ^ Math.imul(c + 0x1b873593, 0x27d4eb2d);
-  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
-  h ^= h >>> 13;
-  return (h >>> 0) / 4294967296;
-}
-const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-const smooth = (v: number) => { v = clamp(v, 0, 1); return v * v * (3 - 2 * v); };
 const wrap = (a: number) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2;
 /** Redondea sin dudar entre dos píxeles: solo cambia si se ha apartado de verdad */
 const hold = (cur: number, v: number) => (Math.abs(v - cur) > 0.65 ? Math.round(v) : cur);
@@ -97,6 +93,8 @@ export class Critters {
   /** Las criaturas, tal como las notan los props */
   readonly touchers: Toucher[] = [];
   private list: Critter[] = [];
+  /** Un golpe le ha hecho sangre: en (x, y), hacia (dx, dy) */
+  onBleed: ((x: number, y: number, dx: number, dy: number) => void) | null = null;
   private cells = new Set<string>();
   private time = 0;
 
@@ -111,11 +109,12 @@ export class Critters {
     PLATES.forEach((p, i) => prepare(`critter:${i}`, tex[p.tex], p.px / p.w, p.py / p.h));
     // Los 64 colores del juego salieron contando con los dibujos antiguos: se siguen usando para eso, y solo para eso
     const old: Texture[] = [];
-    for (const n of ['head', 'body', 'butt']) old.push(await Assets.load<Texture>(`./assets/critters/cochineal_${n}.png`));
+    for (const n of ['head', 'body', 'butt']) old.push(await Assets.load<Texture>(`./assets/palette/old_cochineal_${n}.png`));
     return new Critters(world, seed, tex, old);
   }
 
-  private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)); }
+  /** Las casas, macizas enteras para ellos: no entran por sus huecos */
+  private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)) || this.world.inHouse(x, y); }
 
   // ── El contorno de la roca ──
 
@@ -217,13 +216,13 @@ export class Critters {
   /** Intenta poner una cochinilla en la celda (si toca por el hash y hay una superficie donde agarrarse) */
   private spawn(cx: number, cy: number) {
     const key = `${cx},${cy}`;
-    if (hash(this.seed, cx, cy) > CRITTER_CHANCE) return;
+    if (hash3(this.seed, cx, cy) > CRITTER_CHANCE) return;
     // La mayoría en el techo; el resto en el suelo
-    const ceiling = hash(this.seed, cx * 11 + 3, cy * 17 + 5) < CRITTER_CEILING_SPAWN, step = ceiling ? -1 : 1;
-    const dir = hash(this.seed, cx + 5, cy) < 0.5 ? -1 : 1;
+    const ceiling = hash3(this.seed, cx * 11 + 3, cy * 17 + 5) < CRITTER_CEILING_SPAWN, step = ceiling ? -1 : 1;
+    const dir = hash3(this.seed, cx + 5, cy) < 0.5 ? -1 : 1;
     for (let a = 0; a < 24; a++) {
-      const x = (cx + hash(this.seed + a, cx, cy * 3 + 1)) * CRITTER_CELL;
-      let y = (cy + hash(this.seed + a, cx * 7 + 2, cy)) * CRITTER_CELL;
+      const x = (cx + hash3(this.seed + a, cx, cy * 3 + 1)) * CRITTER_CELL;
+      let y = (cy + hash3(this.seed + a, cx * 7 + 2, cy)) * CRITTER_CELL;
       if (this.solid(x, y)) continue;
       // Desde un hueco de aire, hacia arriba hasta el techo (o hacia abajo hasta el suelo)
       let d = 0;
@@ -232,13 +231,14 @@ export class Critters {
       y += step * d;
       // Solo en cuevas: bajo la superficie
       if (y < this.world.surfaceHeight(x) + CRITTER_CAVE_DEPTH) continue;
+      if (this.world.houseAt(x) && y < this.world.surfaceHeight(x) + HOUSE_DEPTH) continue;      // en el sótano de una casa, no
       const path = this.lay(this.edge(x, y, 0, -step), dir);
       if (!path) continue;
       const c = this.make(key, path, dir);
       // Tiene que haber quedado de verdad en un techo (o en un suelo): si es una pared, se prueba otro sitio
       const n = this.rest(c, 0, 12);
       if (ceiling ? n.ny < 0.5 : n.ny > -0.5) { c.view.destroy({ children: true }); continue; }
-      c.think = 1 + hash(this.seed, cx, cy + 9) * 3;
+      c.think = 1 + hash3(this.seed, cx, cy + 9) * 3;
       this.container.addChild(c.view);
       this.list.push(c);
       this.touchers.push(c.touch);
@@ -258,7 +258,7 @@ export class Critters {
     const piece = (i: number) => {
       const p = PLATES[i], sprite = new Sprite(this.tex[p.tex]);
       sprite.anchor.set(p.px / p.w, p.py / p.h);
-      return { sprite, rot: new RotSprite(sprite, `critter:${i}`, this.tex[p.tex], p.px / p.w, p.py / p.h), dx: 1e6, dy: 1e6 };
+      return { sprite, rot: new RotSprite(sprite, `critter:${i}`, this.tex[p.tex], p.px / p.w, p.py / p.h).bleeds(CRITTER_BLOOD), dx: 1e6, dy: 1e6 };
     };
     const plates = PLATES.map((_, i): Plate => ({ ...piece(i), s: 0, x: 0, y: 0, a: 0, rx: 0, ry: 0 }));
     const unders = UNDER.map(piece);
@@ -279,11 +279,12 @@ export class Critters {
     };
   }
 
+  /** (su celda no se olvida aquí, sino cuando queda lejos: si no, al momento nacería otra en el sitio de siempre, a la vista) */
   private remove(c: Critter) {
+    for (const p of c.plates) p.rot.dispose();
     c.view.destroy({ children: true });
     this.list.splice(this.list.indexOf(c), 1);
     this.touchers.splice(this.touchers.indexOf(c.touch), 1);
-    this.cells.delete(c.key);
   }
 
   // ── Hacerse bola ──
@@ -294,6 +295,8 @@ export class Critters {
       const hit = c.mode === 'crawl' ? c.touch.parts.some((s) => Math.hypot(s.x - x, s.y - y) < s.r + 4) : Math.hypot(c.x - x, c.y - y) < R + 5;
       if (!hit) continue;
       this.toBall(c, dx * force * 1.5, dy * force * 0.5 - CRITTER_HIT_LIFT);
+      const q = bleed(c.plates.map((p) => p.rot), x, y, dx, dy, 1);
+      this.onBleed?.(q.x, q.y, dx, dy);
       return true;
     }
     return false;
@@ -403,7 +406,7 @@ export class Critters {
       }
     }
     for (const c of [...this.list]) {
-      if (Math.abs(c.x - (viewX + viewW / 2)) > viewW * 1.6 || Math.abs(c.y - (viewY + viewH / 2)) > viewH * 1.6 || !this.world.isLoaded(c.x, c.y)) this.remove(c);
+      if (Math.abs(c.x - (viewX + viewW / 2)) > viewW * 1.6 || Math.abs(c.y - (viewY + viewH / 2)) > viewH * 1.6) this.remove(c);
     }
     for (const k of [...this.cells]) {
       const [cx, cy] = k.split(',').map(Number);
@@ -414,6 +417,7 @@ export class Critters {
 
     const pcx = p.x, pcy = p.y - 35;
     for (const c of this.list) {
+      if (!this.world.isLoaded(c.x, c.y)) continue;            // su trozo de mundo no está: se queda como está hasta que vuelva
       let near = Infinity;
       for (const s of c.touch.parts) near = Math.min(near, Math.hypot(Math.max(0, Math.abs(s.x - pcx) - 7), Math.max(0, Math.abs(s.y - pcy) - 35)));
       // Solo corriendo se las patea; andando o agachado se pasa sin tocarlas (la bola sí se empuja andando)
@@ -441,7 +445,7 @@ export class Critters {
         const want = -m.ny * (m.x - pcx) + m.nx * (m.y - pcy) >= 0 ? 1 : -1;
         if (want !== c.dir) this.flip(c);
         // En el techo, del susto a veces se suelta
-        if (m.ny > 0.6 && hash(this.seed, Math.floor(this.time * 3), 3) < CRITTER_CEILING_DROP) { this.toBall(c, 0, 20); return; }
+        if (m.ny > 0.6 && hash3(this.seed, Math.floor(this.time * 3), 3) < CRITTER_CEILING_DROP) { this.toBall(c, 0, 20); return; }
       }
       c.flee = 1.5;
     }
@@ -475,11 +479,11 @@ export class Critters {
     const flat = c.mode !== 'ball';
     // Al abrirse, primero se pone derecha y luego se estira
     const u = c.mode === 'open' ? c.t / OPEN : 0;
-    const shut = c.mode === 'ball' ? smooth(c.curl) : c.mode === 'open' ? 1 - smooth((u - 0.4) / 0.6) : 0;
+    const shut = c.mode === 'ball' ? smooth01(c.curl) : c.mode === 'open' ? 1 - smooth01((u - 0.4) / 0.6) : 0;
     const mid = flat ? this.rest(c, 0, 6) : null, up = mid ? Math.atan2(mid.nx, -mid.ny) : 0;
     if (c.mode === 'open') {
-      c.turn = up + (c.from - up) * (1 - smooth(u / 0.5));
-      const k = smooth(u * 2);
+      c.turn = up + (c.from - up) * (1 - smooth01(u / 0.5));
+      const k = smooth01(u * 2);
       c.x += (mid!.x + mid!.nx * R - c.x) * k; c.y += (mid!.y + mid!.ny * R - c.y) * k;
     } else if (c.mode === 'crawl') { c.x = mid!.x + mid!.nx * 7; c.y = mid!.y + mid!.ny * 7; }
 

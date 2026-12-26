@@ -30,3 +30,23 @@ export class Spring {
     this.vel = 0;
   }
 }
+
+/** Un golpe: se aparta de un tirón y vuelve despacio, sin rebotar (lo que rebota parece de goma) */
+export class Jolt {
+  value = 0;
+  private load = 0;
+
+  /** fall = lo que tarda en irse; rise = lo que tarda en llegar (s) */
+  constructor(private fall = 0.25, private rise = 0.022) {}
+
+  /** a = hasta dónde lo aparta. Golpes seguidos se suman solo en parte */
+  hit(a: number) { this.load = this.load * a > 0 ? Math.sign(a) * (Math.max(Math.abs(a), Math.abs(this.load)) + 0.35 * Math.min(Math.abs(a), Math.abs(this.load))) : this.load * 0.3 + a; }
+
+  step(dt: number) {
+    this.load *= Math.exp(-dt / this.fall);
+    this.value += (this.load * 1.15 - this.value) * (1 - Math.exp(-dt / this.rise));
+    return this.value;
+  }
+
+  reset() { this.value = this.load = 0; }
+}

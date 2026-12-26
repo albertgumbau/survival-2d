@@ -26,6 +26,14 @@ export function hash01(a: number, b: number): number {
   return (h >>> 0) / 4294967296;
 }
 
+/** Hash entero de tres números → 0..1 */
+export function hash3(a: number, b: number, c: number): number {
+  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35) ^ Math.imul(c + 0x1b873593, 0x27d4eb2d);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+
 /** Hash de una secuencia (semilla, celda, k) → 0..1. El de las cubetas de agua */
 export function hashSeq(seed: number, c: number, k: number): number {
   let h = Math.imul(seed ^ 0x51ed27, 0x85ebca6b) ^ Math.imul(c * 31 + k, 0xc2b2ae35);
@@ -48,4 +56,5 @@ export function gpuNoise(x: number, y: number): number {
   return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
 }
 
-export const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+/** Al azar de verdad (cada vez sale otra cosa), entre a y b */
+export const rnd = (a: number, b: number) => a + Math.random() * (b - a);

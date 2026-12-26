@@ -26,8 +26,13 @@ export class Caves {
   private regions = new Map<number, Cave[]>();
   private mountains = new Map<number, Cave[]>();
 
-  /** taken: ¿hay una montaña o algo construido en la columna x? (ahí no se abren bocas) */
-  constructor(private seed: number, private s: Surface, private taken: (x: number) => boolean) {}
+  /** taken: ¿hay una montaña o algo construido en la columna x? (ahí no se abren bocas). sink: lo que baja una cueva para pasar por debajo de una casa */
+  constructor(private seed: number, private s: Surface, private taken: (x: number) => boolean, private sink: (x: number, top: number) => number) {}
+
+  private cave(nodes: number[], floor?: number): Cave {
+    for (let k = 0; k < nodes.length; k += 4) nodes[k + 1] += this.sink(nodes[k], nodes[k + 1] - nodes[k + 3] - MARGIN);
+    return makeCave(nodes, floor);
+  }
 
   /** Vacía en A (rejilla N x N desde x0, y0) las cuevas que la tocan: guarda lo lejos que está cada muestra de la cueva */
   carve(A: Float32Array, x0: number, y0: number) {
@@ -76,7 +81,7 @@ export class Caves {
       const nodes: number[] = [];
       this.link(nodes, ax, ay, bx, by, rng, r, wobble, false);
       this.dive(nodes, mouth);
-      caves!.push(makeCave(nodes));
+      caves!.push(this.cave(nodes));
     };
     // Puerta de una sala hacia x: un paso llano por ese lado. Lo que baja, baja desde ahí: por el centro se comería el suelo
     const door = (r: Room, x: number) => {
@@ -87,7 +92,7 @@ export class Caves {
     const room = (r: Room) => {
       const nodes = [r.x, r.floor - r.ry * 0.7, r.rx, r.ry];
       for (let i = 0; i < 4; i++) nodes.push(r.x + (rng() - 0.5) * 1.3 * r.rx, r.floor - r.ry * (0.7 + rng() * 0.6), r.rx * (0.35 + rng() * 0.3), r.ry * (0.6 + rng() * 0.5));
-      caves!.push(makeCave(nodes, r.floor));
+      caves!.push(this.cave(nodes, r.floor));
     };
     m.rooms.forEach((r, k) => {
       room(r);
@@ -120,6 +125,8 @@ export class Caves {
       }
       if (to) tunnel(door(low, to.x), low.floor - mid, to.x, to.y, R[0], SHAFT_WOBBLE);
     }
+    // Las rampas de las salas sin salida (las últimas: así no cambia nada de lo demás)
+    for (const b of m.exits) tunnel(b.from.x + b.dir * b.from.rx, b.from.floor - mid, b.x + b.dir * 34, b.floor - b.rise * 34 - mid, R[0], TUNNEL_WOBBLE * 0.4, b);
     return caves;
   }
 
@@ -200,7 +207,7 @@ export class Caves {
         const px = n.x + (rng() - 0.5) * 400;
         if (!this.taken(px)) this.link(nodes, n.x, n.y, px, this.s.naturalHeightF(px) - 10, rng, SHAFT_RADIUS * (0.9 + rng() * 0.3), SHAFT_WOBBLE);
       }
-      caves.push(makeCave(nodes));
+      caves.push(this.cave(nodes));
     }
     this.regions.set(key, caves);
     return caves;

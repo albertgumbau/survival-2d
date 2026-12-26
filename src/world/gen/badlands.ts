@@ -1,5 +1,6 @@
 import { mulberry32, hashInt } from '../../util/random';
 import { Surface } from './surface';
+import type { Ruins } from './ruins';
 import { BADLANDS_HEIGHT, CHUNK_SIZE, GEN_STEP, MOUNTAIN_FORM_HEIGHT } from '../../config';
 
 // Formaciones de los badlands (fondo; también salen, en pizarra, en los sitios suaves de las montañas): pilares (butte, columna, tocón) unidos por aletas con arcos, como en Arches.
@@ -23,10 +24,13 @@ export class Badlands {
   private badBases = new Map<number, number>();
   private badPillars = new Map<number, BadPillar | null>();
 
-  constructor(private seed: number, private s: Surface) {}
+  constructor(private seed: number, private s: Surface, private ruins: Ruins) {}
 
   /** ¿Puede haber roca de una formación en la columna x? */
   at(x: number): boolean { return this.s.badlandsAt(x) > 0.3 || this.s.mountains.formAt(x, 100); }
+
+  /** Lo mismo, contando las ruinas: también son pared de fondo, con sus huecos y sus haces */
+  wallAt(x: number): boolean { return this.at(x) || this.ruins.over(x) !== null; }
 
   /** Suelo de las formaciones: la superficie suavizada (no siguen cada bache) */
   private badBase(x: number): number {
@@ -133,7 +137,8 @@ export class Badlands {
     const x = i * GEN_STEP, h = this.s.surfaceHeightF(x), top = Math.floor((h - BADLANDS_HEIGHT * 1.5) / GEN_STEP);
     const solid = new Uint8Array(Math.max(1, Math.ceil(h / GEN_STEP) - top));
     // (con 2 px de más: una cubierta con un agujero de un píxel sigue siendo un techo)
-    if (this.at(x)) for (let j = 0; j < solid.length; j++) solid[j] = this.badForm(x, (top + j) * GEN_STEP) > -2 ? 1 : 0;
+    const bad = this.at(x);
+    if (bad || this.ruins.over(x)) for (let j = 0; j < solid.length; j++) solid[j] = (bad ? this.badForm(x, (top + j) * GEN_STEP) : this.ruins.form(x, (top + j) * GEN_STEP)) > -2 ? 1 : 0;
     if (this.holeCols.size > 4000) this.holeCols.clear();
     this.holeCols.set(i, c = { top, solid });
     return c;
@@ -176,7 +181,7 @@ export class Badlands {
         if (g[k] !== 0) continue;
         push(k);
         const cells = flood();
-        if (cells.length < HOLE_MIN) continue;                     // un poro de la roca no deja pasar un haz
+        if (cells.length < (this.ruins.over((i0 + cells[0] % w) * GEN_STEP) ? HOLE_MIN / 3 : HOLE_MIN)) continue;                     // un poro de la roca no deja pasar un haz
         // Una celda más por cada lado: que llegue hasta la misma roca
         for (const c of cells) for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) holes.add(id(i0 + c % w + di, top + Math.floor(c / w) + dj));
       }
