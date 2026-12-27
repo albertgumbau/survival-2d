@@ -9,7 +9,7 @@ const LOW = 40;                   // lo más bajo por donde se cabe (a gatas)
 const WALK = 14;                  // lo que cambia el suelo de una columna a otra sin dejar de ser andar
 const THROUGH = 104;              // ...y a través de un suelo fino, que no hay que esquivar nada: de abajo al piso, de un tirón
 const JUMP_UP = 56, JUMP_FAR = 13; // lo más alto que se salta, y lo más lejos (columnas)
-const DEN = 150, CRAMPED = 60;    // suelo seguido y de pie que se prefiere donde duerme, y con menos de cuánto no podría moverse (px)
+const DEN = 260, CRAMPED = 100;   // suelo seguido y de pie que se prefiere donde duerme, y con menos de cuánto no podría moverse (px)
 const HIDDEN = 130;               // lo lejos que duerme de cualquier entrada, por dentro (px)
 const FAR = Infinity;
 
@@ -34,15 +34,10 @@ export class Nav {
   private cut = new Set<number>();
   private cost: Float32Array = new Float32Array(0);
 
-  /** later = se hace a ratos (build), en vez de ahora mismo */
-  constructor(private im: HouseData, later = false) { if (!later) for (const _ of this.build()); }
-
-  *build(): Generator<void> {
-    const { im } = this;
+  constructor(private im: HouseData) {
     const n = Math.floor(im.w / STEP), air = (x: number, y: number) => x >= 0 && x < im.w && (im.tiles[y * im.w + x] & 1) === 1;      // (hueco o suelo fino)
-    const deep = yield* this.depth();
+    const deep = this.depth();
     for (let c = 0; c < n; c++) {
-      if (c % 8 === 7) yield;
       const col: Spot[] = this.cols[c] = [], x = c * STEP;
       let top = -1;
       const add = (y: number, thin: boolean) => { if (y - top >= LOW) col.push(this.spots[this.spots.length] = { id: this.spots.length, thin, c, x, y, top, deep: deep(x, y - 20), to: [] }); };
@@ -54,10 +49,9 @@ export class Nav {
         top = -1;
       }
     }
-    for (const s of this.spots) { this.link(s); if (s.id % 64 === 63) yield; }
+    for (const s of this.spots) this.link(s);
     this.from = this.spots.map(() => []);
-    for (const s of this.spots) { for (const e of s.to) this.from[e.id].push({ id: s.id, cost: e.cost }); if (s.id % 128 === 127) yield; }
-    yield;
+    for (const s of this.spots) for (const e of s.to) this.from[e.id].push({ id: s.id, cost: e.cost });
     if (!this.spots.length) return;
     const inside = this.spots.reduce((a, b) => (b.deep > a.deep ? b : a)), got = new Set([inside.id]);
     for (const id of got) for (const e of this.spots[id].to) got.add(e.id);
@@ -65,16 +59,14 @@ export class Nav {
   }
 
   /** Lo que hay desde cada hueco hasta la calle, sin atravesar paredes (a cuadros de STEP) */
-  private *depth(): Generator<void, (x: number, y: number) => number> {
+  private depth(): (x: number, y: number) => number {
     const { im } = this, w = Math.floor(im.w / STEP), h = Math.floor(im.h / STEP), d = new Float32Array(w * h).fill(FAR), queue: number[] = [];
     const tile = (c: number, r: number) => im.tiles[r * STEP * im.w + c * STEP];
     const outside = (c: number, r: number) => c < 0 || r < 0 || c >= w || tile(c, r) === 0 && r * STEP < im.gs[Math.min(im.gs.length - 1, c * STEP)] - im.oy - 2;
     for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
-      if (c === 0 && r % 16 === 15) yield;
       if (tile(c, r) === 1 && (outside(c - 1, r) || outside(c + 1, r) || outside(c, r - 1))) { d[r * w + c] = 0; queue.push(r * w + c); }
     }
     for (let q = 0; q < queue.length; q++) {
-      if (q % 4096 === 4095) yield;
       const i = queue[q], c = i % w, r = i / w | 0;
       for (const [a, b] of [[c - 1, r], [c + 1, r], [c, r - 1], [c, r + 1]]) {
         if (a < 0 || b < 0 || a >= w || b >= h || d[b * w + a] !== FAR || tile(a, b) !== 1) continue;
@@ -141,6 +133,18 @@ export class Nav {
     return Math.abs(b.y - y) <= WALK;
   }
 
+  /** Los sitios de su mismo suelo, del más cercano al más lejano (hasta ahí, px): donde se corta, no sigue */
+  *level(a: Spot, far: number): Generator<Spot> {
+    const end = [a, a] as (Spot | null)[];
+    yield a;
+    for (let k = 1; k * STEP <= far; k++) for (const i of [0, 1]) {
+      const s = end[i];
+      if (!s) continue;
+      const t = end[i] = this.cols[s.c + (i ? 1 : -1)]?.find((o) => Math.abs(o.y - s.y) <= WALK) ?? null;
+      if (t) yield t;
+    }
+  }
+
   /** Prepara el camino hacia un sitio desde todos los demás (se guarda hasta que cambia) */
   aim(goal: Spot) {
     if (goal.id === this.goal) return;
@@ -179,12 +183,6 @@ export class Nav {
     return best;
   }
 
-  /** Un sitio de por ahí para dar vueltas, en el mismo suelo y sin acercarse a la puerta */
-  around(s: Spot, r: number): Spot {
-    const near = this.spots.filter((o) => Math.abs(o.x - s.x) < r && Math.abs(o.y - s.y) < 16 && o.deep >= Math.min(s.deep, this.edge));
-    return near[Math.random() * near.length | 0] ?? s;
-  }
-
   /** El más cercano a un punto, esté donde esté */
   nearest(x: number, y: number): Spot | null {
     let best: Spot | null = null, v = FAR;
@@ -215,17 +213,20 @@ export class Nav {
         const x = Math.round(s.x + dx + vx * k), y = Math.round(s.y - h + vy * k);
         if (x < 0 || x >= im.w || y < 0) return true;
         const t = im.tiles[y * im.w + x];
-        if (t > 1) break;
+        if (t === 2) break;
         if (t === 0) { if (y < im.gs[x] - im.oy) return true; break; }
       }
     }
     return false;
   }
 
-  /** Los rincones más oscuros, de más a menos: hondos (nunca en una entrada), sin sol, con pared cerca, techo bajo y sitio para estar agachado; lejos
-   *  unos de otros, y siempre con salida al resto de la casa. sun = hacia dónde está */
+  /** ¿Es el sótano? (bajo el terreno: cerrado y con una sola salida) */
+  cellar(s: Spot) { return s.y > this.im.gs[Math.min(this.im.gs.length - 1, s.x)] - this.im.oy + 30; }
+
+  /** Los rincones más oscuros, de más a menos: hondos (nunca en una entrada ni en el sótano, donde no puede pelear), sin sol, con pared cerca y mucho
+   *  suelo por delante; lejos unos de otros, y siempre con salida al resto de la casa. sun = hacia dónde está */
   nooks(sun: ArrayLike<number>): Spot[] {
-    const max = Math.max(...this.spots.map((s) => s.deep));
+    const up = this.spots.filter((s) => !this.cellar(s)), max = Math.max(...up.map((s) => s.deep));
     const wall = (s: Spot) => { for (let k = 2; k <= 9; k++) for (const d of [1, -1]) if (this.im.tiles[(s.y - 34) * this.im.w + s.x + d * k * STEP] === 2) return k; return 10; };   // (pared de verdad: un borde no lo es)
     const flat = (s: Spot) => [-3, -2, 2, 3].every((k) => this.cols[s.c + k]?.some((t) => Math.abs(t.y - s.y) <= 8 && t.y - t.top >= 54));
     const run = (s: Spot, dir: number) => {
@@ -233,10 +234,11 @@ export class Nav {
       for (let c = s.c + dir; n * STEP < DEN; c += dir, n++) { const t = this.cols[c]?.find((o) => Math.abs(o.y - y) <= 8 && o.y - o.top >= 72); if (!t) break; y = t.y; }
       return n * STEP;
     };
+    const crest = (s: Spot) => [-14, 14].every((k) => this.cols[s.c + k]?.some((t) => t.y > s.y + 6 && t.y - s.y < 60 && t.top < s.y));      // (en lo alto de un lomo se le vería de lejos)
     const leaves = (s: Spot) => { const got = new Set([s.id]); for (const id of got) for (const e of this.spots[id].to) got.add(e.id); return got.size > this.spots.length / 2; };
-    const good = this.spots.filter((s) => s.deep >= Math.min(HIDDEN, max * 0.5) && s.y - s.top >= 54 && !this.cut.has(s.id) && flat(s)).map((s) => {
+    const good = up.filter((s) => s.deep >= Math.min(HIDDEN, max * 0.5) && s.y - s.top >= 54 && !this.cut.has(s.id) && flat(s)).map((s) => {
       const room = run(s, 1) + run(s, -1);
-      return { s, v: room < CRAMPED ? -9 : s.deep / max + (s.y - s.top < 100 ? 0.25 : 0) - wall(s) * 0.08 - (room < DEN ? 0.15 : 0) - (this.sunny(s, sun) ? 2 : 0) };
+      return { s, v: room < CRAMPED ? -9 : s.deep / max + (s.y - s.top < 100 ? 0.25 : 0) - wall(s) * 0.08 - 0.5 * (1 - Math.min(1, room / DEN)) - (crest(s) ? 0.4 : 0) - (this.sunny(s, sun) ? 2 : 0) };
     }).filter((q) => q.v > -9).sort((a, b) => b.v - a.v);
     const out: Spot[] = [];
     for (const { s } of good) if (out.every((o) => Math.abs(o.x - s.x) + Math.abs(o.y - s.y) > 110) && leaves(s)) out.push(s);

@@ -6,6 +6,7 @@ import { hashSeq } from '../../util/random';
 import { CHAR_PARTS, Rig } from '../character/rig';
 import { Spring } from '../../core/spring';
 import { Steady } from '../character/steady';
+import { Pegs } from '../character/pixelGrid';
 import { Contact, SOFT, SOLE } from './contact';
 import { Hinges } from './hinges';
 import { L_LO_ARM, L_LO_LEG, L_UP_ARM, L_UP_LEG, ikTurn, seg } from '../character/skeleton';
@@ -27,6 +28,7 @@ export class GhoulRig extends Rig {
   readonly hands: { s: Sprite; rot: RotSprite }[] = [];
   private jaw: { s: Sprite; rot: RotSprite };
   private readonly chin: number; private chinAt = { x: 0, y: 0 };
+  private jowl: number;
   /** Lo abierta que está la boca (0..1), lo que cae cada mano (rad) y hacia dónde mira el tronco */
   open = 0;
   readonly wrist = [0, 0];
@@ -73,6 +75,8 @@ export class GhoulRig extends Rig {
   /** Lo que abulta, contra el suelo y las paredes */
   readonly contact: Contact;
   private readonly hinges = new Hinges();
+  /** Codos, muñecas y mandíbula, en su píxel */
+  private readonly pegs = new Pegs();
   /** Todo menos los brazos */
   readonly trunk: RotSprite[];
   /** Las mismas piezas, con el relieve de su piel (skin.ts) */
@@ -88,6 +92,7 @@ export class GhoulRig extends Rig {
       return { s, rot };
     };
     this.chin = tex.head.height / 2 + HINGE.y;
+    this.jowl = HINGE.x - Math.round((18 - tex.head.width) / 5);      // (en una cabeza estrecha, algo más atrás)
     this.jaw = mk('jaw', 0.15, 0.25, this.head, 0);             // detrás de la cabeza: cerrada solo asoma la barbilla
     for (const i of [0, 1]) { this.hands[i] = mk('hand', 0.45, 0.1, this.armLo[i], 0); if (!i) this.hands[i].s.tint = FAR_LIMB_TINT; }
     const arms = [...this.armUp, ...this.armLo, ...this.hands.map((h) => h.s)];
@@ -181,6 +186,7 @@ export class GhoulRig extends Rig {
 
   /** El cuello es una articulación: haga lo que haga la cabeza (un golpe, un gesto, estirarse), su base no se aparta del tronco más que esto */
   override join() {
+    this.loose ||= !this.rising && this.kneel > 0.05;
     if (this.lying) this.plant = this.kneel = 0;
     this.tail = this.lying || this.rising ? 1 : Math.max(0, this.tail - this.dt / 0.4);
     this.legs.forEach(({ up, lo, foot }, i) => {
@@ -226,8 +232,9 @@ export class GhoulRig extends Rig {
     for (const i of [0, 1]) {
       // El cuerpo se mueve con los huesos del personaje; aquí, ya en su píxel, el codo y la mano se arriman al hombro
       const up = this.armUp[i], arm = this.armLo[i], most = this.dry ? 1.5 : 0.6, b = up.rotation = this.smooth(i, up.rotation + this.still[i].add(up.rotation, this.dt, most)), a = arm.rotation = this.smooth(i + 2, arm.rotation + this.still[i + 2].add(arm.rotation, this.dt, most)), { s } = this.hands[i];
-      arm.position.set(up.position.x + Math.round(-Math.sin(b) * G_UP_ARM), up.position.y + Math.round(Math.cos(b) * G_UP_ARM));
-      s.position.set(arm.position.x + Math.round(-Math.sin(a) * G_LO_ARM), arm.position.y + Math.round(Math.cos(a) * G_LO_ARM));
+      const A = this.frame(up), ex = A.x - Math.sin(b) * G_UP_ARM, ey = A.y + Math.cos(b) * G_UP_ARM, E = this.pegs;
+      arm.position.set(A.ox + E.put(i * 4, ex), A.oy + E.put(i * 4 + 1, ey));
+      s.position.set((this.loose ? A.ox + E.put(i * 4 + 2, ex - Math.sin(a) * G_LO_ARM) : arm.position.x + E.put(i * 4 + 2, -Math.sin(a) * G_LO_ARM)), (this.loose ? A.oy + E.put(i * 4 + 3, ey + Math.cos(a) * G_LO_ARM) : arm.position.y + E.put(i * 4 + 3, Math.cos(a) * G_LO_ARM)));
       s.scale.x = this.top;
       // Lo que se haya perdido al redondear y al estirar el brazo: se mueve el brazo entero y la palma queda justo en el suelo
       const g = this.palm[i];
@@ -248,14 +255,14 @@ export class GhoulRig extends Rig {
     // Lo último: nada se queda dentro del suelo
     for (const i of [0, 1]) {
       const l = this.legs[i];
-      this.contact.limb(i, { up: this.armUp[i], lo: this.armLo[i], end: this.hands[i].s, l1: G_UP_ARM, l2: G_LO_ARM, soft: SOFT }, this.dt);
-      this.contact.limb(2 + i, { up: l.up, lo: l.lo, end: l.foot, l1: L_UP_LEG, l2: L_LO_LEG, soft: SOLE }, this.dt);
+      this.contact.limb(i, { rig: this, up: this.armUp[i], lo: this.armLo[i], end: this.hands[i].s, l1: G_UP_ARM, l2: G_LO_ARM, soft: SOFT }, this.dt);
+      this.contact.limb(2 + i, { rig: this, up: l.up, lo: l.lo, end: l.foot, l1: L_UP_LEG, l2: L_LO_LEG, soft: SOLE }, this.dt);
     }
-    this.hinges.apply(this.legs, Math.sign(this.lowerBody.scale.x) || 1, this.contact.held, this.dt);
-    const h = this.head, f = Math.sign(h.scale.x) || 1, a = h.rotation, c = Math.cos(a), n = Math.sin(a), x = HINGE.x * f, y = this.chin, fall = this.open * JAW,
+    this.hinges.apply(this, Math.sign(this.lowerBody.scale.x) || 1, this.contact.held, this.dt);
+    const h = this.head, f = Math.sign(h.scale.x) || 1, a = h.rotation, c = Math.cos(a), n = Math.sin(a), x = this.jowl * f, y = this.chin, fall = this.open * JAW,
       // Se abre hacia abajo: con la cara levantada no se le va hacia delante (tumbado, con la cabeza)
       ahead = -fall * n * (n * f < 0 ? smooth01((Math.abs(a) - 0.9) / 0.4) : 1);
-    this.jaw.s.position.set(h.position.x + Math.round(x * c - y * n + ahead), h.position.y + Math.round(x * n + y * c + fall * Math.max(c, 0.3)));
+    this.jaw.s.position.set(h.position.x + this.pegs.put(8, x * c - y * n + ahead), h.position.y + this.pegs.put(9, x * n + y * c + fall * Math.max(c, 0.3)));
     this.chinAt = { x: this.jaw.s.position.x - h.position.x, y: this.jaw.s.position.y - h.position.y };
     this.jaw.s.scale.x = f;
     this.jaw.s.rotation = a;

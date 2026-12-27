@@ -1,7 +1,7 @@
 import { GHOUL_BORED, GRAVITY, RIDER_BACK, RIDER_HANDS, RIDER_KNEES, RIDER_LEGS, RIDER_TIRE } from '../../config';
 import { rnd } from '../../util/random';
 import { clamp, mix, smooth01 } from '../../util/math';
-import type { Load, Point } from '../character/ragdoll';
+import { BEAT, type Load, type Point } from '../character/ragdoll';
 import type { Vec } from '../character/skeleton';
 import type { Act } from './body';
 
@@ -130,9 +130,12 @@ export class Rider implements Load {
   }
 
   // ── Lo que mueve el ragdoll, a la vez que tu cuerpo (ragdoll.ts) ──
+  private beat = 1;                            // lo que dura este fotograma, en BEAT
   begin(dt: number) {
-    for (const q of [this.hip, this.chest]) { const vx = (q.x - q.px) * 0.992, vy = (q.y - q.py) * 0.992 + GRAVITY * dt * dt; q.px = q.x - clamp(vx, -9, 9); q.py = q.y - clamp(vy, -9, 9); }
+    const b = this.beat = dt / BEAT, keep = 0.992 ** b, top = 9 * b;
+    for (const q of [this.hip, this.chest]) { const vx = (q.x - q.px) * b * keep, vy = (q.y - q.py) * b * keep + GRAVITY * dt * dt; q.px = q.x - clamp(vx, -top, top); q.py = q.y - clamp(vy, -top, top); }
   }
+  end() { const b = this.beat; if (b !== 1) for (const q of [this.hip, this.chest]) { q.px = q.x - (q.x - q.px) / b; q.py = q.y - (q.y - q.py) / b; } }
   sub(n: number, P: Point[], solid: (x: number, y: number) => boolean) {
     const { hip: H, chest: C } = this;
     for (const [q, r] of [[H, FAT[0]], [C, FAT[1]]] as [Point, number][]) {
@@ -153,8 +156,8 @@ export class Rider implements Load {
     const { hip: H, chest: C } = this, T = P[1], dx = T.x - C.x, dy = T.y - C.y, l = Math.hypot(dx, dy) || 1;
     if (l > ARMS + 16 || this.below > 0 || this.reel > 0 || this.doing === 'leave') return;              // (desde abajo no te sujeta: solo te volcaría)
     if (this.strength > 0.35 && l < ARMS + 9) this.apart = Math.min(this.apart, 0.1);      // (con las manos puestas no se ha soltado)
-    const most = RIDER_HANDS * this.strength * (this.open ? 0.5 : 1), sx = ((C.x - C.px) - (T.x - T.px)) * 60, pull = Math.max(0, l - ARMS) * 160;
-    let fx = dx / l * pull - sx * 13, fy = dy / l * pull; const f = Math.hypot(fx, fy), k = (f > most ? most / f : 1) / 3600 / n; fx *= k; fy *= k;
+    const most = RIDER_HANDS * this.strength * (this.open ? 0.5 : 1), sx = ((C.x - C.px) - (T.x - T.px)) * 60 / this.beat, pull = Math.max(0, l - ARMS) * 160;
+    let fx = dx / l * pull - sx * 13, fy = dy / l * pull; const f = Math.hypot(fx, fy), k = (f > most ? most / f : 1) / 3600 / n * this.beat ** 2; fx *= k; fy *= k;
     C.px -= fx; C.py -= fy; H.px -= fx * 0.7; H.py -= fy * 0.4;
     for (const i of TRUNK) { P[i].px += fx * 0.45; P[i].py += fy * 0.45; }
   }
@@ -189,7 +192,7 @@ export class Rider implements Load {
     const mine = pen - half * (1 - Math.min(1, held));
     q.x += nx * mine; q.y += ny * mine; q.px += nx * mine * 0.5; q.py += ny * mine * 0.5;
     // Un golpe de cadera se nota por lo deprisa que sube lo que tiene debajo: con las manos puestas lo aguanta, sin ellas se queda sin base
-    if (q === this.hip) { const up = (P[0].py - P[0].y + P[9].py - P[9].y) / 2; if (up > 0) this.jolt = Math.max(this.jolt, up); }
+    if (q === this.hip) { const up = (P[0].py - P[0].y + P[9].py - P[9].y) / 2; if (up > 0) this.jolt = Math.max(this.jolt, up / this.beat); }
     // Y se rozan: si te mueves, te lo llevas
     let vx = 0, vy = 0;
     for (const i of TRUNK) { vx += (P[i].x - P[i].px) / 7; vy += (P[i].y - P[i].py) / 7; }

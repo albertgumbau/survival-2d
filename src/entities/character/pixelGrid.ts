@@ -8,6 +8,16 @@ import type { Vec } from './skeleton';
 /** Lo que se tiene que apartar una pieza de su píxel para cambiar de sitio (más = tiembla menos) */
 export const STICK = 0.95;
 
+/** Medidas entre dos piezas, en píxeles enteros: una no cambia hasta apartarse claramente. Redondeando sin más, un hueso casi quieto baila un píxel */
+export class Pegs {
+  private at: (number | undefined)[] = [];
+  put(i: number, v: number) {
+    const o = this.at[i];
+    return o !== undefined && Math.abs(v - o) <= 0.85 ? o : this.at[i] = Math.round(v);
+  }
+  reset() { this.at.length = 0; }
+}
+
 /**
  * Lo último: dónde se dibuja cada pieza. Hasta aquí todo es exacto. El cuerpo es una sola cuadrícula de píxeles que parte de la
  * pelvis y se desliza entera, con la finura de la pantalla (ver render/playerLayer.ts): así no tiembla contra la cámara y las piezas
@@ -35,12 +45,13 @@ export class PixelGrid {
     const put = (i: number, s: Sprite, bx: number, by: number, gx: number, gy: number, k = body) => {
       const x = s.position.x, y = s.position.y, o = near(i, x - bx, y - by, BODY_GRID ? STICK : 0.75);
       s.position.set(mix(x, gx + o.x, k), mix(y, gy + o.y, k));
+      if (rig.loose) rig.slip.set(s, { x: x - pel[0] - s.position.x + pel[2], y: y - pel[1] - s.position.y + pel[3] });
       return [x, y, gx + o.x, gy + o.y] as const;
     };
     const P = rig.lowerBody.position, px = P.x, py = P.y, o = near(0, px, py, 0.75);
     P.set(mix(px, o.x, w), mix(py, o.y, w));
     const pel = [px, py, BODY_GRID ? P.x : o.x, BODY_GRID ? P.y : o.y] as const;
-    const chest = put(1, rig.upperBody, ...pel);
+    const own = put(1, rig.upperBody, ...pel), chest = rig.loose ? pel : own;
     put(2, rig.head, ...chest);
     for (let i = 0; i < 2; i++) {
       const leg = rig.legs[i], n = 3 + i * 6;

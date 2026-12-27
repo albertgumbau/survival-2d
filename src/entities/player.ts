@@ -77,6 +77,8 @@ export class Player implements BodyState {
     this.vx = dir * Math.max(was, Math.min(top, was + v));
     this.lean.hit(dir * Math.max(0, this.vx * dir - was), 0.12);
   }
+  /** Atraviesa los suelos finos durante s segundos */
+  pass(s: number) { this.dropT = Math.max(this.dropT, s); }
   /** Lo que le queda para correr y pegar (solo el jugador; un ghoul no se cansa así) */
   readonly stamina = new Stamina();
   /** Lo que le queda al jetpack */

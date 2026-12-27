@@ -1,5 +1,5 @@
 import type { Texture } from 'pixi.js';
-import { FLASH_ANGLE, GHOUL_CORPSE, GHOUL_FEUD, GHOUL_GRUDGE, GHOUL_HEAR, GHOUL_HEAR_RUN, GHOUL_LEASH, GHOUL_LIFE, GHOUL_LINGER, GHOUL_LIT, GHOUL_LOST, GHOUL_MOVES, GHOUL_NERVE, GHOUL_PACE, GHOUL_PAIN, GHOUL_REST, GHOUL_ROAR, GHOUL_SILL, PLAYER_CROUCH_FULL, PUNCH_PUSH, RAGDOLL_THUD } from '../../config';
+import { FLASH_ANGLE, FLASH_RANGE, GHOUL_CORPSE, GHOUL_GLOW, GHOUL_HEAR, GHOUL_HEAR_RUN, GHOUL_HIGH, GHOUL_LIFE, GHOUL_LIT, GHOUL_MOVES, GHOUL_NERVE, GHOUL_PACE, GHOUL_PAIN, GHOUL_REST, GHOUL_ROAR, GHOUL_SPRING, GHOUL_WAIT, PLAYER_CROUCH_FULL, PUNCH_PUSH, RAGDOLL_THUD } from '../../config';
 import { rnd } from '../../util/random';
 import { clamp, mix, smooth01, wrap } from '../../util/math';
 import { Tile, isGround } from '../../world/tiles';
@@ -9,6 +9,7 @@ import { Player } from '../player';
 import type { Character } from '../character';
 import { GhoulBody } from './body';
 import { collide, touch, crashOf, lumps, nudge, slide } from './bodies';
+import { Ambush } from './ambush';
 import { Downed } from './downed';
 import { bleed } from '../blood';
 import { Grief } from './grief';
@@ -31,7 +32,7 @@ export interface Prey { x: number; y: number; vx: number; height: number; crouch
 
 /**
  * sleep = en su rincón, temblando agachado o meciéndose absorto. rouse = se levanta. roar = ruge. chase = persigue.
- * maul = te tiene en el suelo. lurk = te has ido: da vueltas por dentro, cerca de la salida, mientras te vea. home = vuelve a su rincón, sin prisa y con dolor
+ * maul = te tiene en el suelo. home = te has ido: corre a esconderse en lo más hondo. lurk = ahí está, agazapado a oscuras, esperando a que vuelvas
  */
 export type Mood = 'sleep' | 'rouse' | 'roar' | 'chase' | 'maul' | 'lurk' | 'home';
 
@@ -42,8 +43,8 @@ const ACHE: Record<Mood, Ache> = {
   roar: { gap: 99, effort: 1, nerve: 5, storm: 1, kit: {} },
   chase: { gap: 2.6, effort: 1, nerve: 3, storm: 0.4, kit: { side: 3, neck: 2, leg: 2.5, belly: 0.7, back: 0.7 } },
   maul: { gap: 99, effort: 1, nerve: 2.5, storm: 0.3, kit: {} },
-  lurk: { gap: 2, effort: 0.8, nerve: 3.5, storm: 0.6, kit: { neck: 3, back: 2, belly: 2, side: 1 } },
-  home: { gap: 2, effort: 0.45, nerve: 2.5, storm: 0.35, kit: { belly: 3, neck: 2, leg: 2, side: 2, back: 1 } },
+  lurk: { gap: 99, effort: 0.35, nerve: 0.5, storm: 0, kit: {} },
+  home: { gap: 2.6, effort: 1, nerve: 2.5, storm: 0.3, kit: { side: 3, neck: 2, leg: 2 } },
 };
 /**
  * Un ghoul. Su cuerpo es el mismo que el del personaje (player.ts: peso, equilibrio, choques), así que se tambalea y se cae de
@@ -62,8 +63,6 @@ export class Ghoul {
   backing = false;
   private away = 0;                             // s que llevas fuera
   private again = 0;                            // s hasta que pueda volver a rugir
-  private lost = 0;                             // s que lleva sin verte, contigo fuera
-  private roam: Spot | null = null;             // por dónde da vueltas cerca de la salida
   // La pelea: se mide (stalk), elige un ataque según la distancia (moves.ts) y lo paga con aire. Caerse, se cae por equilibrio
   life = GHOUL_LIFE;
   dead = false;
@@ -75,6 +74,12 @@ export class Ghoul {
   readonly nerve = new Nerve();
   readonly grief = new Grief();
   readonly prowl = new Prowl();
+  readonly ambush: Ambush;
+  private dashT = 0;                            // ...y s que corre para despegarse antes de trepar
+  private brawl = 0;                            // s que lleva pegado a ti, a golpes: a la larga se va, sí o sí
+  private idle = 0;                             // s que lleva parado
+  private shaken = false;                       // se acaba de levantar de un golpe tuyo
+  private slipT = 0;                            // s hasta que pueda volver a escaparse
   private from = 1;                             // ...y hacia qué lado te tiene
   private wept = false;                         // ya ha llorado por esta caída tuya
   private upT = 0;                              // s que llevas de pie
@@ -90,7 +95,7 @@ export class Ghoul {
   stun = 0;                                     // s que tarda en volver a mandar en su cuerpo
   private lain = 0;                             // s que lleva en el suelo
   private bumpT = 0;                            // s hasta que otro choque se vuelva a notar
-  private twitch = 0;                           // muerto: s de las últimas sacudidas
+  private spasms: { at: number; i: number; x: number }[] = [];      // muerto: cuándo se le encoge un miembro, cuál y hacia dónde
   private post = 58; private postT = 0; private stuckT = 0;      // midiéndote: a qué distancia se pone, y s hasta que cambie de idea
 
   constructor(private world: World, tex: Record<string, Texture>, tone: number, spots: number, skin: Map<Texture, Texture>, private home: { x: number; y: number }, private face: number, readonly rocking: boolean) {
@@ -104,17 +109,16 @@ export class Ghoul {
     this.aim = new Target(this.rig, this.char, this.nerve);
     this.rider = new Rider((x, y) => this.rig.floor(x, y));
     this.downed = new Downed(this.body, this.char);
+    this.ambush = new Ambush(world);
   }
 
-  get awake() { return this.mood !== 'sleep' && this.mood !== 'home'; }
+  get awake() { return this.mood !== 'sleep'; }
   /** Lo que de él va por delante del personaje: encima de él, medio cuerpo; pegando o agarrado, el brazo */
   get over() { const M = this.moves; return this.mood === 'maul' ? this.rig.front() : M.kind && M.phase === 'go' && M.hand === 1 && M.kind !== 'ram' ? this.rig.front().slice(-4) : []; }
   /** Por dónde va el grito (s), o -1 */
-  get cry() { return this.mood === 'roar' ? this.t : this.mood === 'lurk' && this.howl > 0 ? GHOUL_ROAR - this.howl : -1; }
-  private howl = 0;
+  get cry() { return this.mood === 'roar' ? this.t : -1; }
   drift = 0;                            // como t, pero se para cuando se calla: durmiendo, se queda a medio mecer
   private heard = false;                        // dormido: ya ha notado que andas cerca
-  private stood = false;                        // en la salida: ya se ha quedado mirándote
   private readonly downed: Downed; private preyX = 0;
   /** Las arremetidas del grito: tres, ninguna igual (0..1) */
   get lunge() {
@@ -123,89 +127,83 @@ export class Ghoul {
   }
 
   /** Le han cambiado el mapa: lo que sabía de él no vale */
-  forget() { this.nerve.fleeT = 0; this.hole = null; this.last = this.roam = null; this.walk.leap = null; this.walk.climb.stop(); }
+  forget() { this.nerve.fleeT = 0; this.ambush.drop(); this.hole = null; this.last = null; this.walk.leap = null; this.walk.climb.stop(); }
 
-  // Fuera de casa
-  /** Cabreo: s que le quedan de seguirte por la calle; y lo que lleváis peleando */
-  private grudge = 0; private feud = 0;
-  /** Ha salido a por ti: su casa y el mapa de dentro (el de aquí fuera es yard.ts) */
-  out: { h: House; nav: Nav } | null = null;
-  private sill = 0;                             // s que le quedan de dudar en el umbral (menos de 0: aún no ha llegado a él)
-  astray = 0;                                   // s que lleva donde ya no hay mundo hecho (ghouls.ts)
-  private glance = 0;                           // volviéndose a casa, s hasta que mire atrás
-
-  /** ¿Sale a por ti? Solo cabreado, y si no está a medias de algo */
-  get follows() { return !this.out && this.grudge > 0 && !this.dead && (this.mood === 'chase' || this.mood === 'lurk') && this.steady; }
   private get steady() { return !this.moves.kind && !this.walk.leap && !this.walk.climb.on && !this.body.knocked && this.body.onGround && this.stun <= 0; }
-  follow(h: House, nav: Nav) { this.forget(); this.howl = 0; this.out = { h, nav }; this.grudge = GHOUL_GRUDGE[0]; this.sill = -1; this.prowl.rush = 4; this.again = Math.max(this.again, 5); if (this.mood === 'lurk') this.be('chase'); }
 
-  /** Ya está bien dentro, y tú también o se ha cansado de ti: vuelve a ser el de siempre */
-  settles(inside: boolean) {
-    const o = this.out;
-    if (!o || this.dead || !(this.mood === 'home' || inside && this.mood === 'chase') || !this.steady) return;
-    const at = o.nav.at(this.body.x - o.h.X, this.body.y - o.h.Y);
-    if (at && o.nav.within(at) && at.y - (this.body.y - o.h.Y) < 20) { this.forget(); this.out = null; }
-  }
-  /** Lo has perdido de vista muy lejos: para cuando vuelvas, está en su rincón */
-  recall() {
-    const { body } = this;
-    this.moves.stop(); this.grief.stop(); this.forget(); this.out = null; this.grudge = this.feud = 0;
-    body.x = this.home.x; body.y = this.home.y; body.vx = body.vy = 0; body.lean.reset(); body.facing = this.face; body.height = PLAYER_CROUCH_FULL;
-    this.char.teleport(body.view()); this.be('sleep');
+  // Te has ido
+  /** Los rincones de su casa donde puede esperarte (ghouls.ts), con la pared hacia la que duerme en cada uno */
+  lairs: { x: number; y: number; face: number }[] = [];
+  /** Fuera las de perder las tiene él: se va a lo más hondo, y a igual hondura, lejos de por donde has salido */
+  private hide(at: Spot | null, h: House, nav: Nav) {
+    this.nerve.drop(); this.prowl.drop(); this.ambush.drop(); this.char.dread.drop(); this.hole = null; this.dashT = 0; this.backing = false;
+    let most = -1;
+    for (const q of this.lairs) {
+      const s = nav.at(q.x - h.X, q.y - h.Y);
+      if (!s) continue;
+      nav.aim(s);
+      const far = s.deep + (this.last ? Math.min(nav.left(this.last), 2000) * 0.08 : 0);
+      if (far > most && (!at || nav.left(at) < Infinity)) { most = far; this.home = { x: q.x, y: q.y }; this.face = q.face; }
+    }
+    this.walk.how = 'run'; this.walk.stiff = false; this.walk.beat = 3; this.walk.goal = GHOUL_PACE[1];
+    this.be('home');
   }
 
-  /** Persiguiéndote fuera: duda al cruzar la puerta, y se le va pasando. true = está en ello */
-  private outside(dt: number, p: Prey, gap: number, side: number): boolean {
-    const { body, moves: M, char } = this, { h, nav } = this.out!, close = gap < 110 && Math.abs(p.y - body.y) < 50;
-    if (!close && !M.kind && this.sill < 0 && this.sill > -2) {
-      const x = body.x - h.X, y = body.y - h.Y;
-      if (this.street(h, nav, x - side * 8, y - 20)) {          // (ya asoma: antes, lo tapa la fachada)
-        this.sill = GHOUL_SILL; char.dread.drop(); char.dread.hold(GHOUL_SILL - 0.1, 0.36); }
-    }
-    if (this.sill > 0) {
-      this.sill -= dt;
-      body.facing = side; this.backing = false; this.rest = Math.max(this.rest, 0.05);
-      if (this.sill <= 0 || close) { this.sill = -9; char.dread.drop(); this.prowl.rush = 3; this.rest = 0; }      // ...y sale corriendo
-      return this.sill > 0;
-    }
-    const far = Math.max(h.X - body.x, body.x - h.X - h.im.w);
-    if (!close) this.grudge -= dt * (this.sill > -2 || this.sees(p) ? 1 : 2.5);      // (hasta la puerta va a ciegas: eso no cuenta)
-    this.again = Math.max(this.again, 1);                       // (corriendo detrás de ti no se para a rugir)
-    if (close && far < GHOUL_LEASH + 300 || M.kind || !this.steady || this.grudge > 0 && far < GHOUL_LEASH) return false;
-    // Hasta aquí: se para, te ruge desde donde está y se vuelve
-    this.grudge = 0; this.prowl.drop(); this.nerve.drop(); this.be('roar');
-    return true;
+  private watch = 1;                            // esperándote: hacia dónde mira
+  /** Hacia qué lado queda por donde vas a venir */
+  private way(at: Spot, nav: Nav) {
+    if (!this.last) return -this.face;
+    nav.aim(nav.inner(this.last));
+    let s = at;
+    for (let k = 0; k < 14; k++) s = nav.next(s)?.spot ?? s;
+    return Math.sign(s.x - at.x) || -this.face;
   }
 
   private be(m: Mood) { this.mood = m; this.t = 0; this.walk.beat = 0; }
+
+  /** ¿Hay algo que le corte el paso o la vista en esa dirección? (los suelos finos también, aunque la luz los cruce) */
+  private wall(x: number, y: number, angle: number, far: number) { return !!this.world.raycast(x, y, angle, far, true); }
 
   /** ¿Se ven? (de cabeza a cabeza o de pecho a pecho) */
   private sees(p: Prey) {
     const x = this.body.x, y = this.body.y;
     return [[0.85, 0.85], [0.5, 0.5]].some(([a, b]) => {
       const y0 = y - this.body.height * a, dx = p.x - x, dy = p.y - p.height * b - y0, d = Math.hypot(dx, dy);
-      return !this.world.raycast(x, y0, Math.atan2(dy, dx), d - 4);
+      return !this.wall(x, y0, Math.atan2(dy, dx), d - 4);
     });
   }
 
-  /** ¿Le está dando la linterna? */
-  private inBeam(b: Beam) {
-    if (!b.on) return false;
-    return [0.85, 0.45].some((k) => {
+  /** La linterna: 1 = le da; menos = la tiene encendida ahí al lado, y algo le llega */
+  private lamp(b: Beam) {
+    if (!b.on) return 0;
+    let most = 0;
+    for (const k of [0.95, 0.7, 0.45, 0.15]) {
       const dx = this.body.x - b.x, dy = this.body.y - this.body.height * k - b.y, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
-      return d < b.dist + 24 && Math.abs(wrap(a - b.angle)) < FLASH_ANGLE * Math.PI / 180 + 5 / Math.max(d, 8) && !this.world.raycast(b.x, b.y, a, d - 8);
-    });
+      // (a oscuras el haz sigue más allá del ratón: shaders/common.ts, flashHit)
+      const on = d < FLASH_RANGE * 0.93 && Math.abs(wrap(a - b.angle)) < (FLASH_ANGLE + 4) * Math.PI / 180 + 9 / Math.max(d, 8) ? 1 : d < GHOUL_GLOW ? 0.3 : 0;
+      if (on > most && !this.world.raycast(b.x, b.y, a, d - 8)) most = on;
+    }
+    return most;
   }
 
-  /** Algo lo saca de lo suyo: en su rincón se levanta; de vuelta a casa por la calle, se revuelve */
-  private stir() { if (this.out) { this.grudge = Math.max(this.grudge, GHOUL_GRUDGE[1]); this.sill = -9; this.be('chase'); } else this.be('rouse'); }
+  /** No está a por ti: durmiendo, escondiéndose o esperándote */
+  private get unaware() { return this.mood === 'sleep' || this.mood === 'home' || this.mood === 'lurk'; }
+  /** Algo lo saca de lo suyo: dormido se levanta y ruge; si ya sabía de ti, sale disparado */
+  private stir() {
+    this.lit = 0;
+    if (this.mood === 'sleep') { this.be('rouse'); return; }
+    this.away = 0; this.rest = 0.2; this.again = Math.max(this.again, 5); this.prowl.rush = 3; this.char.dread.drop(); this.be('chase');
+  }
 
-  /** Lo nota: por la linterna (solo si estás dentro de su casa) o porque pasas cerca sin agacharte */
+  /** Te nota (solo si estás dentro de su casa): por la linterna o porque pasas cerca sin agacharte. Esperándote, con que te acerques; escondiéndose, si te le echas encima */
   private notices(dt: number, p: Prey, beam: Beam, inside: boolean) {
-    this.lit = inside && this.inBeam(beam) ? this.lit + dt : Math.max(0, this.lit - dt * 0.5);
+    const lamp = inside && this.mood !== 'home' ? this.lamp(beam) : 0;
+    this.lit = lamp ? this.lit + dt * lamp : Math.max(0, this.lit - dt * 0.3);
     if (!inside) return false;
-    const near = Math.hypot(p.x - this.body.x, (p.y - this.body.y) * 1.3), loud = p.knocked || p.crouch < 0.4 && near < (p.running ? GHOUL_HEAR_RUN : GHOUL_HEAR);
-    return this.lit > GHOUL_LIT || loud && near < GHOUL_HEAR_RUN && this.sees(p);
+    const near = Math.hypot(p.x - this.body.x, (p.y - this.body.y) * 1.3);
+    if (this.mood === 'home') return near < 80 && this.steady && this.sees(p);
+    const loud = p.knocked || p.crouch < 0.4 && near < (p.running ? GHOUL_HEAR_RUN : GHOUL_HEAR);
+    return this.lit > GHOUL_LIT || (loud && near < GHOUL_HEAR_RUN || this.mood === 'lurk' && near < GHOUL_SPRING) && this.sees(p);
   }
 
   /** p = el personaje; inside = está dentro de su casa */
@@ -216,18 +214,20 @@ export class Ghoul {
     const v = player.view(), lies = player.knocked && !!victim?.ragdolling,      // (tirado, estás donde está tu cuerpo, no donde te caíste)
       p: Prey = { x: lies ? victim!.bodyX : v.x, y: lies ? victim!.bodyY + 8 : v.y, vx: player.vx, height: player.knocked ? 20 : player.height, crouch: player.crouch, running: player.running, knocked: player.knocked };
     this.stun -= dt; this.rest -= dt; this.bumpT -= dt; this.lie += dt;
-    if (!this.out) {
-      if (this.mood === 'sleep') this.grudge = this.feud = 0;
-      else if (this.mood === 'lurk') this.grudge -= dt;
-      else if (this.mood === 'chase' && inside && Math.abs(p.x - this.body.x) < 110 && (this.feud += dt) > GHOUL_FEUD) this.grudge = GHOUL_GRUDGE[0];
-    }
     this.nerve.tick(dt);
+    if (this.mood === 'chase') this.ambush.tick(dt);
+    if (this.mood === 'chase' && !p.knocked) {
+      const far = Math.abs(p.x - this.body.x);
+      this.brawl = far > 100 ? Math.max(0, this.brawl - dt * 2) : this.brawl + (far < 75 && !this.body.knocked ? dt : 0);
+      if (this.fed) this.slipT = Math.min(this.slipT, 0);
+    } else if (this.mood !== 'maul' && this.mood !== 'chase') this.brawl = 0;
+    this.slipT -= dt; this.walk.hurry = !!this.ambush.goal || this.nerve.fleeT > 0 || this.mood === 'home';
     this.char.beat = this.mood === 'chase' ? 0.8 * this.tired * (this.char.dread.on ? 0.5 : 1) : 0;
     this.upT = p.knocked ? 0 : this.upT + dt;
     if (this.upT > 0.5) this.wept = false;
     if (this.grief.on && (this.mood !== 'chase' || this.body.knocked)) this.grief.stop();
     this.grief.update(dt);
-    this.t += dt; this.drift += dt * (1 - this.char.dread.hush); this.again -= dt; this.howl = Math.max(0, this.howl - dt);
+    this.t += dt; this.drift += dt * (1 - this.char.dread.hush); this.again -= dt;
     const { body, char, moves: M, rider: R } = this;
     body.keys.clear(); body.sift = false;
     // Peleando se concentra: ni espasmos ni descargas, solo el temblor de siempre
@@ -270,14 +270,14 @@ export class Ghoul {
     if (body.onGround && this.walk.air > 0.16 && !body.knocked && this.mood !== 'maul') this.walk.land(this.walk.air);
     if (body.knocked) this.walk.leap = null;
     this.walk.air = body.onGround || K.on ? 0 : this.walk.air + dt;
-    char.lookAt = this.mood === 'home' && char.dread.on ? { x: p.x, y: p.y - p.height * 0.85 } : !this.awake || this.mood === 'rouse' && this.t < 0.45 || this.stun > 0 || this.nerve.fleeT > 0 || this.grief.on && (this.grief.saw < 0.5 || this.grief.broke > 0.5) ? null : this.mood === 'maul' && victim ? victim.headAt : { x: p.x, y: p.y - p.height * 0.85 };
+    char.lookAt = !this.awake || (this.mood === 'home' || this.mood === 'lurk') && !char.dread.on || this.mood === 'rouse' && this.t < 0.45 || this.stun > 0 || this.nerve.fleeT > 0 || this.grief.on && (this.grief.saw < 0.5 || this.grief.broke > 0.5) ? null : this.mood === 'maul' && victim ? victim.headAt : { x: p.x, y: p.y - p.height * 0.85 };
     char.kneel = this.mood === 'maul' && !body.knocked ? 1 : 0;
     char.seat = this.mood === 'maul' ? { x: R.hip.x, y: R.hip.y, lean: R.lean } : null;
     char.fours = this.walk.crash > 0.1 && body.onGround && !body.knocked ? 1 : 0;
     char.near = victim && Math.abs(victim.anchor.x - char.anchor.x) < 70 && !this.moves.air ? lumps(victim) : [];
     char.want = gesture(this, p, victim); char.gather = this.mood === 'maul' ? 0 : body.gather;
     char.toward = Math.abs(p.x - body.x) < 200 ? Math.sign(p.x - char.anchor.x) : 0;
-    if (this.lain > 0 && !body.knocked && this.mood === 'chase' && Math.abs(p.x - body.x) < 90 && !p.knocked) this.nerve.wake(Math.abs(p.x - body.x) < 46);      // (de pie, y con la guardia aún puesta)
+    if (this.lain > 0 && !body.knocked && this.mood === 'chase' && Math.abs(p.x - body.x) < 90 && !p.knocked) { this.nerve.wake(Math.abs(p.x - body.x) < 46); this.shaken = true; this.slipT = Math.min(this.slipT, 0); }      // (de pie, y con la guardia aún puesta)
     this.downed.update(dt, player, victim);
     if (body.knocked) this.rig.open += ((char.scrap.cover ? 0.9 : 0.35) - this.rig.open) * Math.min(1, dt * 12);
     char.update(dt, body.view());
@@ -293,7 +293,7 @@ export class Ghoul {
     const { body } = this, side = Math.sign(p.x - body.x) || 1, at = nav.at(body.x - h.X, body.y - h.Y);
     if (inside) this.last = nav.at(p.x - h.X, p.y - h.Y) ?? this.last;
     this.away = inside ? 0 : this.away + dt;
-    if ((this.mood === 'sleep' || this.mood === 'home') && this.notices(dt, p, beam, inside)) { this.lit = 0; this.stir(); return; }
+    if (this.unaware && this.notices(dt, p, beam, inside)) { this.stir(); return; }
     const D = this.char.dread;
     switch (this.mood) {
       case 'sleep': {
@@ -313,17 +313,20 @@ export class Ghoul {
         body.facing = side;
         // En cada arremetida se le escapa medio paso hacia ti
         if (this.lunge > 0.35 && Math.abs(p.x - body.x) > 34) { body.pace = 0.35; body.keys.add(side > 0 ? 'KeyD' : 'KeyA'); }
-        if (this.t > GHOUL_ROAR) { this.again = rnd(5, 9); this.glance = 2; this.be(this.out && this.grudge <= 0 ? 'home' : 'chase'); }
+        if (this.t > GHOUL_ROAR) { this.again = rnd(5, 9); this.be('chase'); }
         return;
       case 'chase': {
-        if (this.away > 0.6) { this.be('lurk'); return; }
+        if (this.away > 0.45) { this.hide(at, h, nav); return; }
         if (!at || !this.last) { this.walk.back(h, nav, this.t); return; }
         nav.aim(nav.inner(this.last));                         // (en la misma puerta no te sigue: te espera dentro)
         const gap = Math.abs(p.x - body.x);
+        // En otro piso no se queda a pensárselo: si no te alcanza desde ahí, va a por ti
+        this.idle = Math.abs(body.vx) < 12 && body.onGround && !this.walk.leap && !this.moves.kind && (this.walk.crash <= 0 || p.y < body.y) ? this.idle + dt : 0;
+        if (this.idle > 0.33 && Math.abs(p.y - body.y) > 40) { this.idle = 0; this.ambush.holdT = 0; this.ambush.calm = Math.max(this.ambush.calm, 0.6); this.prowl.drop(); this.char.dread.drop(); }
         if (this.moves.kind) return;
-        if (this.out && !p.knocked && this.outside(dt, p, gap, side)) return;
         if (this.weep(dt, p, gap, side, h, nav)) return;
         if (this.scared(dt, p, gap, side, at, h, nav)) return;
+        if (this.above(dt, p, gap, side, at, h, nav)) return;
         // (cara a cara, solo en el mismo suelo: si estás en otro piso o al otro lado de un agujero, va a por ti)
         const level = nav.flat(at, this.last) && Math.abs(p.y - body.y) < 34;      // (más arriba o más abajo no llega: se acerca)
         const R = this.prowl, near = body.onGround && !this.walk.leap && !p.knocked && this.walk.crash <= 0;
@@ -348,36 +351,21 @@ export class Ghoul {
         this.walk.go(dt, at, h, nav);
         return;
       }
-      case 'lurk': {                                           // por dentro, cerca de la salida, sin parar quieto. En cuanto no te ve, para adentro
-        if (inside && this.away === 0) { this.be('chase'); return; }
-        this.lost = Math.hypot(p.x - body.x, p.y - body.y) < 420 && this.sees(p) ? 0 : this.lost + dt;
-        if (this.lost > GHOUL_LOST || this.t > GHOUL_LINGER || !this.last) { this.howl = 0; this.again = Math.max(this.again, 1); this.be('home'); return; }
-        if (!at) { this.walk.back(h, nav, this.t); return; }
-        if (this.howl > 0) { body.facing = side; return; }
-        const door = nav.inner(this.last), goal = this.roam ?? door;
-        nav.aim(goal);
-        this.walk.rhythm(dt, 0.7, GHOUL_PACE[1] * 0.7, ['run', 'limp', 'crawl']);
-        if (nav.left(at) > 8) { this.stood = false; this.walk.go(dt, at, h, nav); return; }
-        // Ha llegado: un momento quieto, ladeando la cabeza
-        if (!this.stood && D.ready) { this.stood = true; body.facing = side; D.hold(rnd(0.9, 1.5), 0.36); }
-        if (D.on) return;
-        // Te grita, o da media vuelta y se va a otro lado, y vuelve
-        body.facing = side;
-        if (this.again < 0) { this.howl = GHOUL_ROAR; this.again = GHOUL_ROAR + rnd(2.5, 5); }
-        this.stood = false;
-        this.roam = this.roam && this.roam !== door ? door : nav.around(door, 90);
+      case 'lurk':                                             // agazapado, de cara a por donde vas a venir, sin un ruido
+        body.keys.add('KeyS');
+        if (inside && Math.abs(p.x - body.x) < 200 && Math.abs(p.y - body.y) < 60 && this.sees(p)) this.watch = side;
+        body.facing = this.watch;
+        if (!inside && D.ready) D.hold(rnd(0.9, 1.6), 0.3);
+        if (this.t > GHOUL_WAIT) { body.facing = this.face; this.be('sleep'); }
         return;
-      }
       case 'maul': return;                                     // (fight)
-      case 'home': {
+      case 'home': {                                           // corriendo, y sin parar: solo una vez, vuelve la cabeza y sigue
         const goal = nav.at(this.home.x - h.X, this.home.y - h.Y);
         if (!at || !goal) { this.walk.back(h, nav, this.t); return; }
         nav.aim(goal);
-        if (nav.left(at) < 9) { body.facing = this.face; this.be('sleep'); return; }
-        // Alejándose, vuelve solo la cabeza y sigue andando
-        if (this.t > 1.6 && this.t < 1.7 && !D.on && this.sees(p)) D.hold(1.3, 0.2);
-        if (this.out && (this.glance -= dt) < 0) { this.glance = rnd(3.2, 5.5); if (this.sees(p)) D.hold(1.2, 0.2); }
-        if (this.out) this.walk.rhythm(dt, 0.55, 1.15, ['limp', 'run']); else this.walk.rhythm(dt, this.t < 2.5 ? 0.8 : 0.3, this.t < 2.5 ? 1.3 : 0.75, ['limp', 'run']);      // (de la salida se aparta deprisa)
+        if (nav.left(at) < 9) { this.watch = this.way(at, nav); this.be('lurk'); return; }
+        if (this.t > 0.9 && this.t < 1 && !D.on && this.sees(p)) D.hold(0.9, 0.2);
+        this.walk.rhythm(dt, 1.2, GHOUL_PACE[1], ['run', 'crawl']);
         this.walk.go(dt, at, h, nav);
       }
     }
@@ -393,7 +381,7 @@ export class Ghoul {
     if (this.upT > 1.7 || G.t > 9) { G.stop(); this.char.dread.woke = true; this.rest = rnd(0.5, 1); this.postT = 0; return false; }
     // A pasitos, a trompicones: hipando anda, y con cada lamento se para y le ceden las piernas
     // (siempre hacia el mismo lado: si está sobre tus piernas, por donde tienes los pies)
-    const side = gap > 40 ? this.from = to : this.from, x = body.x - h.X, y = body.y - h.Y, off = (p.x - body.x) * side < 40, wall = !!this.world.raycast(body.x, body.y - 22, side > 0 ? Math.PI : 0, 16) || this.street(h, nav, x - side * 22, y - 20);
+    const side = gap > 40 ? this.from = to : this.from, x = body.x - h.X, y = body.y - h.Y, off = (p.x - body.x) * side < 40, wall = this.wall(body.x, body.y - 22, side > 0 ? Math.PI : 0, 16) || this.street(h, nav, x - side * 22, y - 20);
     this.backing = true; body.facing = side;
     this.walk.pace += ((wall || gap > 170 ? 0 : off ? 0.75 : G.broke * mix(0.72, 0.14, G.wail)) - this.walk.pace) * (1 - Math.exp(-dt / 0.12));
 
@@ -406,9 +394,11 @@ export class Ghoul {
   /** Lo que hace por miedo (nerve.ts): huir, recular o cubrirse. true = está en ello */
   private scared(dt: number, p: Prey, gap: number, side: number, at: Spot, h: House, nav: Nav): boolean {
     const { body, char, nerve: N } = this, x = body.x - h.X, y = body.y - h.Y;
-    this.trapped = [16, 30].some((d) => this.street(h, nav, x - side * d, y - 14) && this.street(h, nav, x - side * d, y - 26)) || !!this.world.raycast(body.x, body.y - 22, side > 0 ? Math.PI : 0, 30);
-    N.room = !this.trapped ? 2 : (this.street(h, nav, x - side * 24, y - 26) || this.world.raycast(body.x, body.y - 36, side > 0 ? Math.PI : 0, 20)) ? 0 : 1;
+    this.trapped = [16, 30].some((d) => this.street(h, nav, x - side * d, y - 14) && this.street(h, nav, x - side * d, y - 26)) || this.wall(body.x, body.y - 22, side > 0 ? Math.PI : 0, 30);
+    N.room = !this.trapped ? 2 : (this.street(h, nav, x - side * 24, y - 26) || this.wall(body.x, body.y - 36, side > 0 ? Math.PI : 0, 20)) ? 0 : 1;
     if (p.knocked) { N.drop(); return false; }                  // (en cuanto caes, se le pasa)
+    if (this.ambush.goal || this.dashT > 0) { N.drop(); return false; }           // (ya sabe a dónde va: ni se cubre ni duda)
+    if ((this.fed || (N.press > 0.6 || this.shaken) && !N.mad) && gap < 76 && this.slip(side, at, nav, h)) return false;
     if (N.broken && gap < 110 && Math.abs(p.y - body.y) < 60 && !this.walk.leap) {
       N.flee(); this.hole = this.refuge(p, at, h, nav); this.walk.how = 'run'; this.walk.beat = rnd(0.9, 1.6); this.walk.goal = GHOUL_PACE[1]; this.walk.pace = Math.max(this.walk.pace, 1.4); this.backing = false;
       if (!this.hole) { N.fleeT = 0; N.bite = true; }           // acorralado
@@ -421,7 +411,7 @@ export class Ghoul {
       if (this.jam > 0.35) { this.jam = 0; N.drop(); N.bite = true; this.rest = 0; body.facing = side; return false; }
       nav.aim(this.hole);
       if (nav.left(at) > 8) { this.walk.rhythm(dt, 1.1, GHOUL_PACE[1], ['run', 'limp', 'crawl']); this.walk.go(dt, at, h, nav); return true; }
-      N.fleeT = 0; N.sore *= 0.4; this.rest = rnd(0.4, 0.9); this.postT = 0;      // ha llegado: coge aire y se vuelve
+      N.fleeT = 0; N.sore *= 0.4; this.rest = rnd(0.15, 0.5); this.postT = 0; if (p.y - body.y > 40) this.ambush.settle();      // ha llegado: coge aire y se vuelve
       body.facing = side;
       return true;
     }
@@ -454,7 +444,8 @@ export class Ghoul {
     const far = nav.spots.map((s) => nav.left(s));
     nav.aim(at);
     let best: Spot | null = null, v = 70;
-    nav.spots.forEach((s, i) => { const mine = nav.left(s), q = Math.min(far[i], 260) - mine * 0.25; if (mine < 320 && mine < far[i] * 0.85 && nav.within(s) && q > v) { v = q; best = s; } });
+    nav.spots.forEach((s, i) => { const mine = nav.left(s), q = Math.min(far[i], 260) - mine * 0.25 + (you.y - s.y > 50 ? 70 : 0);      // (mejor hacia arriba)
+      if (mine < 320 && (mine < far[i] * 0.85 || Math.abs(s.x - at.x) > 70 && (s.x - at.x) * (you.x - at.x) <= 0 && mine < far[i]) && nav.within(s) && q > v) { v = q; best = s; } });
     return best;
   }
 
@@ -463,10 +454,10 @@ export class Ghoul {
     const { body } = this, d = gap - this.post, lurks = this.prowl.far, far = p.knocked ? [46, 70] : lurks ? this.prowl.posts : this.tired > 0.6 ? [70, 88] : [50, 72];
     this.backing = true;
     this.stuckT = Math.abs(d) > 5 && Math.abs(body.vx) < 5 ? this.stuckT + dt : 0;
-    if ((this.postT -= dt) <= 0 || this.stuckT > 0.5 || lurks && this.post < 96) { this.post = this.stuckT > 0.5 ? clamp(gap, lurks ? 96 : 24, lurks ? 150 : 90) : rnd(far[0], far[1]); this.postT = rnd(1.1, 2.1); this.stuckT = 0; }
+    if ((this.postT -= dt) <= 0 || this.stuckT > 0.5 || lurks && this.post < 96) { this.post = this.stuckT > 0.5 ? clamp(gap, lurks ? 96 : 24, lurks ? 150 : 90) : rnd(far[0], far[1]); this.postT = rnd(0.6, 1.3); this.stuckT = 0; }
     // A veces se le pasa todo: se yergue y viene hacia ti despacio, con los brazos colgando.
     const D = this.char.dread, N = this.nerve;
-    if (!p.knocked && D.ready && gap > 46 && this.rest > 0.3 && this.tired < 0.75 && N.press < 0.2 && !N.guarding) D.hold(rnd(1, 1.7), 0.3);
+    if (!p.knocked && D.ready && gap > 46 && this.rest > 0.3 && this.tired < 0.75 && N.press < 0.2 && N.sore < 1 && !N.guarding) D.hold(rnd(0.8, 1.3), 0.3);
     if (D.on && !p.knocked && !lurks) { this.post = 40; this.postT = 0; this.rest = Math.max(this.rest, 0.45 - D.held); }
 
     // (se para antes de llegar y no corrige por un par de píxeles)
@@ -476,14 +467,94 @@ export class Ghoul {
     if (this.walk.pace > 0.08 && Math.abs(d) > 4) body.keys.add(d * side > 0 ? 'KeyD' : 'KeyA');
   }
 
+  /** Harto de estar pegado a ti */
+  private get fed() { return this.brawl > GHOUL_HIGH.brawl; }
+
+  /** ¿Tiene detrás tantos px de suelo seguido? */
+  private clearRun(at: Spot, side: number, nav: Nav, far: number) { for (const s of nav.level(at, far)) if ((at.x - s.x) * side >= far - 8) return true; return false; }
+
+  /** Se te escapa: un tirón hacia atrás o, acorralado, por encima de ti. Ya lejos, se sube o da media vuelta y va a por ti (above). false = no tiene por dónde */
+  private slip(side: number, at: Spot, nav: Nav, h: House): boolean {
+    const { body, walk: W } = this, you = this.last;
+    if (this.slipT > 0 || !you || !body.onGround || W.leap || W.crash > 0) return false;
+    const back = this.clearRun(at, side, nav, this.fed ? 44 : 72);
+    let over = false;
+    if (!back || Math.random() < 0.3) for (const s of nav.level(at, 190)) if ((s.x - you.x) * side > 34 && s.y - s.top > 74 && (over = W.vault(s.x, s.y, h.X, side))) break;
+    if (!back && !over) return false;
+    this.slipT = rnd(GHOUL_HIGH.slip[0], GHOUL_HIGH.slip[1]); this.stun = this.brawl = 0; this.shaken = false; this.nerve.drop(); this.prowl.drop(); this.char.dread.drop(); this.backing = false;
+    W.how = 'run'; W.stiff = false; W.beat = 3; W.goal = GHOUL_PACE[1]; W.pace = Math.max(W.pace, 1.6); this.dashT = over ? 1.6 : 1.1;
+    if (over) body.facing = side; else { body.thrust(-side, 95, 150); body.lean.hit(side * 14, 1); }
+    return true;
+  }
+
+  /** La altura (ambush.ts): se sube, te acecha desde arriba y se te tira encima. true = está en ello */
+  private above(dt: number, p: Prey, gap: number, side: number, at: Spot, h: House, nav: Nav): boolean {
+    const { body, ambush: A, walk: W } = this, you = this.last!;
+    if (p.knocked) { A.drop(); this.dashT = 0; return false; }
+    const ready = body.onGround && !W.leap && W.crash <= 0;
+    // Primero se despega de ti
+    if (this.dashT > 0 && W.leap) { W.go(dt, at, h, nav); return true; }
+    if (this.dashT > 0 && ready) {
+      this.dashT -= dt;
+      if (gap < 104 && Math.abs(p.y - body.y) < 40 && this.clearRun(at, side, nav, 32)) {
+        this.backing = false; W.pace += (GHOUL_PACE[1] - W.pace) * (1 - Math.exp(-dt / 0.08)); body.pace = W.pace; body.keys.add(side > 0 ? 'KeyA' : 'KeyD'); body.keys.add('ShiftLeft');
+        return true;
+      }
+      this.dashT = 0;
+      if (!A.climb(nav, at, you, h.X, h.Y, true)) { body.facing = side; this.rest = 0; return false; }
+    }
+    if (ready) {
+      A.over(p.y - body.y > 45 && gap < 240 && !nav.cellar(you));
+      // Debajo del borde: se asoma y se te tira
+      const s = A.perch(nav, at, p.x - h.X, p.y - h.Y, h.X, h.Y);
+      if (s && this.rest < 0.6) {
+        const d = s.x + h.X - body.x;
+        this.backing = false;
+        if (Math.abs(d) < 5 || A.fits(body.x, body.y, p.x, p.y)) {      // (ya en el sitio, se tira: no se queda buscando el píxel)
+          A.spent(); this.begin('leap', side); this.moves.high = p.y - body.y; return true; }
+        W.pace += (1.3 - W.pace) * (1 - Math.exp(-dt / 0.12)); body.pace = W.pace * W.surge(0.15);
+        body.keys.add(d > 0 ? 'KeyD' : 'KeyA');
+        return true;
+      }
+      // Estás en el sótano: te espera junto al agujero, mirándolo
+      nav.aim(nav.inner(you));
+      if (A.guards(dt, nav, at, you)) { body.facing = side; if (this.char.dread.ready) this.char.dread.hold(rnd(0.7, 1.2), 0.36); return true; }
+      // Y a ratos, desde el mismo suelo, te deja y se va para arriba
+      if (!A.goal && gap > 34 && gap < 190 && Math.abs(p.y - body.y) < 34 && (gap > 95 || this.clearRun(at, side, nav, 64)) && A.climb(nav, at, you, h.X, h.Y)) {
+        this.prowl.drop(); W.how = 'run'; W.stiff = false; W.beat = 3; W.goal = GHOUL_PACE[1]; this.char.dread.drop();
+      }
+    }
+    if (!A.goal) {
+      if (p.y - body.y < 40 || !body.onGround || W.leap) return false;
+      if (A.holdT <= 0) { W.how = 'run'; W.stiff = false; W.beat = Math.max(W.beat, 0.5); W.goal = GHOUL_PACE[1]; return false; }      // (si baja, baja a por ti)
+      if (gap > 60 || !this.shadow(dt, p, at, h, nav)) {
+        // Va por su piso hasta lo más cerca de ti que llegue
+        let to = at;
+        for (const s of nav.level(at, 200)) if (Math.abs(s.x + h.X - p.x) < Math.abs(to.x + h.X - p.x)) to = s;
+        const d = to.x + h.X - body.x;
+        this.backing = false;
+        W.pace += ((Math.abs(d) > 6 ? 1.5 : 0) - W.pace) * (1 - Math.exp(-dt / 0.12)); body.pace = W.pace * W.surge(0.2);
+        if (Math.abs(d) > 6) { body.keys.add(d > 0 ? 'KeyD' : 'KeyA'); A.coming(dt); } else body.facing = side;
+      }
+      return true;
+    }
+    this.backing = false;
+    // Sigues pegado a él: aquí no trepa; te lo quita de encima y ya subirá
+    if (ready && gap < 48 && Math.abs(p.y - body.y) < 40) { A.drop(); this.nerve.bite = Math.random() < 0.6; this.rest = Math.min(this.rest, 0.15); return false; }
+    nav.aim(A.goal);
+    if (nav.left(at) < 10 && body.onGround) { A.settle(); return true; }
+    if (nav.left(at) === Infinity) { A.drop(); return false; }
+    W.rhythm(dt, 1.1, GHOUL_PACE[1], ['run', 'crawl']); W.go(dt, at, h, nav);
+    return true;
+  }
+
   /** Estás en otro piso: te sigue por el suyo, despacio y sin quitarte ojo, siempre más o menos debajo de ti (o encima). false = por ahí no se puede */
   private shadow(dt: number, p: Prey, at: Spot, h: House, nav: Nav): boolean {
     const { body } = this, to = nav.at(p.x + this.prowl.off - h.X, body.y - h.Y);
     if (!to || !nav.flat(at, to)) return false;
     const d = to.x + h.X - body.x, D = this.char.dread;
-    if (D.ready && Math.abs(d) < 20) D.hold(rnd(0.9, 1.5), 0.36);
     this.backing = true;
-    this.walk.pace += (smooth01((Math.abs(d) - 4) / 18) * (D.on ? 0 : 0.65) - this.walk.pace) * (1 - Math.exp(-dt / 0.16));
+    this.walk.pace += (smooth01((Math.abs(d) - 4) / 18) * (D.on ? 0 : 1) - this.walk.pace) * (1 - Math.exp(-dt / 0.16));
     body.pace = this.walk.pace * this.walk.surge(0.25);
     if (this.walk.pace > 0.08 && Math.abs(d) > 4) body.keys.add(d > 0 ? 'KeyD' : 'KeyA');
     return true;
@@ -532,6 +603,8 @@ export class Ghoul {
     const { body, moves: M, nerve: N } = this, gap = Math.abs(p.x - body.x), dir = Math.sign(p.x - body.x) || body.facing;
     if (M.kind) {
       body.keys.clear();
+      // (asomado arriba: si te has quitado de debajo, no se tira)
+      if (M.high && M.phase === 'wind' && !this.ambush.fits(body.x, body.y, p.x, p.y)) { M.stop(); this.rest = 0.3; this.ambush.again(); return; }
       const end = M.update(dt, player, victim);
       if (end === 'on') { M.stop(); this.mount(player, victim); }
       else if (end === 'next') { N.keep(2.2); this.begin('back', dir); }
@@ -540,6 +613,9 @@ export class Ghoul {
         const more = M.kind !== 'leap' && N.vent(M.hit) && this.leaps(gap, dir, p, h, nav);
         M.stop();
         if (more) { this.begin('leap', dir); return; }
+        // Ha soltado lo suyo y le estabas dando: no se queda a ver qué pasa
+        const at = this.fed || N.sore > 0.8 && gap < 80 && Math.random() < 0.85 ? nav.at(body.x - h.X, body.y - h.Y) : null;
+        if (at && inside && this.slip(dir, at, nav, h)) return;
         this.rest = mix(GHOUL_REST[0], GHOUL_REST[1], this.tired) + rnd(0, 0.45); this.postT = 0;
       }
       return;
@@ -547,9 +623,10 @@ export class Ghoul {
     if (this.mood !== 'chase' || !inside || this.walk.leap || this.walk.crash > 0 || !body.onGround || Math.abs(p.y - body.y) > 34 || gap > 135) return;
     if (player.scrambling || player.knocked && this.lie <= 5) { this.rest = Math.max(this.rest, 0.4); return; }      // (te deja ponerte de pie)
     if (this.grief.on) { this.rest = Math.max(this.rest, 0.4); return; }
-    if (N.fleeT > 0) return;
+    if (N.fleeT > 0 || this.dashT > 0) return;                   // (decidido a irse, se va)
     // Harto de cobrar: con lo que tenga más a mano, y ya no lo paras a puñetazos
     if (N.mad && this.stun <= 0 && gap < 80) { N.keep(2.8); this.begin(gap < 44 && Math.random() < 0.65 ? 'back' : 'rake', dir); return; }
+    if (this.ambush.goal) return;                                // (se está yendo para arriba)
     N.watch(dt, gap < 60 && victim.punching, gap < 50 && p.vx * dir < -45, this.tired);
     // Acaba de parar uno, o no tiene salida: la devuelve según está
     if (N.bite && gap < 48) { N.drop(); this.begin('back', dir); return; }
@@ -571,7 +648,7 @@ export class Ghoul {
   private mount(player: Player, victim: Character) {
     const { body, char } = this, D = Math.sign(body.vx) || body.facing, v = Math.max(0, (body.vx - player.vx) * D), low = Math.max(player.crouch, player.want.down ? 0.5 : 0) * (player.onGround ? 1 : 0);
     if (!player.knocked) {
-      const push = v * 0.6;
+      const push = v * 0.6 + (this.moves.high ? 0.4 * Math.max(0, body.vy) : 0);      // (desde arriba, el peso entero)
       victim.flinch(false, D, 0.7);
       if (push * (1 - 0.62 * low) < 62) { player.stagger(D * push, 0.7, 0.3); body.vx = -D * v * 0.35; body.fall(-D, 0.5); this.rest = 1.5; return; }
       player.vx += D * push; player.topple(D);
@@ -635,7 +712,7 @@ export class Ghoul {
     if (this.moves.ramming) { const D = this.moves.dir; if ((player.x - body.x) * D > 0 && touch(char, victim, D, player.onGround ? 0 : 7)) { this.moves.crash(player, victim); this.bumpT = 0.4; } return; }
     const hit = collide(body, char, player, victim, this.walk.leap?.air ? 0.2 : 0.6, !!this.moves.kind);      // (subiendo de un salto a donde estás, el que se aparta eres tú)
     if (!hit) return;
-    if (this.mood === 'sleep' || this.mood === 'home' && !this.out) { this.lit = 0; this.be('rouse'); }      // (volviéndose por la calle, un roce le da igual)
+    if (this.unaware) this.stir();
     const { closing } = hit, hard = crashOf(closing);
     if (hard <= 0 || this.bumpT > 0) return;
     // Se nota en los dos, y a él lo tambalea más
@@ -657,7 +734,6 @@ export class Ghoul {
   hitAt(x: number, y: number, dx: number, dy: number, power = 1) {
     const { char, body, moves: M } = this;
     char.dread.drop(); this.grief.stop(); this.prowl.drop();
-    this.grudge = Math.max(this.grudge, this.out && this.mood === 'home' ? GHOUL_GRUDGE[1] : GHOUL_GRUDGE[0]);
     if (body.knocked) {                                          // en el suelo o levantándose (downed.ts)
       let i = char.partAt(x, y);
       if (i < 0) { if (!this.aim.bodyAt(x, y)) return false; i = 1; }
@@ -692,14 +768,15 @@ export class Ghoul {
     char.hurt(zone, dx, dy, (0.62 + 0.38 * Math.min(P, 2.4)) * (riding ? 1.5 : mad && M.kind ? 0.6 : 1), this.aim.arm);
     if (this.life <= 0) { this.die(side); return true; }
     if (riding) { this.rider.hit(-this.rider.dir * (68 + 38 * Math.abs(dx)) * Math.min(P, 1.4), dy * 110 * P, head, (head ? 0.33 : 0.2) * P); return true; }
-    if (!this.awake) this.stir(); else if (this.mood === 'roar') this.be('chase');
+    if (this.unaware) this.stir(); else if (this.mood === 'roar') this.be('chase');
+    if (this.walk.climb.on && this.walk.climb.up > 0.5) return true;      // (ya tiene medio cuerpo arriba)
     if (this.walk.climb.on) { this.walk.climb.stop(); body.fall(side, rnd(0.3, 0.6)); return true; }      // (colgado no se aguanta: al suelo)
-    this.howl = 0; this.walk.crash = Math.min(this.walk.crash, 0.1); this.walk.leap = null;
+    this.walk.crash = Math.min(this.walk.crash, 0.1); this.walk.leap = null;
     // Cargando, el peso lo tiene en la pierna de atrás; vendido, por delante de los pies: en los dos casos se aguanta peor
     const loose = M.kind && M.phase === 'wind' ? 1.35 : M.kind && M.phase === 'after' ? 1.2 : 1, height = head ? 1 : zone === 'chest' ? 0.7 : zone === 'belly' ? 0.25 : zone === 'leg' ? -0.7 : 0.5;
     body.lean.hit(side * 58 * P ** 2 * loose * (1 + 0.4 * this.tired) * (mad ? 0.35 : 1), height);      // (uno flojo lo mece; uno con todo el cuerpo detrás, más de lo que se corrige con un paso)
     if (M.air && mad && power < 1.7) { body.vx *= 0.88; return true; }
-    if (M.air) { body.vx *= 0.35; body.vx += side * 60 * P; if (P > 0.9) body.fall(side, rnd(0.3, 0.5)); return true; }
+    if (M.air) { body.vx *= 0.35; body.vx += side * 60 * Math.min(P, 1.8); if (P > 0.9) body.fall(side, rnd(0.3, 0.5)); return true; }
     if (M.committed && mad) { body.vx = body.vx * 0.92 + side * 8 * P; return true; }
     if (M.committed) { body.vx = body.vx * (1 - 0.25 * Math.min(2, P)) + side * 30 * P; if (P < 1.7) return true; }      // ya lanzado, lo frenas; pararlo cuesta uno de los gordos
     if (mad && M.kind && M.phase === 'wind') { M.through = true; body.vx += side * 12 * P; N.sore += 0.5 * P; return true; }
@@ -709,7 +786,7 @@ export class Ghoul {
     body.vx = body.vx * 0.5 + side * 28 * P;
     this.back2 = { d: side, t: 0.12 + 0.08 * P, v: 30 + 20 * P }; body.reel(0.1 + 0.08 * P);
     // (si le está lloviendo, el miedo lo espabila antes)
-    this.stun = (0.16 + 0.15 * Math.min(P, 2.5)) * (1 - 0.55 * clamp(N.press - 0.4, 0, 1)); this.rest = clamp(this.rest, 0.15, 0.4); this.postT = 0;
+    this.stun = (0.16 + 0.15 * Math.min(P, 2.5)) * (1 - 0.55 * clamp(N.press - 0.4, 0, 1)) * (this.ambush.goal || this.dashT > 0 ? 0.4 : 1); this.rest = clamp(this.rest, 0.15, 0.4); this.postT = 0;
     if (zone === 'leg') { this.walk.how = 'limp'; this.walk.beat = 1.6; this.walk.goal = GHOUL_PACE[0]; }
     return true;
   }
@@ -742,7 +819,7 @@ export class Ghoul {
     if (this.mood === 'maul') { const v = R.velocity; body.vx = v.x; body.vy = v.y; R.on = false; this.mood = 'chase'; }
     this.dead = true; this.life = 0; this.walk.leap = null; this.walk.climb.stop(); this.moves.stop(); this.grief.stop(); char.dread.drop();
     char.seat = null; char.kneel = char.fours = char.hanging = char.leaping = char.curl = char.beat = 0; char.scrap.cover = false; char.through = false; this.rig.grip = 0;
-    this.stun = 0; this.twitch = 2.2; this.gone = 0;
+    this.stun = 0; this.spasms = [0.75, 1.5].map((at) => ({ at: at + rnd(0, 0.35), i: [10, 13, 4, 7][Math.random() * 4 | 0], x: rnd(-1, 1) })); this.gone = 0; char.lifeless = true;
     if (body.knocked) char.fallBack(); else body.fall(side, 0);
     this.onDeath?.();
   }
@@ -776,6 +853,14 @@ export class Ghoul {
     char.kick(2, f, 0); char.kick(1, f * 0.7, 0);
   }
 
+  /** Un par de espasmos: una rodilla o un codo se encoge despacio y se suelta. Pocos y con peso: muchos tirones sueltos parecían un fallo */
+  private shudder(dt: number) {
+    for (const { at, i, x } of this.spasms) {
+      const k = (this.gone - at) / 0.28;
+      if (k > 0 && k < 1) this.char.kick(i, x * 700 * Math.sin(k * Math.PI) * dt, -1500 * Math.sin(k * Math.PI) * dt);
+    }
+  }
+
   /** Muerto: el cuerpo se queda donde caiga, con unas últimas sacudidas. Sigue siendo un cuerpo: lo apartas al pasar, tropiezas con él, le caes encima, le pegas */
   private rot(dt: number, player: Player, victim: Character | null) {
     const { body, char } = this;
@@ -790,7 +875,7 @@ export class Ghoul {
     if (player.onGround && this.fellV > 110) char.stomp(player.x, player.y, this.fellV);
     this.fellV = player.onGround || player.knocked ? 0 : player.vy;
     body.knockT = 1e6; body.keys.clear();
-    if (this.twitch > 0 && (this.twitch -= dt) < 2.1 && Math.random() < dt * 7 * this.twitch) char.kick([5, 8, 2, 11, 14][Math.random() * 5 | 0], rnd(-1, 1) * 160, rnd(-150, -40));
+    this.shudder(dt);
     this.slump(dt);
     body.update(dt, false);
     this.rig.open += (0.55 - this.rig.open) * Math.min(1, dt * 5);

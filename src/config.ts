@@ -58,7 +58,6 @@ export const BACK_TINT = [0.84, 0.9, 1.0];   // color del fondo: más oscuro y f
 export const BACK_BASE = 0.6;                  // luz de base de todo el fondo (formaciones y cuevas): oscuro salvo donde le da el sol
 export const BACK_RELIEF = 0.5;                // relieve de las piedras del fondo (el terreno tiene más)
 export const ROCK_VARIATION = 0.14;            // manchas grandes más claras y más oscuras en el terreno (0 = todo igual)
-export const THIN_BOXES = 12;                 // suelos finos de una casa (los que se cruzan al saltar) que caben a la vez en la luz de los sprites
 export const MAX_LIGHTS = 16;
 // Sombras de las luces dinámicas: cada píxel lanza un rayo hacia cada luz por el campo del terreno, a saltos (sphere tracing)
 export const SHADOW_STEPS = 32;                // saltos máximos por rayo (más = sombras correctas más lejos, pero más caro)
@@ -111,7 +110,6 @@ export const CAVE_WALL_BRIGHTNESS = 0.4;       // lo claro que es ese fondo resp
 
 // ── Mundo ────────────────────────────────────────────────
 export const CHUNK_SIZE = 256;    // lado de un chunk, en píxeles
-export const SEED = 12345;        // misma semilla = mismo mundo
 export const NEW_SEED_KEY = 'KeyR';      // al pulsarla, se carga un mundo nuevo con una semilla aleatoria
 
 // Cuántos chunks extra se cargan alrededor de la pantalla
@@ -494,6 +492,21 @@ export const BEETLE_WING_ALPHA = 0.6;          // lo opacas que son las alas ple
 export const BEETLE_WING_BLUR = 0.26;          // y batiendo
 export const BEETLE_WOBBLE = 1;                // vaivén lento del cuerpo al flotar en el aire (0 = nada)
 export const BEETLE_ACCEL = 170;               // lo que acelera, frena y gira volando (px/s²; bajo = pesado)
+// Nidos de coleópteros (entities/nests.ts): en cualquier terreno, menos donde se abre una cueva
+export const NEST_CELL = 4200;                 // como mucho uno por tramo de tantos px
+export const NEST_CHANCE = 0.8;                // probabilidad en cada tramo
+export const NEST_TRIES = 12;                  // sitios que se prueban en cada tramo
+export const NEST_START_CLEAR = 700;           // ninguno a menos de tantos px del inicio
+export const NEST_AHEAD = 4500;                // se dibujan (en otro hilo) a tantos px de la vista...
+export const NEST_KEEP = 1500;                 // ...y se ponen a tantos
+export const NEST_BEETLES = 3;                 // coleópteros que viven en cada uno (como mucho, uno más que agujeros abiertos)
+export const NEST_REST = [2, 9];               // s que pasan dentro antes de volver a salir
+export const NEST_SHY = 75;                    // con el personaje a menos de tantos px, no salen, y el que asomaba se esconde
+export const NEST_DENT = 2.4;                 // lo que cede la carne del nido al pisarla (píxeles)
+export const NEST_DENT_WIDTH = 9;             // a cuánto del pie abulta más
+export const NEST_DENT_DEEP = 34;             // hasta dónde se nota hacia dentro
+export const NEST_STIR = 0.13;                // lo que empuja la piel lo que se revuelve en los agujeros llenos (parte del radio)
+
 export const BEETLE_OUCH = 1;                  // lo exagerado que es el latigazo cuando le pegan (0 = solo retrocede)
 export const BEETLE_SCARE = 34;                // a qué distancia del jugador echa a volar (corriendo, casi el doble)
 
@@ -725,23 +738,20 @@ export const HOUSE_HOLE_SUN = 1.6;            // cuánto sol dejan en la pared d
 
 // ── Ghouls ──
 export const GHOULS: boolean = true;             // duerme uno en el rincón más oscuro de cada casa
-export const GHOUL_LIT = 0.22;                   // s que tiene que darle la linterna para despertarlo
-export const GHOUL_HEAR = 62;                    // pasar de pie más cerca que esto (px) lo despierta aunque no haya luz...
-export const GHOUL_HEAR_RUN = 130;               // ...y corriendo, desde aquí. A gatas, nunca
+export const GHOUL_LIT = 0.08;                   // s que tiene que darle la linterna para despertarlo
+export const GHOUL_GLOW = 110;                   // con la linterna encendida más cerca que esto (px), aunque no le apuntes, acaba notándola
+export const GHOUL_HEAR = 76;                    // pasar de pie más cerca que esto (px) lo despierta aunque no haya luz...
+export const GHOUL_HEAR_RUN = 160;               // ...y corriendo, desde aquí. A gatas, nunca
 export const GHOUL_ROAR = 2.7;                   // lo que dura el grito (s)
 export const GHOUL_PACE = [0.5, 2];           // persiguiendo: lo despacio y lo deprisa que va (1 = el personaje andando)
 export const GHOUL_PAIN = 0.55;                     // cuánto le duele: cada cuánto le dan espasmos y calambrazos (0.5 = la mitad, 2 = el doble)
 export const GHOUL_ARM = [5, 6];                 // lo que se le acortan el brazo y el antebrazo respecto a su dibujo (px)
-export const GHOUL_LINGER = 14;                  // s que da vueltas cerca de la salida, si te sigue viendo fuera
-export const GHOUL_LOST = 1.1;                   // s sin verte (estando tú fuera) para volverse adentro
-export const GHOUL_HEADS = 2;                    // cabezas distintas: ghoul_head.png y ghoul_head_1.png, _2..., cada una con su ghoul_jaw del mismo número
+// Si sales de su casa, corre a esconderse en lo más hondo y te espera despierto
+export const GHOUL_WAIT = 45;                    // s que te espera ahí antes de volver a dormirse
+export const GHOUL_SPRING = 105;                 // esperándote, se te echa encima si te ve más cerca que esto (px), aunque vayas a gatas
+export const GHOUL_HEADS = 3;                    // cabezas distintas: ghoul_head.png y ghoul_head_1.png, _2..., cada una con su ghoul_jaw del mismo número
 export const GHOUL_SPAWN: boolean = false;       // uno suelto donde se empieza, para probar la pelea a campo abierto
 export const GHOUL_DOOR = 44;                    // no se acerca a la calle más que esto (px)
-// Si lo cabreas (le pegas, o lleváis un rato peleando) y te vas, sale a por ti
-export const GHOUL_GRUDGE = [13, 5];             // lo que le dura fuera (s): se le gasta si no te tiene al lado, y sin verte 2,5 veces más deprisa; y lo que recupera de un golpe volviéndose a casa
-export const GHOUL_FEUD = 7;                     // s de pelea dentro que lo cabrean sin que le pegues
-export const GHOUL_LEASH = 560;                  // lo que se aleja de su casa (px)
-export const GHOUL_SILL = 0.95;                  // s que duda en el umbral antes de salir
 export const GHOUL_LIFE = 26;                    // lo que aguanta: un puñetazo quita 1, y en la cabeza 2 (Infinity = no muere, para probar la pelea)
 export const GHOUL_CORPSE = [3.5, 13];           // muerto: s hasta que empieza a consumirse, y lo que tarda en no quedar nada
 export const GHOUL_SMOKE = 1;                    // el humo que echa al consumirse (0 = nada, 2 = el doble)
@@ -759,6 +769,9 @@ export const GHOUL_MOVES = {
 // fury = los golpes seguidos que aguanta antes de devolvértela pase lo que pase (entre uno y otro), y cool = lo que se le pasa por segundo;
 // finish = las veces que, si te ha dado así, remata echándosete encima; spring = los pasitos atrás que son para coger impulso y volver
 export const GHOUL_NERVE = { limit: 6, heal: 0.25, wits: 0.42, counter: 0.7, block: 0.3, fury: [2.4, 3.6], cool: 0.8, finish: 0.7, spring: 0.8 };
+// La altura (ambush.ts): every = cada cuánto se le ocurre subirse a un piso; far = lo largo que puede ser el camino; hold = lo que acecha desde arriba;
+// slip = cada cuánto se te puede escapar si le estás cascando; again = lo que tarda en volver a tirarse; guard = lo que te espera junto al agujero si te metes en el sótano (s, y px)
+export const GHOUL_HIGH = { every: [4, 8], far: 400, hold: [1.2, 2.4], again: [2, 4], guard: [0.9, 1.7], slip: [2.5, 4.5], brawl: 2.8 };
 export const GHOUL_REST = [0.2, 1];         // lo que espera entre un ataque y otro: fresco y cansado (s)
 export const RAKE_PUSH = 125;                  // lo que te empuja una garra (px/s) a la velocidad GHOUL_HAND
 export const RAM_TOPPLE = 120;                  // embistiendo: desde qué choque te tira al suelo (px/s). Agachado lo aguantas; yendo andando hacia él, casi

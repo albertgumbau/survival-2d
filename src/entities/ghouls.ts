@@ -9,15 +9,14 @@ import { Ghoul, type Beam } from './ghoul/ghoul';
 import type { HouseData } from './house/shape';
 import { Crumbs } from './ghoul/crumbs';
 import { Nav } from './ghoul/nav';
-import { Yard } from './ghoul/yard';
 import { GHOUL_PARTS } from './ghoul/rig';
 import { TONES, dye, skinRelief } from './ghoul/skin';
 
-// Los ghouls de las casas: uno en cada una, en lo más oscuro, siempre el mismo para la misma semilla. Van y vienen con su casa.
+// Los ghouls de las casas: uno en cada una de las medianas y grandes, en lo más oscuro donde haya sitio para pelear, siempre el mismo para la misma semilla. Van y vienen con su casa.
 
-interface Den { nav: Nav; ghouls: Ghoul[]; /** La casa con la calle de alrededor, para salir a por ti */ yard?: Yard }
+interface Den { nav: Nav; ghouls: Ghoul[] }
+const SMALL = ['choza'];        // las casas en las que no cabe una pelea: ahí no hay
 const ROOM = 30;                // lo que necesita entre los pies y la pared a la que mira (px)
-const LOST = 4;                 // si sale y se queda donde ya no hay mundo a tu alrededor, tarda estos s en volver a su rincón
 const ACTIVE = 700;             // a más distancia de su casa que esto, ni respiran (px)
 
 /** La misma pieza con menos filas por el medio: los extremos quedan como están */
@@ -93,12 +92,16 @@ export class Ghouls {
   }
 
   private settle(h: House): Den {
-    const nav = new Nav(h.im), nooks = nav.nooks(this.world.shared.uniforms.uSunDir as Float32Array), R = (k: number) => hashSeq(h.site.seed, 7717, k);
-    const ghouls = nooks.slice(0, this.dead.has(h.site.seed) ? 0 : 1).map((s, i) => {
+    const nav = new Nav(h.im), nooks = SMALL.includes(h.site.kind) ? [] : nav.nooks(this.world.shared.uniforms.uSunDir as Float32Array), R = (k: number) => hashSeq(h.site.seed, 7717, k);
+    const lairs = nooks.map((s) => {
       // De cara a la pared que tenga más cerca, que es darte la espalda
       const wall = (d: number) => { for (let k = 0; k < 60; k++) for (const y of [24, 40, 50]) if (h.im.tiles[(s.y - y) * h.im.w + s.x + d * k] !== 1) return k; return 60; };
       const face = wall(1) < wall(-1) ? 1 : -1, back = Math.max(0, Math.min(ROOM - wall(face), wall(-face) - 12));    // (encorvado, la cabeza le asoma por delante)
-      const g = new Ghoul(this.world, ...this.pieces(R(9), R(11), h.site.seed), this.skin, { x: h.X + s.x - face * back, y: h.Y + s.y - 2 }, face, R(3 + i) < 0.5);
+      return { x: h.X + s.x - face * back, y: h.Y + s.y - 2, face };
+    });
+    const ghouls = lairs.slice(0, this.dead.has(h.site.seed) ? 0 : 1).map((s) => {
+      const g = new Ghoul(this.world, ...this.pieces(R(9), R(11), h.site.seed), this.skin, s, s.face, R(3) < 0.5);
+      g.lairs = lairs;
       g.onDeath = () => this.dead.add(h.site.seed);
       this.join(g);
       return g;
@@ -146,9 +149,6 @@ export class Ghouls {
   /** Un muerto se consume (Ghoul.consume). false = ya no queda nada */
   private lasts(g: Ghoul) { if (g.left <= 0) { this.remove(g); this.crumbs.forget(); } return g.left > 0; }
 
-  /** ¿Hay mundo hecho ahí? (lo que no lo está cuenta como roca: se quedaría dentro) */
-  private around(x: number, y: number) { return this.world.inHouse(x, y - 20) || [-150, 0, 150].every((d) => this.world.isLoaded(x + d, y - 20) && this.world.isLoaded(x + d, y + 30)); }
-
   update(dt: number, p: Player) {
     if (!GHOULS) return;
     this.crumbs.update(dt, p);
@@ -171,18 +171,8 @@ export class Ghouls {
       if (!near && !d) continue;
       if (!d) this.dens.set(h, d = this.settle(h));
       for (const g of d.ghouls) {
-        const b = g.body, on = g.out ? this.around(b.x, b.y) : near;
-        g.char.container.visible = g.rig.relief.visible = on;
-        g.astray = g.out && !on ? g.astray + dt : 0;
-        if (g.astray > LOST && !g.dead) g.recall();
-        if (!on) continue;
-        // El mapa de fuera se va haciendo mientras te persigue por dentro
-        if (g.awake && !g.dead) (d.yard ??= new Yard(this.world, h)).work(0.8);
-        const Y = d.yard;
-        if (Y?.ready && !h.inside && g.follows && Y.holds(p.x, p.y)) g.follow(h, d.nav);
-        g.settles(h.inside);
-        if (g.out && Y) g.update(dt, p, this.victim, this.beam, g.mood !== 'home' || h.inside, Y.box, Y.nav);
-        else g.update(dt, p, this.victim, this.beam, h.inside, h, d.nav);
+        g.char.container.visible = g.rig.relief.visible = near;
+        if (near) g.update(dt, p, this.victim, this.beam, h.inside, h, d.nav);
       }
       d.ghouls = d.ghouls.filter((g) => this.lasts(g));
     }

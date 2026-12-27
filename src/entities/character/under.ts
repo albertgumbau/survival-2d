@@ -3,7 +3,7 @@ import { Spring } from '../../core/spring';
 import { clamp, mix, smooth01, wrap } from '../../util/math';
 import type { PunchHooks } from './arms';
 import type { Ground } from './ground';
-import type { Ragdoll } from './ragdoll';
+import { BEAT, type Ragdoll } from './ragdoll';
 import { L_LO_ARM, L_UP_ARM, ik, type Vec } from './skeleton';
 
 // Tirado con alguien encima. Aquí no hay ninguna regla que diga "no te levantas": el cuerpo es el ragdoll, el otro es un peso que se
@@ -80,7 +80,7 @@ export class Under {
     this.t += dt; this.punchT += dt; this.rowT += dt; if (this.rowT > LAPSE) this.row = 0; if (this.next) this.punch();
     this.daze = Math.max(0, this.daze - dt); this.burst -= dt;
     // (el golpe te clava al suelo, no te hace resbalar)
-    if (this.shock > 0.05) for (const i of TRUNK) rag.kick(i, -(P[i].x - P[i].px) / dt * Math.min(0.6, this.shock), 0);
+    if (this.shock > 0.05) for (const i of TRUNK) rag.kick(i, -(P[i].x - P[i].px) / BEAT * Math.min(0.6, this.shock), 0);
     this.shock *= Math.exp(-dt / 0.16);
     this.pose(dt);
     const { t } = this, F = this.power, on = P.some((q) => this.ground.solid(q.x, q.y + 3)), floor = this.ground.at(P[0].x, P[0].y - 14);
@@ -92,7 +92,7 @@ export class Under {
 
     // Para arriba: cadera, pecho y cabeza, cada uno a donde estaría sentándose. La fuerza sale del suelo: sin tocarlo, no hay
     if (on) for (const i of TRUNK) {
-      const h = i === 2 ? 32 : i === 1 || i === 3 || i === 6 ? 23 : 13, q = P[i], v = (q.y - q.py) / dt, far = q.y - (floor - h);
+      const h = i === 2 ? 32 : i === 1 || i === 3 || i === 6 ? 23 : 13, q = P[i], v = (q.y - q.py) / BEAT, far = q.y - (floor - h);
       const push = clamp(far * 260 - v * -26, 0, UNDER_LIFT) * this.lift * F + (this.burst > 0 && floor - P[0].y < 20 ? UNDER_BURST * F * this.force * (i === 0 || i > 8 ? 1.5 : 0.55) : 0);
       rag.kick(i, W.x * push * 0.16 * dt, -push * dt);
     }
@@ -102,7 +102,7 @@ export class Under {
     // De lado, a empellones: clava los talones, tira, y coge aire
     if (W.x && on) {
       this.stroke = (this.stroke + dt / 0.62) % 1;
-      const k = smooth01(this.stroke / 0.2) * (1 - smooth01((this.stroke - 0.45) / 0.2)), v = (P[0].x - P[0].px) / dt * W.x;
+      const k = smooth01(this.stroke / 0.2) * (1 - smooth01((this.stroke - 0.45) / 0.2)), v = (P[0].x - P[0].px) / BEAT * W.x;
       if (v < 70) for (const i of TRUNK) rag.kick(i, W.x * UNDER_PUSH * F * k * (i === 0 || i > 8 ? 1.25 : 0.85) * dt, -UNDER_PUSH * 0.32 * F * k * (i === 0 || i > 8 ? 1 : 0) * dt);
     } else this.stroke = 0;
 
@@ -135,7 +135,7 @@ export class Under {
   /** Un músculo tira de un punto hacia ahí, y el tronco nota el tirón al revés (back = cuánto: lo demás lo aguanta el suelo) */
   private pull(dt: number, i: number, x: number, y: number, k: number, most: number, damp = 20, back = 1) {
     const { rag } = this, q = rag.pts[i], T = rag.pts[i < 9 ? 1 : 0];
-    let ax = k * (x - q.x) - damp * ((q.x - q.px) - (T.x - T.px)) / dt, ay = k * (y - q.y) - damp * ((q.y - q.py) - (T.y - T.py)) / dt - 900;
+    let ax = k * (x - q.x) - damp * ((q.x - q.px) - (T.x - T.px)) / BEAT, ay = k * (y - q.y) - damp * ((q.y - q.py) - (T.y - T.py)) / BEAT - 900;
     const l = Math.hypot(ax, ay), c = l > most ? most / l : 1; ax *= c; ay *= c;
     rag.kick(i, ax * dt, ay * dt);
     for (const j of TRUNK) rag.kick(j, -ax * back * dt / 7, -ay * back * dt / 7);
@@ -190,7 +190,7 @@ export class Under {
     const w = smooth01((k - 0.28) / 0.1) * (1 - smooth01((k - 0.6) / 0.3));
     // La espalda va a un ángulo y vuelve: es un golpe, no levantarse
     const a = mix(k < 0.3 ? 0.1 : 0.25, 1.05 + 0.08 * this.row, w), l = Math.hypot(C.x - H.x, C.y - H.y);
-    let ax = 1000 * (H.x + d * Math.cos(a) * l - C.x) - 36 * ((C.x - C.px) - (H.x - H.px)) / dt, ay = 1000 * (H.y - Math.sin(a) * l - C.y) - 36 * ((C.y - C.py) - (H.y - H.py)) / dt;
+    let ax = 1000 * (H.x + d * Math.cos(a) * l - C.x) - 36 * ((C.x - C.px) - (H.x - H.px)) / BEAT, ay = 1000 * (H.y - Math.sin(a) * l - C.y) - 36 * ((C.y - C.py) - (H.y - H.py)) / BEAT;
     const f = Math.hypot(ax, ay), most = 9000 * F, c = f > most ? most / f : 1; ax *= c; ay *= c;
     for (const j of [1, 2, 3, 6]) rag.kick(j, ax * dt, ay * dt);
     rag.kick(3 + i * 3, dx * 1500 * w * F * dt, dy * 1500 * w * F * dt);

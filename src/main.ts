@@ -1,7 +1,7 @@
 import { Blow } from './entities/character/blow';
 import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphics, RenderTexture, Sprite, Texture, TextureSource, UniformGroup, defaultFilterVert } from 'pixi.js';
 import {
-  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE, SEED, NEW_SEED_KEY,
+  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE, NEW_SEED_KEY,
   TERRAIN_PIXEL_SIZE, CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
   CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, GOTO_KEY, PLAYER_HEIGHT, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
   FLASH_BATTERY, FLASH_WEAK, PALETTE_COLORS, PUNCH_COMBO, PUNCH_STEP, PUNCH_KNOCK, PUNCH_RECOIL, STAMINA, HIT_CAMERA, PUNCH_CAMERA, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, GHOUL_SMOKE, DUST_INDOOR_MORE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
@@ -30,6 +30,7 @@ import { CHAR_PARTS, Rig } from './entities/character/rig';
 import { Lighting } from './render/lighting';
 import { Dust } from './fx/dust';
 import { Houses } from './entities/houses';
+import { Nests } from './entities/nests';
 import { Ghouls } from './entities/ghouls';
 import { SmokeView } from './fx/smokeView';
 import { Bars } from './fx/bars';
@@ -56,9 +57,11 @@ async function start() {
   const shaders = warmShaders(app.renderer);     // la gráfica los va compilando mientras se carga lo demás
 
   // El terreno se dibuja directamente en pantalla, a resolución real (bordes finos)
-  // La semilla puede venir en la dirección (?seed=123). La tecla de nuevo mundo recarga con una aleatoria.
-  const urlSeed = Number(new URLSearchParams(location.search).get('seed'));
-  const seed = Number.isFinite(urlSeed) && urlSeed > 0 ? urlSeed : SEED;
+  // La semilla puede venir en la dirección (?seed=123). Si no, una al azar, que se apunta ahí: al recargar sigue el mismo mundo
+  const anySeed = () => 1 + Math.floor(Math.random() * 999999);
+  const query = new URLSearchParams(location.search), urlSeed = Number(query.get('seed'));
+  const seed = Number.isFinite(urlSeed) && urlSeed > 0 ? urlSeed : anySeed();
+  if (seed !== urlSeed) { query.set('seed', String(seed)); history.replaceState(null, '', `?${query}`); }
   const rockTexture = await Assets.load(TERRAIN_TEXTURE);
   const sandTexture = await Assets.load(SAND_TEXTURE);
   const mossTexture = await Assets.load(MOSS_TEXTURE);
@@ -69,8 +72,7 @@ async function start() {
   const lighting = new Lighting(SKY_TOP_COLOR, SKY_BOTTOM_COLOR);
   window.addEventListener('keydown', (e) => {
     if (e.code !== NEW_SEED_KEY || e.repeat) return;
-    const next = 1 + Math.floor(Math.random() * 999999);
-    location.search = `?seed=${next}`;
+    location.search = `?seed=${anySeed()}`;
   });
   // Cielo: degradado suave de arriba a abajo de la pantalla, detrás del terreno
   const sky = new Graphics();
@@ -187,6 +189,9 @@ async function start() {
   // Entre los dos, las casas
   const houses = new Houses(world, seed, layers.makeUniforms({ relief: 1, buried: true }), props);
   root.addChildAt(houses.view, 1);
+  const nests = new Nests(world, seed, layers.makeUniforms({ relief: 1, buried: true }), props);
+  root.addChildAt(nests.view, 1);
+  beetles.nests = nests;
   layers.add(props.layers.glow, MATERIALS.glow, { prerender: true });
   layers.add(props.layers.plant, MATERIALS.plant, { prerender: true });
   layers.add(props.layers.matte, MATERIALS.matte, { prerender: true });
@@ -208,12 +213,12 @@ async function start() {
     mapMode = on;
     teleporting = false;
   };
-  /** P: pide a dónde ir. Vale "x y", solo "x" (a la superficie), "casa" (la más cercana) o el texto entero de arriba a la izquierda, con su semilla */
-  function askWhere() {
-    const text = prompt('¿A dónde vas?   x y   (solo x: a la superficie)   o   casa', `${Math.round(player.x)} ${Math.round(player.y)}`);
+  /** P: pide a dónde ir. Vale "x y", solo "x" (a la superficie), "casa" o "nido" (el más cercano) o el texto entero de arriba a la izquierda, con su semilla */
+  async function askWhere() {
+    const text = prompt('¿A dónde vas?   x y   (solo x: a la superficie)   o   casa   o   nido', `${Math.round(player.x)} ${Math.round(player.y)}`);
     window.dispatchEvent(new Event('blur'));                  // (mientras está abierto no llega el soltar de las teclas)
     if (!text) return;
-    const home = /casa/i.test(text) ? houses.nearest(player.x) : null;
+    const home = /casa/i.test(text) ? houses.nearest(player.x) : /nido/i.test(text) ? await nests.nearest(player.x) : null;
     const tag = (k: string) => { const m = text.match(new RegExp(`${k}\\W*?(-?\\d+)`, 'i')); return m ? Number(m[1]) : undefined; };
     const n = (text.match(/-?\d+/g) ?? []).map(Number);
     let to = tag('seed'), x = tag('x'), y = tag('y');
@@ -382,8 +387,10 @@ async function start() {
     world.update(viewX, viewY, viewW, viewH, maxNewChunks);
     world.updateSwamp(viewX, viewW);
     houses.blockLight(viewX, viewW);
+    nests.blockLight();
     world.renderOcclusion(app.renderer, viewX, viewY, viewW, viewH);
-    world.maps.renderFlashOcclusion(app.renderer, flashOn && !mapMode && houses.blockFlash(viewX, viewW));
+    const lamp = flashOn && !mapMode, walls = lamp && houses.blockFlash(viewX, viewW), bags = lamp && nests.blockFlash(viewX, viewW);
+    world.maps.renderFlashOcclusion(app.renderer, walls || bags);
     water.update(frameDt, viewX, viewY, viewW, viewH, viewX + offX / ppu, viewY + offY / ppu, ppu, player.view());
     lastView.x = viewX; lastView.y = viewY; lastView.ppu = ppu;
     // Linterna: va en la frente del personaje, dibujado como esté (de pie, encogido, dando tumbos). Apunta al ratón, y
@@ -455,6 +462,7 @@ async function start() {
       }
     }
     houses.draw(app.renderer, viewX, viewY, viewW, zoom, lowRes.width, lowRes.height);
+    nests.draw(app.renderer, viewX, viewY, viewW, viewH, zoom, lowRes.width, lowRes.height);
     const front = layers.front = houses.front;               // va por delante de los bichos y del personaje
     layers.update(app.renderer, viewX, viewY, zoom, lowRes.width, lowRes.height, mapMode);
     app.renderer.render({ container: root, target: lowRes, clear: true, clearColor: [0, 0, 0, 0] });
@@ -469,7 +477,7 @@ async function start() {
   // Todo lo que se ve se carga antes de empezar, para que no salga a trozos. El humo y el chorro del jetpack se pintan un
   // instante en una esquina: así sus shaders se compilan ahora y no dan un parón la primera vez que salen
   await world.preload(Math.floor(camera.x - size.gameW / 2), Math.floor(camera.y - size.gameH / 2), size.gameW, size.gameH, breathe);
-  await houses.preload(camera.x - size.gameW / 2, size.gameW);
+  await Promise.all([houses.preload(camera.x - size.gameW / 2, size.gameW), nests.preload(camera.x - size.gameW / 2, size.gameW)]);
   if (houses.blocked(player)) { player.teleport(player.x, player.y - PLAYER_HEIGHT / 2); character.teleport(player.view()); }     // (empieza donde hay una pared)
   await shaders;
   draw(Infinity);
@@ -482,7 +490,7 @@ async function start() {
   /** T en el mapa, o P: en cuanto está cargado lo de alrededor de la marca, el personaje aparece ahí y se vuelve a la vista normal */
   function teleport() {
     for (const [dx, dy] of [[-200, -200], [200, -200], [0, 0], [-200, 200], [200, 200]]) if (!world.isLoaded(camera.x + dx, camera.y + dy)) return;
-    if (!houses.loaded(camera.x, 200)) return;
+    if (!houses.loaded(camera.x, 200) || !nests.loaded(camera.x, 200)) return;
     const res = player.teleport(camera.x, camera.y);
     if (typeof res === 'object') { camera.x = res.x; camera.y = res.y; return; }   // en el aire y sin suelo a la vista: la vista baja a buscarlo
     teleporting = false;
@@ -533,11 +541,11 @@ async function start() {
         dust.step(gx + side * spread * Math.random(), gy, -side * 160, (0.3 + 0.7 * (1 - len / JET_HEAT_REACH)) * jetPow);   // hacia fuera del chorro, y más cuanto más cerca del suelo
       }
     }
-    { const w = size.gameW * (mapMode ? MAP_ZOOM : 1); houses.update(dt, player, camera.x - w / 2, w); }
+    { const w = size.gameW * (mapMode ? MAP_ZOOM : 1); houses.update(dt, player, camera.x - w / 2, w); nests.update(player, camera.x - w / 2, w); }
     ghouls.update(dt, player);
     gore.update(dt, { x: camera.x - size.gameW / 2 - 16, y: camera.y - size.gameH / 2 - 16, w: size.gameW + 32, h: size.gameH + 32 });
     dust.update(dt, [...critters.touchers, ...beetles.touchers], player.view());
-    world.updateFootprints(dt, character.feet(player.onGround && !player.knocked));
+    { const feet = character.feet(player.onGround && !player.knocked); world.updateFootprints(dt, feet); nests.animate(dt, feet); }
     props.animate(dt, player.view(), [...critters.touchers, ...beetles.touchers]);
     // La cámara persigue al personaje a su aire (muelle sin rebote, más firme cuanto más lejos). Si aparece en otro sitio, salta con él
     {
@@ -575,7 +583,7 @@ async function start() {
 
   // Solo en desarrollo: acceso desde la consola para depurar (no va en el juego final)
   if (import.meta.env.DEV) {
-    const g = { app, world, player, character, tick, water, props, critters, beetles, ghouls, gore, camera, draw, lowRes, dust, trail, houses, lighting, ppu: () => lastView.ppu };
+    const g = { app, world, player, character, tick, water, props, critters, beetles, ghouls, gore, camera, draw, lowRes, dust, trail, houses, nests, lighting, ppu: () => lastView.ppu };
     (window as any).__game = g;
     import('./dev/animProbe').then((m) => m.installAnimProbe(g));
     import('./dev/lightProbe').then((m) => m.installLightProbe(g));

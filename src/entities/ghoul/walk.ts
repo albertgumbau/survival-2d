@@ -15,6 +15,9 @@ import type { World } from '../../world/world';
 type Gait = 'run' | 'limp' | 'crawl';
 const GAITS: [Gait, number, number, number][] = [['run', 5.5, 1.4, 3], ['limp', 2.5, 1, 2.2], ['crawl', 1.6, 1.3, 2.6]];
 
+/** Lo que sube cuando te salta por encima (px): lo más alto que le deje el techo */
+const VAULT = [52, 44, 36];
+
 /** Cómo anda: a rachas, por el camino que marca nav, a saltos y tropezando */
 export class Walk {
   /** Persigue; y está fuera de sí (despierto y de pie) */
@@ -24,7 +27,7 @@ export class Walk {
   how: Gait = 'limp';
   stiff = false;                        // esta racha anda como una persona, no a trompicones
   /** Un salto: a dónde cae; coil = s que le quedan encogido antes de saltar; up = lo que sube; air = ya ha despegado; climb = llega con las manos y trepa (climb.ts); thin = a través de un suelo fino; spin = lo que se tuerce al despegar */
-  leap: { x: number; y: number; t: number; coil: number; up: number; air: boolean; face: number; climb: boolean; thin: boolean; spin: number } | null = null;
+  leap: { x: number; y: number; t: number; coil: number; up: number; air: boolean; face: number; climb: boolean; thin: boolean; spin: number; tall?: number } | null = null;
   reel = 0; reelTo = 1;         // s que el cuerpo se le sigue yendo, y hacia dónde
   steady = 1;                           // s que faltan para que pueda volver a tropezar
   air = 0;                              // s que lleva en el aire
@@ -36,6 +39,8 @@ export class Walk {
 
   constructor(private who: { readonly mood: Mood; readonly awake: boolean }, private body: Player, private char: GhoulBody, private moves: Moves, private world: World) { this.climb = new Climb(world, body, char); }
   readonly climb: Climb;
+  /** Tiene prisa: trepa y se encoge sin recrearse */
+  hurry = false;
 
   /** Cambia de manera de moverse cada poco, y va a la velocidad que le deja el dolor: cojeando, a tirones */
   rhythm(dt: number, lo: number, hi: number, gaits: Gait[]) {
@@ -68,6 +73,7 @@ export class Walk {
         L.coil -= dt; k.add('KeyS');
         if (L.coil > 0.1 || L.climb) body.vx *= Math.exp(-dt / 0.045);      // (clava los pies: no se pasa del sitio)
         if (L.coil > 0) return;
+        this.climb.haste = this.hurry ? 1.6 : 1.2;
         if (L.climb && this.climb.start(L.x + h.X, L.y + h.Y, L.face, L.thin)) { this.leap = null; return; }
         if (!this.aimLeap(L, dx)) { this.leap = null; return; }
       }
@@ -87,7 +93,7 @@ export class Walk {
     if ((this.away -= dt) > 0) { steer(x - this.off * 20, 0); return; }
     const S = this.stuck;
     if (Math.hypot(body.x - S.x, body.y - S.y) > 10 || this.char.pain.grip > 0.3) { S.x = body.x; S.y = body.y; S.t = 0; }
-    else if ((S.t += dt) > 1.1 && body.onGround) { S.t = 0.4; this.away = rnd(0.3, 0.55); this.off = this.dir; if (this.tries++ % 2) this.off *= -1; return; }
+    else if ((S.t += dt) > (this.hunting ? 0.6 : 1.1) && body.onGround) { S.t = 0.4; this.away = rnd(0.3, 0.55); this.off = this.dir; if (this.tries++ % 2) this.off *= -1; return; }
     if (!body.onGround) { steer(x + this.dir * 20, 0); return; }
     // Unos pasos por delante, para no ir mirando a cada baldosa
     let s = at, to: Spot | null = null, drop = false, low = at.y - at.top < 73;
@@ -103,7 +109,7 @@ export class Walk {
       this.dir = Math.sign(to.x - s.x) || body.facing;
       // Con carrera se tira sin pararse a medir; parado, se encoge antes
       const up = s.y - to.y, climb = up > 32, fast = !climb && body.vx * this.dir > 45;
-      this.leap = { x: climb ? to.x : to.x + Math.sign(to.x - s.x) * rnd(5, 12), y: to.y, t: 0, coil: fast ? 0.08 : rnd(0.26, 0.42), up, air: false, face: this.dir, climb, thin: to.thin && to.c === s.c, spin: rnd(-0.4, 1.4) };
+      this.leap = { x: climb ? to.x : to.x + Math.sign(to.x - s.x) * rnd(5, 12), y: to.y, t: 0, coil: fast ? 0.08 : rnd(0.26, 0.42) * (this.hurry ? 0.55 : 1), up, air: false, face: this.dir, climb, thin: to.thin && to.c === s.c, spin: rnd(-0.4, 1.4) };
       return;
     }
     if (drop && Math.abs(s.x - x) < 6) { k.add('KeyS'); body.sift = true; return; }      // (aquí se deja caer)
@@ -150,10 +156,10 @@ export class Walk {
   private flight = 0.5;                         // s que va a estar en el aire
   private away = 0; private off = 1; private tries = 0;      // atascado: s que le quedan de apartarse, y de qué lado
   /** El salto justo: lo más bajo que llega sin ir disparado de lado ni darse en la cabeza. false = no hay ninguno */
-  private aimLeap(L: { up: number }, dx: number): boolean {
+  private aimLeap(L: { up: number; tall?: number }, dx: number): boolean {
     const { body } = this, up = Math.max(L.up, 0), time = (h: number) => Math.sqrt(2 * h / GRAVITY) + Math.sqrt(2 * (h - L.up) / (GRAVITY * FEEL_JUMP_HEAVY));
     let best = 0, fast = Infinity;
-    for (let h = up + 8; h <= Math.max(up + 10, 60); h += 3) {
+    for (let h = Math.max(up + 8, L.tall ?? 0); h <= Math.max(up + 10, 60); h += 3) {
       if (!this.clear(h, dx, time(h))) break;                  // (más alto, peor)
       const v = Math.abs(dx) / time(h);
       if (v < fast) { best = h; fast = v; }
@@ -161,6 +167,13 @@ export class Walk {
     }
     if (!best || fast > 190) { this.away = 0.35; this.off = this.dir; return false; }
     this.flight = time(best); body.spring = Math.sqrt(2 * GRAVITY * best) / JUMP_SPEED;
+    return true;
+  }
+  /** Te salta por encima, para caer en x (de la casa). false = no le cabe */
+  vault(x: number, y: number, X: number, dir: number): boolean {
+    const dx = x + X - this.body.x, tall = VAULT.find((v) => { const T = Math.sqrt(2 * v / GRAVITY) + Math.sqrt(2 * v / (GRAVITY * FEEL_JUMP_HEAVY)); return Math.abs(dx) / T < 190 && this.clear(v, dx, T); });
+    if (!tall) return false;
+    this.leap = { x, y, t: 0, coil: 0.2, up: 0, air: false, face: dir, climb: false, thin: false, spin: 0.6, tall };
     return true;
   }
   /** ¿Le cabe el cuerpo por ese arco? */

@@ -9,15 +9,15 @@ import type { Props } from './props';
 import { smooth01 } from '../util/math';
 import { mouthDir } from './house/frame';
 import type { HouseData, HousePart } from './house/shape';
-import { HOUSE_AHEAD, HOUSE_KEEP, HOUSE_WORKERS, HOUSE_BUILD_MARGIN, HOUSE_FADE, THIN_BOXES } from '../config';
+import { HOUSE_AHEAD, HOUSE_KEEP, HOUSE_WORKERS, HOUSE_BUILD_MARGIN, HOUSE_FADE } from '../config';
 
 // Casas del mundo. Se piden a otro hilo antes de que se vean (house/worker.ts) y se ponen enteras: dibujo, choques y sombra. Por
 // fuera se ve la fachada; al entrar se desvanece y queda el corte.
 
-type Uniforms = ReturnType<SpriteLayers['makeUniforms']>;
+export type Uniforms = ReturnType<SpriteLayers['makeUniforms']>;
 
 /** Una imagen a la vista y su filtro: el dibujo y su relieve van en dos imágenes iguales */
-class Pane {
+export class Pane {
   readonly view = new Sprite();
   readonly color = new Container();
   readonly relief = new Container();
@@ -54,7 +54,6 @@ export interface House {
   out: Sprite[]; cut: Sprite[]; block: Container;
   open: number;      // cuánto se ha ido la fachada (0..1)
   inside: boolean; insideT: number;
-  thin: number[][];  // dónde tiene suelos finos (thinBoxes)
 }
 
 /** Al abrirse, primero crecen las paredes en el mapa de luz (tras la fachada) y luego se va ella: nunca se ve el interior a plena luz */
@@ -62,19 +61,6 @@ const walls = (open: number) => smooth01(Math.min(1, open * 1.8));
 const isInside = (h: House, x: number, y: number) => {
   const c = Math.floor(x) - h.X, r = Math.floor(y) - h.Y;
   return c >= 0 && r >= 0 && c < h.im.w && r < h.im.h && (h.im.tiles[r * h.im.w + c] & 1) === 1;      // (hueco o suelo fino)
-};
-
-/** Los suelos finos de una casa: la caja de cada uno (x0, y0, x1, y1), con 2 px de margen */
-const thinBoxes = (im: HouseData) => {
-  const all: number[][] = [];
-  for (let x = 0; x < im.w; x++) for (let y = 0; y < im.h; y++) {
-    if (im.tiles[y * im.w + x] !== 3) continue;
-    let e = y; while (e < im.h && im.tiles[e * im.w + x] === 3) e++;
-    const b = all.find((q) => q[2] >= x - 2 && q[1] <= e && q[3] >= y);
-    if (b) { b[1] = Math.min(b[1], y); b[2] = x; b[3] = Math.max(b[3], e); } else all.push([x, y, x, e]);
-    y = e;
-  }
-  return all.filter((b) => b[2] - b[0] > 3).map(([a, b, c, d]) => [a - 2, b - 2, c + 3, d + 2]);
 };
 
 /** ¿Toca el cuerpo una pared de la casa puesta en (X, Y)? */
@@ -193,7 +179,7 @@ export class Houses {
     this.outer.color.addChild(s.color!); this.outer.relief.addChild(s.normal!); this.outer.deep.addChild(s.deep!);
     this.inner.color.addChild(s.cut); this.inner.relief.addChild(s.cutNormal);
     const body = { x: X, y: Y, w: im.w, h: im.h, tiles: im.tiles };
-    const h: House = { site, im, X, Y, body, out: [s.color!, s.normal!, s.deep!], cut: [s.cut, s.cutNormal], block, open: 0, inside: false, insideT: 0, thin: thinBoxes(im) };
+    const h: House = { site, im, X, Y, body, out: [s.color!, s.normal!, s.deep!], cut: [s.cut, s.cutNormal], block, open: 0, inside: false, insideT: 0 };
     this.world.addPatch(body);
     this.cold.push(...h.out, ...h.cut, s.occ);
     this.list.set(site.cell, h);
@@ -227,9 +213,6 @@ export class Houses {
       if (h.insideT > 0.08) { h.inside = now; h.insideT = 0; }
       h.open = Math.max(0, Math.min(1, h.open + (h.inside ? dt : -dt) / HOUSE_FADE));
     }
-    const T = this.world.shared.uniforms.uThin as Float32Array, on = [...this.list.values()].filter((h) => h.open > 0).sort((a, b) => b.open - a.open)
-      .flatMap((h) => h.thin.map(([a, b, c, d]) => [h.X + a, h.Y + b, h.X + c, h.Y + d]));
-    for (let i = 0; i < THIN_BOXES; i++) T.set(on[i] ?? [0, 0, 0, 0], i * 4);
   }
 
   /** Antes de pintar el mapa de obstáculos: las paredes, encima de los trozos de terreno */

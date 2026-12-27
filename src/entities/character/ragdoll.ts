@@ -7,11 +7,14 @@ import type { Rig } from './rig';
 import { COM_H, FOOT_H, HEAD_DY, HIP_DY, HIP_SIDE, L_LO_ARM, L_LO_LEG, L_UP_ARM, L_UP_LEG, SHOULDER_DY, SHOULDER_SIDE, TORSO_DY, seg, type Vec } from './skeleton';
 
 const LIMB_TURN = 26, LIMB_TURN_UP = 11;     // lo más rápido que se ve girar un miembro (radianes/s): cayendo y levantándose
+const SLEEP = 0.35;                          // muerto, lo que lleva sin moverse cuando se queda quieto del todo (s)
 const GU_FAST = 210;                         // levantándose, lo más rápido que se mueve cualquier parte del cuerpo (px/s)
 
 export interface Point extends Vec { px: number; py: number }
 /** Algo que pesa encima del cuerpo y se mueve a la vez que él, a los mismos trozos (ghoul/rider.ts) */
-export interface Load { begin(dt: number): void; sub(n: number, P: Point[], solid: (x: number, y: number) => boolean): void }
+/** Un punto guarda dónde estaba hace esto (s): su velocidad es siempre (x - px) / BEAT, a los fotogramas que vaya la pantalla. Así un golpe lanza lo mismo en todas */
+export const BEAT = 1 / 60;
+export interface Load { begin(dt: number): void; end(): void; sub(n: number, P: Point[], solid: (x: number, y: number) => boolean): void }
 /** De un punto a otro: distancia y rigidez (1 = fija; 0 = solo no acercarse más) */
 type Link = [a: number, b: number, d: number, rigid: number];
 
@@ -30,6 +33,13 @@ export class Ragdoll {
   guided = false;
   /** Consciente: se mueve con sus músculos (under.ts), así que puede ganar velocidad */
   alive = false;
+  /** Codos y rodillas doblan por donde deben. Tirado de verdad (nada más caer) van sueltos */
+  jointed = false;
+  /** Muerto: se posa donde cae, y una vez quieto no se mueve hasta que algo lo mueva */
+  dead = false;
+  private quiet = 0; private bed: Vec[] = [];
+  /** Dormido, sigue apoyado en lo mismo */
+  private get asleep() { return this.dead && this.quiet > SLEEP && this.bed.every((q) => this.ground.solid(q.x, q.y)); }
   /** Consciente: lo que gira el cuello (rad, + = la barbilla hacia el pecho). Solo se dibuja: no mueve el cuerpo */
   nod = 0;
   /** Lo que tiene encima */
@@ -101,11 +111,19 @@ export class Ragdoll {
       q.x += d; q.px += d;
     }
     this.drawn = [];
-    this.alive = this.guided = false; this.load = null; this.pace = 1; this.still = this.nod = 0; this.soft.clear();
+    this.alive = this.guided = this.jointed = this.dead = false; this.quiet = 0; this.load = null; this.pace = 1; this.still = this.nod = 0; this.soft.clear();
   }
 
   /** Un tirón a un punto (px/s) */
-  kick(i: number, vx: number, vy: number) { const q = this.pts[i]; if (q) { q.px -= vx / 60; q.py -= vy / 60; } }
+  kick(i: number, vx: number, vy: number) { const q = this.pts[i]; if (q) { this.quiet = 0; q.px -= vx / 60; q.py -= vy / 60; } }
+
+  /** Lo apartan: coge esa velocidad si no la llevaba ya. Un empuje fijo por fotograma, contra el suelo o contra otro cuerpo, lo haría temblar */
+  shove(i: number, vx: number, vy: number, most: number) {
+    const q = this.pts[i];
+    if (!q) return;
+    const go = (v: number, to: number) => (to > 0 ? clamp(to - v, 0, most) : -clamp(v - to, 0, most)), x = go((q.x - q.px) * 60, vx), y = go((q.y - q.py) * 60, vy);
+    if (Math.abs(x) + Math.abs(y) > 0.5) this.kick(i, x, y);
+  }
 
   /** Vuelve a caer tal como está, con lo que llevaba y otro empujón (vx, vy) que coge sobre todo lo de arriba */
   drop(vx: number, vy: number) {
@@ -129,12 +147,15 @@ export class Ragdoll {
   }
 
   step(dt: number) {
-    const { pts, guided } = this;
+    const { pts, guided } = this, beat = dt / BEAT;
+    if (this.asleep) { for (const q of pts) { q.px = q.x; q.py = q.y; } this.crash.v = 0; this.still += dt; return; }
+    // (dentro de aquí, en px por fotograma)
+    if (beat !== 1) for (const q of pts) { q.px = q.x - (q.x - q.px) * beat; q.py = q.y - (q.y - q.py) * beat; }
     if (!this.alive) this.nod *= Math.exp(-dt / 0.12);
     const was = guided ? pts.map((q) => ({ x: q.x, y: q.y })) : null;
     let maxV = 0;
     const thud = [0, 0], at = [pts[0], pts[0]];   // el golpe más fuerte contra el suelo en este fotograma: tronco, extremidades
-    const g = RAGDOLL_GRAVITY * dt * dt, keep = guided ? GU_DAMP : this.alive ? 0.985 : 0.995;   // levantándose: esfuerzo controlado, sin rebotes
+    const g = RAGDOLL_GRAVITY * dt * dt, keep = guided ? GU_DAMP : (this.alive ? 0.985 : this.dead ? this.settle() : 0.995) ** beat;   // levantándose: esfuerzo controlado, sin rebotes
     for (const q of pts) {
       let vx = (q.x - q.px) * keep, vy = (q.y - q.py) * keep + g;
       const v = Math.hypot(vx, vy), top = MAX_FALL_SPEED * dt;     // con tope, o en una caída larga atravesaría la roca
@@ -158,7 +179,7 @@ export class Ragdoll {
       this.solve();
       this.load?.sub(sub, pts, this.rock);
       if (!guided) this.holdShoulders(sub);
-      if (this.alive) this.hinge(sub);
+      if (this.alive || this.jointed) this.hinge(sub);
     }
     if (!guided && !this.alive && !this.load) this.calm(v0);
     if (was) this.slow(was, dt);
@@ -174,7 +195,26 @@ export class Ragdoll {
     }
     const pace = (q: Point) => Math.hypot(q.x - q.px, q.y - q.py);
     this.still = Math.max(pace(pts[0]), pace(pts[1])) / dt < 45 ? this.still + dt : 0;
+    this.load?.end();
+    if (this.dead) this.doze(dt);
+    if (beat !== 1) for (const q of pts) { q.px = q.x - (q.x - q.px) / beat; q.py = q.y - (q.y - q.py) / beat; }
   }
+
+  /** Un muerto no rebota ni se balancea: cuanto más despacio va y más apoyado está, antes se para. Cayendo o rodando deprisa, como cualquiera */
+  private settle() {
+    let v = 0, on = 0;
+    for (const q of this.pts) { v += Math.hypot(q.x - q.px, q.y - q.py) * 60 / 15; if (this.ground.solid(q.x, q.y + 2)) on++; }
+    return 0.995 - 0.2 * clamp(on / 4, 0, 1) * (1 - clamp((v - 15) / 60, 0, 1));
+  }
+  /** Se queda quieto cuando de verdad ya no va a ningún sitio, se apoye como se apoye */
+  private doze(dt: number) {
+    const { spot } = this, far = this.pts.some((q, i) => !spot[i] || Math.hypot(q.x - spot[i].x, q.y - spot[i].y) > 1.2);
+    if (far) { this.spot = this.pts.map(({ x, y }) => ({ x, y })); this.quiet = 0; return; }
+    if ((this.quiet += dt) <= SLEEP) return;
+    this.bed = this.pts.filter((q) => this.ground.solid(q.x, q.y + 2)).map((q) => ({ x: q.x, y: q.y + 2 }));
+    if (!this.bed.length) this.quiet = 0;                       // (en el aire no se duerme nadie)
+  }
+  private spot: Vec[] = [];
 
   /** Avanza un punto una parte de su camino y lo saca de la roca. Devuelve a qué velocidad ha dado contra el suelo (0 = no ha dado) */
   private move(q: Point, sub: number) {

@@ -393,6 +393,13 @@ export class Props {
     for (const l of [...this.slots.values(), ...this.tufts.values()]) if (l) for (const it of l) if (it.x > x0 && it.x < x1) it.s.alpha = alpha;
   }
 
+  /** Lo que nace de x0 a x1 dentro de algo macizo (un nido) no se ve; lo de encima o al lado, sí. off = ya no está */
+  bury(x0: number, x1: number, inside: (x: number, y: number) => boolean, off = false) {
+    const one = (it: Item) => { if (it.x > x0 && it.x < x1) it.s.alpha = !off && [5, 11, 18, it.h * 0.5].some((h) => inside(it.x, it.y - h)) ? 0 : 1; };
+    for (const l of [...this.slots.values(), ...this.tufts.values()]) l?.forEach(one);
+    for (const it of this.slabSlots.values()) if (it) one(it);
+  }
+
   /** ¿Bajo el agua de verdad? (los charcos cercanos, los mismos que usa el terreno: orilla a orilla, nivel y fondo) */
   private underWater(x: number, y: number): boolean {
     const u = this.world.shared.uniforms, P = u.uMudPools as Float32Array;

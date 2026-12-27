@@ -28,6 +28,9 @@ export class Climb {
 
   constructor(private world: World, private body: Player, private char: GhoulBody) {}
 
+  /** Con prisa: se cuelga y se iza así de deprisa */
+  haste = 1;
+
   get on() { return this.phase !== null; }
 
   /** La cara de arriba del suelo que hay en esa columna, cerca de y. null = no hay */
@@ -73,7 +76,7 @@ export class Climb {
   /** Un fotograma. true = ya está arriba, a cuatro patas */
   update(dt: number): boolean {
     const { body, low, to } = this;
-    this.t += dt;
+    this.t += this.phase === 'hop' ? dt : dt * this.haste;
     const was = { x: body.view().x, y: body.view().y };
     let x: number, y: number, crouch = 0;
     if (this.phase === 'hop') {

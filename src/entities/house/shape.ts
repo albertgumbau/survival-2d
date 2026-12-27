@@ -29,7 +29,7 @@ export function buildHouse(kind: HouseKind, seed: number, ground: (dx: number) =
   const face = new HouseFace(f, r, sand, tiles), inside = new HouseInterior(f, r, face, sun, sand), whole = inside.build();
   const col = face.color.data, nor = face.normal.data, { K, mass } = face;
   // Por los agujeros de la fachada se adivina la pared de dentro: se guarda su dibujo y su relieve, y solo la saca la linterna (shaders/house.ts)
-  for (let i = 0; i < K.length; i++) if (K[i] === PIT && whole.tiles[i] === 1) {
+  for (let i = 0; i < K.length; i++) if (K[i] === PIT && whole.tiles[i] & 1) {
     const j = i * 4;
     for (let k = 0; k < 3; k++) col[j + k] = whole.cut[j + k];
     nor[j] = whole.cutNormal[j]; nor[j + 1] = whole.cutNormal[j + 1]; nor[j + 2] = HOLE;

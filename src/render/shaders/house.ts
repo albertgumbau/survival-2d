@@ -1,5 +1,5 @@
 import { SPRITE_LIGHT_FRAGMENT } from './sprite';
-import { HOUSE_HOLE_FLASH, HOUSE_HOLE_SUN, HOUSE_LIGHT_FLOOR, HOUSE_LIGHT_REACH } from '../../config';
+import { HOUSE_HOLE_FLASH, HOUSE_HOLE_SUN, HOUSE_LIGHT_FLOOR, HOUSE_LIGHT_REACH, NEST_DENT, NEST_DENT_DEEP, NEST_DENT_WIDTH } from '../../config';
 import { HOLE } from '../../entities/house/shape';
 
 // La luz de los sprites, con el relieve de verdad de la casa en vez del que se adivina del dibujo. El azul del relieve dice qué es
@@ -16,16 +16,47 @@ float rockLight(float x, float high) {
   float lit = clamp((1.0 - smoothstep(0.0, uRockDepth, x)) * (1.0 + uRockStones) + (high - 1.0) * uRockStones, 0.0, 1.0);
   return mix(uRockDeep * (1.0 - smoothstep(uRockDepth * 0.5, uRockDepth * uRockTail, x)), 1.0, lit);
 }
+// La carne de los nidos cede: lo que se ha movido en p (entities/nests.ts). En las casas no hay nada que la mueva
+uniform vec4 uPokes[8];
+uniform float uPokeCount;
+uniform vec4 uLumps[16];
+uniform float uLumpCount;
+vec2 tilt = vec2(0.0);         // y lo que se inclina ahí la piel, por los bultos de dentro
+vec2 give(vec2 p) {
+  vec2 o = vec2(0.0);
+  for (int k = 0; k < 8; k++) {
+    if (float(k) >= uPokeCount) break;
+    vec4 P = uPokes[k];
+    float u = (p.x - P.x) / ${NEST_DENT_WIDTH.toFixed(1)}, y = p.y - P.y;
+    if (abs(u) > 2.6 || y < -14.0 || y > ${NEST_DENT_DEEP.toFixed(1)}) continue;
+    u *= u;                    // (bajo el pie cede poco, para que no quede en el aire; a los lados abulta)
+    o.y += ${NEST_DENT.toFixed(1)} * P.z * (1.5 * exp(-2.2 * u) - exp(-0.45 * u)) * (1.0 - smoothstep(0.0, ${NEST_DENT_DEEP.toFixed(1)}, y));
+  }
+  for (int k = 0; k < 16; k++) {
+    if (float(k) >= uLumpCount) break;
+    vec4 P = uLumps[k];
+    vec2 d = p - P.xy;
+    float L = length(d);
+    if (L >= P.z * 2.2) continue;
+    vec2 push = d / max(L, 1.0) * P.w * min(L / P.z, 1.0) * (1.0 - smoothstep(P.z, P.z * 2.2, L));
+    o += push; tilt += push * 0.3;
+  }
+  return o;
+}
 void main() {`)
+  // Qué píxel del dibujo toca aquí: siempre píxeles enteros
+  .replace('vec4 c = texelFetch(uTexture, ivec2(floor(vTextureCoord * uInputSize.xy + 0.25)), 0);', `ivec2 at = ivec2(floor(vTextureCoord * uInputSize.xy + 0.25));
+  if (uPokeCount + uLumpCount > 0.0) at = clamp(at - ivec2(round(give((vTextureCoord * uInputSize.xy + uOutputFrame.xy) * uZoom + uView) / uZoom)), ivec2(0), textureSize(uTexture, 0) - 1);
+  vec4 c = texelFetch(uTexture, at, 0);`)
   // Lo que tapa el terreno, en la fachada: la superficie (en el mapa de obstáculos ahí están las paredes de la casa)
   .replace('float rock = decodeField(oc.r);\n  if (rock >= 3.0 * unit || isSlab(decodeField(oc.g))) return false;', 'float rock = facadeRock;\n  if (rock >= 3.0 * unit) return false;')
-  .replace('if (covered(w)) {', `vec4 rel = texelFetch(uRelieve, ivec2(floor(vTextureCoord * uInputSize.xy + 0.25)), 0);
+  .replace('if (covered(w)) {', `vec4 rel = texelFetch(uRelieve, at, 0);
   bool facade = abs(rel.z - 0.7) < 0.11, hole = abs(rel.z * 255.0 - ${HOLE.toFixed(1)}) < 1.0;
   facadeRock = rel.z * 255.0 - 178.0;
   float fade = c.a;
   c = vec4(c.rgb / fade, 1.0);
   if (rel.a < 0.998) fade *= uGround;
-  float deep = texelFetch(uDeep, ivec2(floor(vTextureCoord * uInputSize.xy + 0.25)), 0).r * ${(170 / HOUSE_LIGHT_REACH).toFixed(2)};
+  float deep = texelFetch(uDeep, at, 0).r * ${(170 / HOUSE_LIGHT_REACH).toFixed(2)};
   bool earth = facade && rel.z < 0.602 && dot(c.rgb, vec3(1.0)) == 0.0;   // la tierra de debajo de la casa, no la casa
   if (earth && (uUnlit > 0.5 || !covered(w))) { fragColor = vec4(0.0); return; }
   if (facade && uUnlit < 0.5 && covered(w)) {
@@ -35,7 +66,7 @@ void main() {`)
     return;
   }
   if (facade && covered(w)) {`)
-  .replace('vec4 lm = lmAt(w);', `N = vec3(rel.xy * 2.0 - 1.0, 0.0); N.z = sqrt(max(1.0 - dot(N.xy, N.xy), 0.02));
+  .replace('vec4 lm = lmAt(w);', `N = vec3(rel.xy * 2.0 - 1.0 + tilt, 0.0); N.xy *= min(1.0, 0.95 / max(length(N.xy), 0.01)); N.z = sqrt(max(1.0 - dot(N.xy, N.xy), 0.02));
   vec4 lm = lmAt(w);
   if (facade || hole) lm = vec4(mix(lm.rg, vec2(1.0), uStreet), lm.b, mix(lm.a, 0.0, uStreet));`)
   .replace('vec3 light = spriteLight(N, false, w, lm, s0, s1, through);', `if (rel.z < 0.5) lm.r = max(lm.r, rel.z * ${HOUSE_HOLE_SUN.toFixed(2)});

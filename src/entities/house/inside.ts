@@ -13,7 +13,7 @@ export interface Inside {
   cut: Uint8Array; cutNormal: Uint8Array; occ: Uint8Array; tiles: Uint8Array;
   /** Distancia a la pared más cercana desde el hueco (negativa = hueco) */
   C: Float32Array;
-  /** Clase de cada píxel: 1 hueco, 2 pared cortada. Y si tapa la luz */
+  /** Clase de cada píxel: 1 hueco, 2 pared cortada, 3 suelo fino. Y si tapa la luz */
   Q: Uint8Array; solid: Uint8Array;
   /** Lo lejos que está de lo macizo (out) o del aire (inn), y su altura hacia la cámara */
   out: Float32Array; inn: Float32Array; Y: Float32Array;
@@ -21,6 +21,8 @@ export interface Inside {
 
 /** Lo más grueso que es un suelo fino, y el sitio que tiene que haber encima y debajo (px) */
 const THIN = 26, ROOM = 40, UNDER = 30;
+/** Lo oscuro que es: el tono más oscuro de la piel por esto, y el siguiente en el canto de arriba, que es donde se pisa */
+const PLANK = 0.8, PLANK_LIP = 0.95;
 
 export class HouseInterior {
   private edge: Grid; private bow: FbmGrid; private dune: FbmGrid; private crease: Grid; private dust: Grid;
@@ -40,13 +42,20 @@ export class HouseInterior {
   build(): Inside {
     const { W, H } = this.f, C = this.hollow(), Q = new Uint8Array(W * H), solid = new Uint8Array(W * H);
     this.sort(C, Q, solid);
-    const out = this.lightField(solid, false), inn = this.lightField(solid, true);
-    const image = () => new Uint8ClampedArray(W * H * 4), occ = image(), col = image(), nor = image(), Y = new Float32Array(W * H);
-    this.sculpt({ Q, solid, out, inn, Y }, occ);
-    this.paint({ Q, out, inn, Y }, col, nor);
-    const raw = (d: Uint8ClampedArray) => new Uint8Array(d.buffer), tiles = new Uint8Array(W * H), { D } = this.face;
+    const tiles = new Uint8Array(W * H), { D } = this.face;
     for (let i = 0; i < tiles.length; i++) tiles[i] = Q[i] === 1 ? 1 : solid[i] && D[i] < 0 ? 2 : 0;
     this.thin(tiles);
+    // Los suelos finos son fondo: van delante de la pared del fondo, pero la luz pasa como si no estuvieran
+    for (let i = 0; i < tiles.length; i++) if (tiles[i] === 3) { Q[i] = 3; solid[i] = 0; }
+    this.tuck(tiles, Q);
+    const wall = solid.slice(), plank = new Uint8Array(W * H);
+    for (let i = 0; i < tiles.length; i++) if (tiles[i] === 3) { if (Q[i] === 3) plank[i] = 1; else wall[i] = 1; }
+    const out = this.lightField(solid, false), inn = this.lightField(solid, true), rim = this.lightField(wall, true), rimP = this.lightField(plank, true);
+    for (let i = 0; i < tiles.length; i++) if (plank[i]) rim[i] = rimP[i];
+    const image = () => new Uint8ClampedArray(W * H * 4), occ = image(), col = image(), nor = image(), Y = new Float32Array(W * H);
+    this.sculpt({ Q, solid, out, inn, rim, Y }, occ);
+    this.paint({ Q, out, rim, Y }, col, nor);
+    const raw = (d: Uint8ClampedArray) => new Uint8Array(d.buffer);
     return { cut: raw(col), cutNormal: raw(nor), occ: raw(occ), tiles, C, Q, solid, out, inn, Y };
   }
 
@@ -113,13 +122,34 @@ export class HouseInterior {
   /** Los anillos de la pared cortada, como los de un tronco */
   private rings(x: number, y: number, inn: number) { return Math.sin((inn + (this.ringN.at(x, y) - 0.5) * 9) * 1.15); }
 
+  /** Solo dibujo: donde un suelo fino toca la pared, ella acaba en una punta redondeada por delante de él, en vez de en un tajo */
+  private tuck(tiles: Uint8Array, Q: Uint8Array) {
+    const { W, H } = this.f, at = (x: number, y: number) => x >= 0 && x < W && y >= 0 && y < H ? tiles[y * W + x] : 0;
+    for (let x = 1; x < W - 1; x++) for (const dir of [1, -1]) for (let y = 0; y < H; y++) {
+      const cut = (r: number) => at(x, r) === 3 && at(x - dir, r) === 2;
+      if (!cut(y)) continue;
+      const top = y; while (cut(y)) y++;
+      const tall = y - top, long = tall * 0.9 + 5;
+      if (tall < 5) continue;
+      let mid = (top + y) >> 1;
+      for (let k = 0; k < long && at(x + dir * k, mid) === 3; k++) {
+        const c = x + dir * k; let a = mid, b = mid;
+        while (at(c, a - 1) === 3) a--;
+        while (at(c, b + 1) === 3) b++;
+        mid = (a + b) >> 1;
+        const half = (b - a + 1) / 2 * Math.sqrt(1 - (k / long) ** 2) + (this.edge.at(c, mid) - 0.5) * 3 * Math.min(1, k / 6);
+        for (let r = a; r <= b; r++) if (Math.abs(r - (a + b) / 2) < half) Q[r * W + c] = 2;
+      }
+    }
+  }
+
   /** El mapa de obstáculos (occ) y la altura de cada píxel (Y) */
-  private sculpt({ Q, solid, out, inn, Y }: Pick<Inside, 'Q' | 'solid' | 'out' | 'inn' | 'Y'>, occ: Uint8ClampedArray) {
+  private sculpt({ Q, solid, out, inn, rim, Y }: Pick<Inside, 'Q' | 'solid' | 'out' | 'inn' | 'Y'> & { rim: Float32Array }, occ: Uint8ClampedArray) {
     const { bow, dune, crease, dust, chip, grit, gritW, face: { D, E, K, Z } } = this, { W, H, x0, y0, G } = this.f;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x, px = x + x0, dep = y + y0 - G[x];
       occ[i * 4] = fieldByte(solid[i] ? -inn[i] + 0.5 : out[i] - 0.5);
-      occ[i * 4 + 1] = fieldByte(D[i] < 0 || Q[i] === 1 ? Math.max(dep, Math.min(E[i], 24) + 1) : dep);
+      occ[i * 4 + 1] = fieldByte(D[i] < 0 || Q[i] & 1 ? Math.max(dep, Math.min(E[i], 24) + 1) : dep);
       occ[i * 4 + 2] = grit[(y >> 2) * gritW + (x >> 2)]; occ[i * 4 + 3] = 255;
       // Hacia los bordes de la imagen se funde con el mapa del terreno: si no, se nota la costura
       const f = Math.min(1, Math.min(x, W - 1 - x, y, H - 1 - y) / 24); if (f < 1) for (let k = 0; k < 4; k++) occ[i * 4 + k] *= f;
@@ -130,7 +160,8 @@ export class HouseInterior {
         z += (1 - rib * rib) * 7 * sm(3, 16, e) + (dune.at(x, y) - 0.5) * 11;
         z -= 3 * Math.exp(-((a * 22) ** 2));
         z += (dust.at(x, y) - 0.5) * 1.4; Y[i] = z;
-      } else if (Q[i] === 2) Y[i] = K[i] === SPIKE ? Z[i] : 6 + Math.min(inn[i], 5) * 1.3 + this.rings(x, y, inn[i]) * 1.3 * sm(20, 5, inn[i]) + (chip.at(x, y) - 0.5) * 2;
+      } else if (Q[i] === 3) Y[i] = Math.min(rim[i], 5) * 1.1 + this.rings(x, y, rim[i]) * 0.7;
+      else if (Q[i] === 2) Y[i] = K[i] === SPIKE ? Z[i] : 6 + Math.min(rim[i], 5) * 1.3 + this.rings(x, y, rim[i]) * 1.3 * sm(20, 5, rim[i]) + (chip.at(x, y) - 0.5) * 2;
     }
   }
 
@@ -148,7 +179,7 @@ export class HouseInterior {
   }
 
   /** Color y normal. En la opacidad de la normal: 253 = bajo tierra */
-  private paint({ Q, out, inn, Y }: Pick<Inside, 'Q' | 'out' | 'inn' | 'Y'>, col: Uint8ClampedArray, nor: Uint8ClampedArray) {
+  private paint({ Q, out, rim, Y }: Pick<Inside, 'Q' | 'out' | 'Y'> & { rim: Float32Array }, col: Uint8ClampedArray, nor: Uint8ClampedArray) {
     const { r, cutTone, backTone, face: { K, skin } } = this, { W, H, y0, G } = this.f, patch = this.sunPatches();
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x, q = Q[i]; if (!q) continue;
@@ -159,8 +190,11 @@ export class HouseInterior {
       nor[i * 4 + 2] = q === 2 ? 255 : patch[i] * 120; nor[i * 4 + 3] = y + y0 > G[x] + 1 ? 253 : 255;
       let v: V3;
       if (q === 1) v = skin[clamp(Math.round(1.9 + Y[i] * 0.05 + (backTone.at(x, y) - 0.5) * 3 - sm(9, 0, out[i]) * 1.1), 0, 3)];
-      else if (K[i] === SPIKE) v = BONE[1];
-      else v = skin[clamp(Math.round(2.6 - inn[i] * 0.06 + this.rings(x, y, inn[i]) * 0.8 * sm(20, 5, inn[i]) + (cutTone.at(x, y) - 0.5) * 1.6), 1, 4)];
+      else if (q === 3) {
+        const lip = Q[i - W] === 1 || Q[i - 2 * W] === 1, k = lip ? PLANK_LIP : PLANK * (1 + 0.16 * this.rings(x, y, rim[i])), s = skin[lip ? 1 : 0];
+        v = [s[0] * k, s[1] * k, s[2] * k];
+      } else if (K[i] === SPIKE) v = BONE[1];
+      else v = skin[clamp(Math.round(2.6 - rim[i] * 0.06 + this.rings(x, y, rim[i]) * 0.8 * sm(20, 5, rim[i]) + (cutTone.at(x, y) - 0.5) * 1.6), 1, 4)];
       col[i * 4] = v[0]; col[i * 4 + 1] = v[1]; col[i * 4 + 2] = v[2]; col[i * 4 + 3] = 255;
     }
   }

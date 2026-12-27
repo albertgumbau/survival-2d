@@ -21,7 +21,7 @@ import { bleed } from './blood';
 import { Scramble } from './character/scramble';
 import { SteadyBody } from './character/steady';
 import { PixelGrid, STICK } from './character/pixelGrid';
-import { Ragdoll, type Load } from './character/ragdoll';
+import { BEAT, Ragdoll, type Load } from './character/ragdoll';
 import type { Rig } from './character/rig';
 import { warm } from '../render/rotsprite';
 import { Glide } from './character/glide';
@@ -202,7 +202,7 @@ export class Character implements PunchHooks {
   /** Lo cogen del cuello: la cabeza se le despega del suelo un poco, hasta donde da esa fuerza */
   hoist(dt: number) {
     const q = this.rag.pts[2], c = this.rag.pts[1];
-    if (this.down && q) this.rag.kick(2, 0, -clamp(300 * (q.y - c.y + 9) + 16 * (q.y - q.py) / dt, 0, 2600) * dt);
+    if (this.down && q) this.rag.kick(2, 0, -clamp(300 * (q.y - c.y + 9) + 16 * (q.y - q.py) / BEAT, 0, 2600) * dt);
   }
   /** Lo que tiene encima en este fotograma, apoyado en él */
   set weight(l: Load) { this.rag.load = l; }
@@ -287,6 +287,10 @@ export class Character implements PunchHooks {
       if (d < 34 && Math.abs(q.y - y) < 22) this.rag.kick(i, Math.sign(q.x - x) * v * 0.25 * (1 - d / 34), d < 10 ? v * 0.3 : -v * 0.4 * (1 - d / 34));
     });
   }
+  /** Tumbado, lo apartan poco a poco: hasta esa velocidad (px/s), de most en most */
+  shove(i: number, vx: number, vy: number, most: number) { if (this.down) this.rag.shove(i, vx, vy, most); }
+  /** Muerto: se posa y ya no se mueve solo (ragdoll.ts) */
+  lifeless = false;
   /** Tumbado, un tirón a una parte del cuerpo (índice de skeleton.ts; px/s) */
   kick(i: number, vx: number, vy: number) { if (this.down) this.rag.kick(i, vx, vy); }
 
@@ -412,6 +416,7 @@ export class Character implements PunchHooks {
     // (el giro instantáneo no es un tirón: no se reparte)
     const { rig } = this, way = [rig.lowerBody, rig.upperBody, rig.head].reduce((n, s) => n * 2 + (s.scale.x > 0 ? 1 : 0), 0), flip = way !== this.way && this.turnTime === 0 && !this.down;
     this.way = way;
+    rig.loose = this.down && !this.getup.active && !this.scramble.active;
     this.steady.apply(rig, dt, this.arms.active, flip, this.onFeet && !this.down ? this.side : 0);
     rig.join();
     this.grid.place(this.rig, dt, still, footAir);
@@ -432,7 +437,7 @@ export class Character implements PunchHooks {
       this.lastPose.clear(); this.lastAt.x = this.rag.pts[0].x; this.lastAt.y = this.rag.pts[0].y; this.blend = 1;      // (si se vuelve hacia el otro lado, los brazos van hasta allí)
       for (const s of [...this.rig.armUp, ...this.rig.armLo, ...this.rig.shoulders]) this.lastPose.set(s, { x: s.position.x, y: s.position.y, r: this.rig.rots.find((o) => o.sprite === s)?.angle ?? s.rotation });
       this.turnBy.clear();
-      this.scramble.start(dt, p.plea ?? 0);
+      this.scramble.start(p.plea ?? 0);
       this.settle({ ...p, facing: this.rag.face, crouch: Math.max(GU_CROUCH, p.crouch ?? 0) });
     }
     if (!p.knock && !this.getup.active && !this.scramble.active) this.getup.start(p);
@@ -443,6 +448,7 @@ export class Character implements PunchHooks {
     else if (!this.under.active) {
       this.huddle();
     }
+    this.rag.jointed = !!p.pin; this.rag.dead = this.lifeless;      // (con alguien encima, desde el primer momento: su peso le doblaría un codo o una rodilla al revés)
     this.rag.step(dt);
     if (!this.rag.load) this.crash(dt);                          // (con alguien encima, ya le hace sangre él)
     this.rag.load = this.guard = this.foe = null;      // (quien se apoye en él lo dice en cada fotograma)

@@ -12,7 +12,7 @@ import {
   WORLD_AHEAD, MOUNTAIN_CELL, RUIN_CELL, OCC_MARGIN, OCC_TEXEL, PRINT_MAX, PRINT_RECOVER, PRINT_WIDTH, PRINT_DEPTH, CHUNK_SIZE, GEN_STEP, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
   ROCK_COLOR, CAVE_BACKGROUND_COLOR, SAND_GRIT, SAND_GRIT_CLUMP, SHADOW_SOFT, LIGHT_HAZE, CAVE_WALL_TEXTURE, CAVE_WALL_BRIGHTNESS,
   FLASH_RANGE, FLASH_ANGLE, FLASH_SOFT, FLASH_FRINGE, FLASH_INTENSITY, FLASH_COLOR, FLASH_EDGE_COLOR, FLASH_RINGS, FLASH_STREAKS, FLASH_SPOT_BRIGHTNESS, FLASH_SPOT_ELONGATION, FLASH_BEAM_AIR, FLASH_SPILL, FLASH_SPILL_ANGLE, TERRAIN_PIXEL_SIZE, EDGE_ROUGHNESS, EDGE_ROUGHNESS_FREQUENCY, DIRT_ROUGHNESS, DIRT_GRAIN_CLUMP, MOSS_DEPTH, MOSS_GLOW, GRASS_DEPTH, GRASS_AMOUNT,
-  ROCK_LIGHT_DEPTH, ROCK_DEEP_LIGHT, ROCK_FADE_TAIL, ROCK_FADE_DITHER, ROCK_FADE_STONES, ROCK_FADE_NOTCH, EDGE_STONE_DEPTH, EDGE_STONE_CUT, CAVE_WALL_SHADOW, CAVE_WALL_SHADOW_WIDTH, EDGE_BEVEL, EDGE_BEVEL_STRENGTH, TEXTURE_NORMAL_STRENGTH, LIGHT_STEPS, THIN_BOXES } from '../config';
+  ROCK_LIGHT_DEPTH, ROCK_DEEP_LIGHT, ROCK_FADE_TAIL, ROCK_FADE_DITHER, ROCK_FADE_STONES, ROCK_FADE_NOTCH, EDGE_STONE_DEPTH, EDGE_STONE_CUT, CAVE_WALL_SHADOW, CAVE_WALL_SHADOW_WIDTH, EDGE_BEVEL, EDGE_BEVEL_STRENGTH, TEXTURE_NORMAL_STRENGTH, LIGHT_STEPS } from '../config';
 
 const key = (cx: number, cy: number) => cx * 0x200000 + cy;   // (un número: como texto, cada consulta crearía una cadena)
 
@@ -41,7 +41,6 @@ export class World {
     uCaveTex: { value: CAVE_WALL_TEXTURE, type: 'f32' },
     uCaveTexBright: { value: CAVE_WALL_BRIGHTNESS, type: 'f32' },
     uPPU: { value: 1, type: 'f32' },
-    uThin: { value: new Float32Array(THIN_BOXES * 4), type: 'vec4<f32>', size: THIN_BOXES },      // suelos finos de la casa abierta (x0, y0, x1, y1): no tapan a los cuerpos
     uUnlit: { value: 0, type: 'f32' },             // 1 = sin iluminación (tecla H): colores tal cual
     uPixel: { value: 1, type: 'f32' },
     uRough: { value: EDGE_ROUGHNESS, type: 'f32' },
@@ -153,12 +152,13 @@ export class World {
     this.maps.renderLight(renderer, this.view, this.shared.uniforms.uBad > 0.5);
   }
 
-  /** Primer punto que tapa la luz en línea recta desde (x, y) con este ángulo, hasta maxDist (o null). Para la linterna. Las casas también cuentan */
-  raycast(x: number, y: number, angle: number, maxDist: number): { x: number; y: number; dist: number } | null {
+  /** Primer punto que tapa la luz en línea recta desde (x, y) con este ángulo, hasta maxDist (o null). Para la linterna. Las casas también cuentan; sus suelos finos, solo con planks */
+  raycast(x: number, y: number, angle: number, maxDist: number, planks = false): { x: number; y: number; dist: number } | null {
     const dx = Math.cos(angle), dy = Math.sin(angle);
     for (let t = 2; t < maxDist; t += 2) {
       const px = x + dx * t, py = y + dy * t;
-      if (blocksLight(this.getTile(px, py))) return { x: px, y: py, dist: t };
+      const at = this.getTile(px, py);
+      if (blocksLight(at) || planks && at === Tile.Plank) return { x: px, y: py, dist: t };
     }
     return null;
   }

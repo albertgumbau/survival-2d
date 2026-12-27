@@ -47,6 +47,16 @@ export class Rig {
     arm(1, false);
   }
 
+  /** Tirado o encima de alguien, rueda entero: cada pieza busca su píxel desde la cadera, no desde la de al lado. Redondeando una sobre otra ya redondeada, al girar el cuerpo daban un paso adelante y otro atrás */
+  loose = false;
+  /** Lo que cada pieza se ha apartado de su sitio exacto al llevarla a su píxel */
+  readonly slip = new Map<Sprite, Vec>();
+  /** Desde dónde se busca el píxel de lo que cuelga de esa pieza, y su sitio exacto visto desde ahí */
+  frame(s: Sprite) {
+    const P = s.position, O = this.loose ? this.lowerBody.position : P, e = this.loose ? this.slip.get(s) : undefined;
+    return { ox: O.x, oy: O.y, x: P.x - O.x + (e?.x ?? 0), y: P.y - O.y + (e?.y ?? 0) };
+  }
+
   all(): Sprite[] {
     return [this.lowerBody, this.upperBody, this.head, ...this.shoulders, ...this.armUp, ...this.armLo, ...this.legs.flatMap((l) => [l.up, l.lo, l.foot])];
   }

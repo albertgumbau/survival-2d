@@ -6,13 +6,14 @@ import type { Vec } from '../character/skeleton';
 import type { Player } from '../player';
 import type { Place } from '../character/shock';
 import type { Act, GhoulBody } from './body';
+import { DROP_HOP, dropSpeed, dropTime } from './ambush';
 
 // Los ataques del ghoul. Su arma es lo que pesa: tiene los brazos cortos, así que en todos echa el cuerpo entero. Cada uno se carga (el peso
 // atrás, bien a la vista), sale (ya no puede echarse atrás) y lo deja vendido hasta que se rehace. Da lo que toca, con la fuerza que lleve.
 //   rake = se alza con la garra detrás de la cabeza y se te viene encima. Un paso atrás y se queda doblado
 //   back = desde ahí abajo, revés hacia arriba, si te ha dado y sigues cerca. Hay que apartarse
 //   ram  = baja la cabeza y arranca, y si huyes te sigue. La saltas, la aguantas plantado, o la paras de un buen golpe
-//   leap = se agazapa y se te tira encima; lo que pase luego lo dice el peso de cada uno (rider.ts)
+//   leap = se agazapa y se te tira encima; lo que pase luego lo dice el peso de cada uno (rider.ts). Desde un piso de arriba, igual (ambush.ts)
 
 const SHOVE = 0.14;                             // s que dura ese empujón
 const AIM = 0.28;                               // hasta que le queda eso para salir (s), la embestida te va apuntando
@@ -42,6 +43,8 @@ export class Moves {
   private was: Vec[] = [{ x: 0, y: 0 }, { x: 0, y: 0 }];
   /** Saltando: ya ha despegado */
   air = false;
+  /** Se tira desde arriba: lo que baja hasta ti (px). 0 = estáis en el mismo suelo */
+  high = 0;
   /** Lo que puede subir saltando sin darse con el techo (px) */
   lid = 40;
 
@@ -51,7 +54,7 @@ export class Moves {
   through = false;
 
   start(kind: Move, dir: number) {
-    this.kind = kind; this.through = false; this.dir = dir; this.hit = this.air = false; this.go('wind');
+    this.kind = kind; this.through = false; this.dir = dir; this.hit = this.air = false; this.high = 0; this.go('wind');
     if (kind !== 'back') this.hand = Math.random() < 0.65 ? 1 : 0;
     this.len = GHOUL_MOVES[kind].wind * rnd(0.92, 1.15); this.led = false;
   }
@@ -76,14 +79,15 @@ export class Moves {
         if (gap < -8 && this.len - this.t > AIM) { this.dir = -D; this.len = Math.max(this.len, this.t + AIM * 1.6); return null; }
         if (player.vx * D > 35 && k > 0.62) this.len = Math.min(this.len, this.t);
       }
-      this.drift(dt, kind === 'back' ? 14 : k < 0.6 ? -M.back : 0, 0.09);
+      this.drift(dt, kind === 'back' ? 14 : k < 0.6 && !this.high ? -M.back : 0, 0.09);
       if (kind === 'leap' || kind === 'ram') body.keys.add('KeyS');
       body.lean.vel -= D * M.tilt * (k < 0.55 ? 1 : 0) * dt;
       // Antes de echarse encima saca el pie
       if (!this.led && (kind === 'rake' || kind === 'back') && this.t > this.len - 0.13) { this.led = true; char.stepOut(body.view(), D, clamp(gap - 16, 14, 25), 0.22); }
       if (this.t < this.len) return null;
       this.go('go');
-      if (kind === 'leap') { const up = Math.min(clamp(gap * 0.26, 17, 28), this.lid); body.spring = Math.sqrt(2 * GRAVITY * up) / JUMP_SPEED; this.len = 2 * Math.sqrt(2 * up / GRAVITY) * 0.82; }
+      if (this.high) { this.high = Math.max(8, player.y - body.y); body.spring = Math.sqrt(2 * GRAVITY * DROP_HOP) / JUMP_SPEED; this.len = dropTime(this.high); }
+      else if (kind === 'leap') { const up = Math.min(clamp(gap * 0.26, 17, 28), this.lid); body.spring = Math.sqrt(2 * GRAVITY * up) / JUMP_SPEED; this.len = 2 * Math.sqrt(2 * up / GRAVITY) * 0.82; }
       else this.push = Math.max(clamp((gap - 20) * (kind === 'ram' ? 2 : 4), M.step[0], M.step[1]), this.through ? THROUGH : 0);
       return null;
     }
@@ -165,7 +169,7 @@ export class Moves {
     const { body, char, dir: D } = this;
     if (!this.air) {
       body.keys.add('Space');
-      if (!body.onGround || this.t > 0.18) { this.air = true; this.t = 0; body.vx = D * clamp((Math.max(gap, 24) + player.vx * D * 0.15) / this.len, 110, 235); }
+      if (!body.onGround || this.t > 0.18) { this.air = true; this.t = 0; if (this.high) body.pass(this.len); body.vx = D * (this.high ? dropSpeed(Math.max(gap, 0), this.high, player.vx * D) : clamp((Math.max(gap, 24) + player.vx * D * 0.15) / this.len, 110, 235)); }
       return null;
     }
     // Se te echa encima si te da en el tronco con el suyo. Más abajo solo te barre las piernas: tropiezas y él se come el suelo

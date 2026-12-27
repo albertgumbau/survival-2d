@@ -19,7 +19,7 @@ const QUICK = 17;
 /** Lo que vale la pena girar por cada punto que quede dentro (rad) */
 const CROWD = 0.8;
 
-interface Limb { up: Sprite; lo: Sprite; end: Sprite; l1: number; l2: number; soft: number }
+interface Limb { rig: Rig; up: Sprite; lo: Sprite; end: Sprite; l1: number; l2: number; soft: number }
 /** Lo que lleva corregido cada miembro: la punta, y el giro de cada hueso */
 interface Fix { x: Spring; y: Spring; up: Spring; lo: Spring; bend: number; seat: Vec[]; idle: number; tu: number; tl: number }
 
@@ -130,11 +130,11 @@ export class Contact {
   }
 
   /** Un brazo (0, 1) o una pierna (2, 3), ya en su píxel: ni la punta ni los huesos se quedan dentro */
-  limb(n: number, { up, lo, end, l1, l2, soft }: Limb, dt: number) {
+  limb(n: number, { rig, up, lo, end, l1, l2, soft }: Limb, dt: number) {
     // (los brazos, siempre: agazapado en una cuesta, las manos dan con ella)
     const leg = n > 1;
     if (leg && !this.on) return;
-    const h = leg ? clamp(this.hold.value, 0, 1) : 1, F = this.fixes[n], A = up.position, up0 = up.rotation, lo0 = lo.rotation, E = end.position, sole = leg ? 1 : 0;
+    const h = leg ? clamp(this.hold.value, 0, 1) : 1, F = this.fixes[n], A = up.position, up0 = up.rotation, lo0 = lo.rotation, E = end.position, sole = leg ? 1 : 0, L0 = lo.position, G = rig.frame(up), from = [L0, E].map((q) => ({ x: Math.round(q.x - G.ox), y: Math.round(q.y - G.oy) }));
     const w = this.way(end, E.x, E.y, end.rotation, A.x);
     const fx = ease(F.x, Math.sign(w.x) * Math.max(0, Math.abs(w.x) - soft), dt) * h, fy = ease(F.y, Math.min(0, w.y + soft), dt) * h;
     const tip = Math.abs(fx) + Math.abs(fy) > 0.1, off = { x: E.x - lo.position.x + Math.sin(lo.rotation) * l2, y: E.y - lo.position.y - Math.cos(lo.rotation) * l2 };
@@ -149,15 +149,15 @@ export class Contact {
     F.idle = tip || Math.abs(F.tu) + Math.abs(F.tl) > 0.01 ? 0 : F.idle + dt;
     if (F.idle > 0.25) { F.seat = []; return; }
     // (cada articulación, en un píxel entero, y no cambia hasta apartarse claramente)
-    const seat = (i: number, x: number, y: number) => {
-      const o = F.seat[i] ??= { x: Math.round(x), y: Math.round(y) };
+    const seat = (i: number, x: number, y: number, was: Vec) => {      // (was = donde estaba, en su píxel: al empezar a corregir no da un paso porque sí)
+      const o = F.seat[i] ??= was;
       if (Math.abs(x - o.x) > 0.8) o.x = Math.round(x);
       if (Math.abs(y - o.y) > 0.8) o.y = Math.round(y);
       return o;
     };
-    const keep = tip || Math.hypot(off.x, off.y) > 4 ? 0 : 1, K = seat(0, kx - A.x, ky - A.y), T = seat(1, off.x * keep - Math.sin(lo.rotation) * l2, off.y * keep - (tip ? sole : 0) + Math.cos(lo.rotation) * l2);
-    lo.position.set(A.x + K.x, A.y + K.y);
-    E.set(lo.position.x + T.x, lo.position.y + T.y);
+    const keep = tip || Math.hypot(off.x, off.y) > 4 ? 0 : 1, ex = kx - A.x + G.x, ey = ky - A.y + G.y, K = seat(0, ex, ey, from[0]), T = seat(1, ex + off.x * keep - Math.sin(lo.rotation) * l2, ey + off.y * keep - (tip ? sole : 0) + Math.cos(lo.rotation) * l2, from[1]);
+    lo.position.set(G.ox + K.x, G.oy + K.y);
+    E.set(G.ox + T.x, G.oy + T.y);
   }
 }
 export { SOFT, SOLE };

@@ -64,7 +64,7 @@ export function slide(char: GhoulBody, victim: Character) {
   mine.forEach((p, i) => {
     let pen = 0;
     for (const q of lumps(victim)) pen = Math.max(pen, 7 + q.r - Math.hypot(p.x - q.x, p.y - q.y));
-    if (pen > 1) char.kick(i, side * Math.min(pen, 8) * 2, -Math.min(pen, 8) * 1.6);
+    if (pen > 1.5) { const k = Math.min(pen, 8); char.shove(i, side * k * 9, -k * 6, k * 2.5); }
   });
 }
 

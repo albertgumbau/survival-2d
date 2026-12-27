@@ -27,9 +27,9 @@ export class Prowl {
     return true;
   }
   /** Empieza a rondarte, si ha pasado un rato de la última vez */
-  round() { if (this.wait > 0 || this.far) return; this.farT = rnd(1.8, 3.4); this.wait = this.farT + rnd(4, 8); }
+  round() { if (this.wait > 0 || this.far) return; this.farT = rnd(1.2, 2.2); this.wait = this.farT + rnd(4, 8); }
   /** Estás en otro piso: antes de ir a por ti, se queda ahí */
-  below() { if (this.waitUnder > 0 || this.under) return; this.underT = rnd(1.8, 3.4); this.waitUnder = this.underT + rnd(9, 15); this.farT = 0; }
+  below() { if (this.waitUnder > 0 || this.under) return; this.underT = rnd(0.6, 1.3); this.waitUnder = this.underT + rnd(9, 15); this.farT = 0; }
   /** Se le corta (un golpe, o te le has metido encima) */
   drop() { this.farT = this.underT = this.rush = 0; }
 }

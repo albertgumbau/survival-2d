@@ -3,7 +3,7 @@ import { GU_HOLD, GU_SOFT, SCRAMBLE_LOW, SCRAMBLE_RISE } from '../../config';
 import { clamp, mix, smooth01, wrap } from '../../util/math';
 import type { BodyState } from './bodyState';
 import type { Ground } from './ground';
-import type { Ragdoll } from './ragdoll';
+import { BEAT, type Ragdoll } from './ragdoll';
 import type { Vec } from './skeleton';
 
 // Levantarse deprisa, porque lo pides con las teclas. Sigue siendo el ragdoll, desde la postura en la que esté y con la velocidad que lleve:
@@ -25,7 +25,7 @@ export class Scramble {
 
   constructor(private ground: Ground, private rag: Ragdoll) {}
 
-  start(dt: number, dir: number) {
+  start(dir: number) {
     const { pts: P } = this.rag;
     this.active = true; this.done = false; this.t = this.up = 0; this.palm = null;
     if (dir) this.rag.turn(dir);
@@ -36,7 +36,7 @@ export class Scramble {
       this.bone[i] = Math.hypot(dx, dy); this.spine[i].set(Math.atan2(dx, -dy));
     }
     this.hand = P[5].x * f > P[8].x * f ? 5 : 8;
-    this.at = P.flatMap((q) => [q.x - q.px, q.y - q.py].map((d, i) => { const s = new Spring(i ? q.y : q.x); s.vel = d / dt; return s; }));
+    this.at = P.flatMap((q) => [q.x - q.px, q.y - q.py].map((d, i) => { const s = new Spring(i ? q.y : q.x); s.vel = d / BEAT; return s; }));
   }
 
   stop() { if (!this.active) return; this.active = this.rag.guided = false; this.rag.pace = 1; this.rag.soft.clear(); }

@@ -73,11 +73,14 @@ export function gesture(g: Ghoul, p: Prey, victim: Character | null): Act {
       const face = smooth01((t - 0.42) / 0.12), loose = smooth01((t - 0.55) / 0.5), rise = smooth01((t - 0.85) / 0.8);
       return { hunch: mix(0.38, 0.06, rise), hip: -2 * (1 - rise), head: mix(0.34, -0.05, face), jaw: 0, shake: 0, pace: 0.13, arms: [arm(mix(11, 4, loose), mix(8, 25, loose), 1, 0.9), arm(mix(12, 2, loose), mix(10, 26, loose), 1, 0.9)] };
     }
-    case 'home':                                             // doblado, sujetándose, con el otro brazo colgando
-      return { hunch: 0.42, hip: 0, head: 0.25, jaw: 0.05, shake: 0, pace: 0.22, arms: arms(arm(8, 13, 1, 1.2), arm(4 + 4 * pend(bad ? 0 : 1), 19, 0.8, 0.3)) };
+    case 'lurk': {
+      // Agazapado: las garras por delante, casi en el suelo, y la cara levantada. Solo respira, muy despacio
+      const breath = w(t * 1.3), low = smooth01(t / 0.9);
+      return { hunch: mix(0.3, 0.52 + 0.03 * breath, low), hip: -3, head: mix(0, -0.3 + 0.03 * w(t * 0.5), low), jaw: 0.08 + 0.05 * breath, shake: 0, pace: 0.24, arms: arms(arm(10, 15 + breath, 1, 0.9), arm(15 + 1.5 * w(t * 0.7), 12 + breath, 1, 0.7)) };
+    }
     default: {
       const step = g.char.swing, idle = 1 - clamp(Math.abs(g.body.vx) / 40, 0, 1), swing = pend(bad ? 0 : 1), puff = w(t * 3.1 + 1) * idle;      // (parado también respira y cambia el peso de pierna)
-      if (g.walk.how === 'crawl' && g.body.crouch > 0.3 && g.mood === 'chase') {
+      if (g.walk.how === 'crawl' && g.body.crouch > 0.3 && (g.mood === 'chase' || g.mood === 'home')) {
         // A cuatro patas: una mano y luego la otra, tirando del cuerpo
         const a = step, b = -step;
         return { hunch: 0.6 + 0.05 * a, hip: -3, head: -0.45, jaw: 0.15, shake: 0, pace: 0.07, arms: [arm(11 + 6 * a, 16 - 4 * Math.max(0, b), 1, 0.5), arm(7 + 6 * b, 17 - 4 * Math.max(0, a), 1, 0.5)] };
