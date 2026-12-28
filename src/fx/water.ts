@@ -102,7 +102,8 @@ void main() {
   if (bed > 0.0 || rock < -3.0) {
     // Bajo el agua llega menos luz, y hacia dentro de la roca se apaga antes. Cerca de la orilla cuenta menos agua de la
     // que hay, tanto más cuanto más adentro de la roca: lo gris y lo cálido se juntan poco a poco, sin un corte vertical
-    float dw = min(lit.y - surf, mix(99.0, shore * 0.5, smoothstep(2.0, 14.0, -rock)));
+    // (y muy adentro ya no se nota: si no, la mancha baja por la roca como una columna, de lados y fondo rectos)
+    float dw = (1.0 - smoothstep(16.0, 46.0, -rock + (hash1(floor(px / 3.0)) - 0.5) * 6.0)) * min(lit.y - surf, mix(99.0, shore * 0.5, smoothstep(2.0, 14.0, -rock)));
     float under = smoothstep(0.0, 14.0, dw);
     // En tonos planos (como el resto de la roca): lo claro de cada piedra aguanta un tono más que lo oscuro
     float keep = clamp(dot(base.rgb, vec3(0.299, 0.587, 0.114)) * 3.0, 0.0, 0.99);
@@ -309,7 +310,7 @@ export class Water {
     // Buscar charcos en lo que se ve (cada tramo una vez, cuando ya está generado)
     const s0 = Math.floor((viewX - POOL_SCAN_MARGIN) / POOL_CELL), s1 = Math.floor((viewX + viewW + POOL_SCAN_MARGIN) / POOL_CELL);
     for (let s = s0; s <= s1; s++) {
-      if (this.scanned.has('s' + s)) continue;
+      if (this.scanned.has('s' + s) || !this.world.knows(s * POOL_CELL)) continue;
       const site = this.world.poolSite(s);
       if (!site) { this.scanned.add('s' + s); continue; }
       const a = site.center - site.half - 40, b = site.center + site.half + 40;
@@ -325,6 +326,7 @@ export class Water {
         const key = `c${cx},${cy}`;
         if (this.scanned.has(key)) continue;
         const x0 = cx * C, y0 = cy * C;
+        if (!this.world.knows(x0)) continue;
         if (y0 < this.world.surfaceHeight(x0 + C / 2) + CAVE_POOL_MIN_DEPTH) { this.scanned.add(key); continue; }
         if (!this.world.isLoaded(x0 - 80, y0 - 20) || !this.world.isLoaded(x0 + C + 80, y0 - 20) ||
             !this.world.isLoaded(x0 - 80, y0 + C + 100) || !this.world.isLoaded(x0 + C + 80, y0 + C + 100)) continue;

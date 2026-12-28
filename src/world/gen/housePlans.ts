@@ -33,15 +33,17 @@ export type HouseKind = (typeof KINDS)[number];
 /** Lo que ocupa cada una a cada lado de su centro (px) */
 export const KIND_HALF: Record<HouseKind, number> = { choza: 325, casa: 390, torre: 340, larga: 400, casona: 400, caseron: 590 };
 
-/** Las que tocan en cada tramo del mundo, por orden (si la primera no cabe, la siguiente): van barajadas de seis en seis */
+/** Cuántas hay de cada una en la baraja: más de las grandes */
+const DECK: HouseKind[] = ['caseron', 'caseron', 'caseron', 'casona', 'casona', 'larga', 'casa', 'torre', 'choza'];
+/** Las que tocan en cada tramo del mundo, por orden: la que sale de la baraja y, si no cabe, las grandes (las pequeñas, solo si salen: si no, saldrían casi siempre ellas) */
 export function kindsAt(seed: number, cell: number): HouseKind[] {
-  const n = KINDS.length, deck = (b: number) => {
-    const d = [...KINDS];
+  const n = DECK.length, deck = (b: number) => {
+    const d = [...DECK];
     for (let i = n - 1; i > 0; i--) { const j = Math.floor(hashSeq(seed + 4177, b, i) * (i + 1)); [d[i], d[j]] = [d[j], d[i]]; }
     return d;
   };
   const b = Math.floor(cell / n), d = deck(b), at = cell - b * n;
-  return [...d.slice(at), ...d.slice(0, at)];
+  return [...new Set<HouseKind>([d[at], 'caseron', 'casona', 'larga', 'casa'])];
 }
 
 // ── Piezas que se repiten ──

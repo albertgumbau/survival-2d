@@ -34,6 +34,10 @@ export class Walk {
   flat = false;                         // (de fallar el salto: se queda en el sitio)
   crash = 0;                            // recién caído, a cuatro patas (s)
   beat = 0;                             // s hasta el próximo cambio de ritmo
+  dip = 0;                              // s que lleva encogido sobre las tablas, a punto de dejarse caer por ellas
+  private dipFor = 0; private dipT = 0;
+  /** Colándose junto a una pared (0) o con sitio delante (1): cuánto puede echarse hacia delante sin meter la cara en ella */
+  room = 1;
   private dir = 1;
   private stuck = { x: 0, y: 0, t: 0 };
 
@@ -94,7 +98,8 @@ export class Walk {
     const S = this.stuck;
     if (Math.hypot(body.x - S.x, body.y - S.y) > 10 || this.char.pain.grip > 0.3) { S.x = body.x; S.y = body.y; S.t = 0; }
     else if ((S.t += dt) > (this.hunting ? 0.6 : 1.1) && body.onGround) { S.t = 0.4; this.away = rnd(0.3, 0.55); this.off = this.dir; if (this.tries++ % 2) this.off *= -1; return; }
-    if (!body.onGround) { steer(x + this.dir * 20, 0); return; }
+    // (cayendo va encogido, y estira las piernas cuando ya llega)
+    if (!body.onGround) { if (body.vy < 170) k.add('KeyS'); steer(x + this.dir * 20, 0); return; }
     // Unos pasos por delante, para no ir mirando a cada baldosa
     let s = at, to: Spot | null = null, drop = false, low = at.y - at.top < 73;
     for (let n = 0; n < 5; n++) {
@@ -112,7 +117,14 @@ export class Walk {
       this.leap = { x: climb ? to.x : to.x + Math.sign(to.x - s.x) * rnd(5, 12), y: to.y, t: 0, coil: fast ? 0.08 : rnd(0.26, 0.42) * (this.hurry ? 0.55 : 1), up, air: false, face: this.dir, climb, thin: to.thin && to.c === s.c, spin: rnd(-0.4, 1.4) };
       return;
     }
-    if (drop && Math.abs(s.x - x) < 6) { k.add('KeyS'); body.sift = true; return; }      // (aquí se deja caer)
+    if (drop && Math.abs(s.x - x) < 6) {                       // aquí se deja caer: se encoge sobre las tablas, el peso se le va hacia un lado y pasa
+      k.add('KeyS');
+      if (this.dip <= 0) { this.dipFor = rnd(0.2, 0.32) * (this.hurry ? 0.55 : 1); this.room = this.beside(body.facing) ? 0 : 1; }
+      this.dip += dt; this.dipT = 0.1;
+      body.vx *= Math.exp(-dt / 0.05);
+      if (this.dip > this.dipFor) { this.dip = 0; body.sift = true; body.lean.hit(rnd(0.1, 0.8) * this.room * this.dir * 36, 1); this.char.lead = Math.random() < 0.5 ? 1 : 0; }
+      return;
+    }
     if (s === at && !to) return;
     if (body.pace > 1.25 && !low) k.add('ShiftLeft');
     steer(s.x, 1);
@@ -132,13 +144,23 @@ export class Walk {
     body.vx *= 0.8;
   }
 
+  /** ¿Hay pared a un palmo por ese lado, desde su cabeza hasta un cuerpo más abajo? */
+  private beside(dir: number) {
+    const { body } = this;
+    for (let h = -44; h <= 52; h += 8) for (const d of [10, 17, 24]) if (isSolid(this.world.getTile(body.x + dir * d, body.y - h))) return true;
+    return false;
+  }
+  /** Si deja de estar encima de las tablas, se le olvida que iba a colarse */
+  settle(dt: number) { if (this.dip > 0 && (this.dipT -= dt) <= 0) this.dip = 0; }
+
   /** Cae como puede: unos pasos a trompicones, de manos y rodillas, o de bruces. t = s que ha estado en el aire */
-  land(t: number) {
+  land(t: number, dropped = false) {
     const { body } = this, side = Math.sign(body.vx) || body.facing, r = Math.random(), hard = Math.min(1, t / 0.6);
     this.steady = Math.max(this.steady, rnd(1.5, 3));
     if (!this.wild || this.moves.kind || this.crash > 0.3) return;
     if (this.hunting && r < 0.06 * hard) { body.fall(side, rnd(0.25, 0.7)); return; }
     if (r < 0.14) { this.crash = rnd(0.4, 0.75); body.vx *= 0.5; body.lean.hit(side * rnd(1, 2.5) * 36, 1); }
+    else if (dropped && t > 0.22) this.crash = rnd(0.1, 0.26) * (this.hurry ? 0.6 : 1);      // (de un piso a otro siempre se come el golpe: se hunde hasta las manos)
     else if (r > 0.45) this.crash = 0.04;                      // esta le ha salido bien
     else { this.crash = rnd(0.02, 0.1); this.reel = rnd(0.15, 0.35); this.reelTo = side; }
     this.beat = 0;

@@ -1,5 +1,6 @@
-import { FLASHLIGHT_KEY, FLASH_RANGE } from '../config';
+import { CAVES, FLASHLIGHT_KEY, FLASH_RANGE } from '../config';
 import { HOLE } from '../entities/house/shape';
+import { isGround } from '../world/tiles';
 // Solo en desarrollo: comprueba que la linterna y los bichos se llevan bien con el mundo. Pasarla SIEMPRE que se toque la
 // luz, un shader, las casas o los bichos. Uso en la consola: await __pruebaLuz()
 // Hace la misma foto con la linterna apagada y encendida y mira qué píxeles cambian. Mueve al personaje: luego, recargar.
@@ -96,17 +97,17 @@ export function installLightProbe(g: any) {
       // y apuntando bajo tierra, alumbra la superficie
       const deep = compare({ x: player.x - 60, y: world.surfaceHeight(player.x - 60) + 70 }, { x: player.x - 33, y: world.surfaceHeight(player.x - 33) });
       say(deep.near > 15, 'ratón bajo tierra', fmt(deep));
-      // (coleópteros hay pocos: si aquí no hay ninguno, se busca uno por ahí y se trae)
-      for (let X = x + 700; !beetles.list.length && X < x + 14000; X += 700) {
-        const Y = world.surfaceHeight(X) - 60;
-        beetles.started = false; beetles.age = 0; beetles.cells.clear();      // (así puede nacer a la vista)
-        for (let i = 0; i < 40 && !beetles.list.length; i++) { look({ x: X, y: Y }, { x: X, y: Y }, 1); await wait(5); }
+      // (si aquí no hay cochinillas, se buscan por ahí y se traen. Sueltas no se quedan: donde no hay nada cargado, desaparecen)
+      for (let X = x + 700; !critters.list.length && X < x + 14000; X += 700) {
+        const Y = world.surfaceHeight(X) - 20;
+        for (let i = 0; i < 40 && !critters.list.length; i++) { look({ x: X, y: Y }, { x: X, y: Y }, 1); critters.update(1 / 60, X - 480, Y - 300, 960, 600, player.view()); await wait(5); }
       }
-      // (se guardan mientras se vuelve a cargar esto: donde no hay nada cargado, desaparecen)
-      const kept = beetles.list.splice(0);
+      const kept = critters.list.splice(0);
       await go(x, y);
-      for (const b of beetles.list.splice(0)) beetles.touchers.splice(beetles.touchers.indexOf(b.touch), 1), b.view.destroy({ children: true });
-      for (const b of kept) { b.x = x; b.y = y - 120; beetles.list.push(b); }
+      for (const c of kept) if (!critters.list.includes(c)) { c.x = x; c.y = y - 40; critters.list.push(c); }
+      // Y un coleóptero sin nido, que vive aquí
+      const bug = beetles.build(NaN, x, y - 90, () => 0.4);
+      beetles.list.splice(beetles.list.indexOf(bug), 1); beetles.list.unshift(bug);
       // Los bichos: medio minuto echándolos contra la casa; ninguno puede acabar dentro
       let worst = 0;
       const all = () => [...critters.list, ...beetles.list];
@@ -122,7 +123,7 @@ export function installLightProbe(g: any) {
         worst = Math.max(worst, all().filter((b: any) => world.inHouse(b.x, b.y)).length);
         if (i % 60 === 0) { for (const b of beetles.list) if (b.mode === 'fly') { b.gx = site.x; b.gy = site.y - 60; } await wait(0); }
       }
-      say(worst === 0 && critters.list.length > 0 && beetles.list.length > 0, 'bichos', `${critters.list.length} cochinillas y ${beetles.list.length} coleópteros contra la casa, ${worst} dentro`);
+      say(worst === 0 && (critters.list.length > 0 || !CAVES) && beetles.list.length > 0, 'bichos', `${critters.list.length} cochinillas y ${beetles.list.length} coleópteros contra la casa, ${worst} dentro`);
     }
 
     // Las fachadas, según la hitbox: el haz se queda en el borde donde da, como en la roca: ni más adentro ni por los agujeros; y el que se cuela por una entrada no la pinta
@@ -137,7 +138,9 @@ export function installLightProbe(g: any) {
       const im = h.im, cell = (x: number, y: number) => { const a = Math.floor(x) - h.X, b = Math.floor(y) - h.Y; return a < 0 || b < 0 || a >= im.w || b >= im.h ? -1 : b * im.w + a; };
       const isHole = (x: number, y: number) => { const k = cell(x, y); return k >= 0 && im.normal[k * 4 + 2] === HOLE; };
       const isWall = (x: number, y: number) => { const k = cell(x, y); return k >= 0 && im.normal[k * 4 + 3] > 0 && im.normal[k * 4 + 2] > 150 && y < world.surfaceHeight(x) - 4; };
-      const X = h.X - 60, Y = world.surfaceHeight(X) - 62;
+      // Desde donde está de verdad la linterna: junto a la casa puede haber cuesta
+      await go(h.X - 60, world.surfaceHeight(h.X - 60));
+      const { x: X, y: Y } = character.lamp((x: number, y: number) => isGround(world.getTile(x, y)));
       // Lo primero que encuentra el haz yendo a m (0 = nada, 1 = hueco, 2 = pared), igual que un poco más arriba y más abajo
       const first = (m: Pt, side = 0.05) => {
         const a = Math.atan2(m.y - Y, m.x - X), D = Math.hypot(m.x - X, m.y - Y);
@@ -160,11 +163,10 @@ export function installLightProbe(g: any) {
         if (!spots.agujero && all(isHole, 2) && (first(m, 0) === 2 || edgeOf(m).dist < D - 20)) spots.agujero = m;
         if (!all(isWall, 12)) continue;
         const v = first(m);
-        if (v === 1 && !spots.entrada) spots.entrada = m;
+        if (v === 1 && !spots.entrada && first(m, 0.12) === 1) spots.entrada = m;      // (con margen: la pared de encima del hueco sí se ilumina)
         if (v === 2 && !spots.pared && [...Array(24)].every((_, i) => isWall(x + Math.cos(i * 0.262) * 42, y + Math.sin(i * 0.262) * 42)) && D - edgeOf(m).dist > 50 && edgeOf(m).y < world.surfaceHeight(edgeOf(m).x) - 20) spots.pared = m;
       }
       if (![...todo].some((k) => spots[k])) continue;
-      await go(X, world.surfaceHeight(X));
       for (const k of [...todo]) {
         if (!spots[k]) continue;
         const m = spots[k], v = compare(m, m, k === 'agujero' ? isHole : isWall);
@@ -180,13 +182,15 @@ export function installLightProbe(g: any) {
 
     // Una cueva: el haz hace su mancha en la pared del fondo
     let cave: Pt | null = null;
-    for (let X = 1200; !cave && X < 12000; X += 600) {
+    for (let X = 1200; CAVES && !cave && X < 12000; X += 600) {
       const Y = world.surfaceHeight(X) + 500;
       for (let i = 0; i < 25; i++) { look({ x: X, y: Y }, { x: X, y: Y }, 1); await wait(5); }
       for (let x = X - 250; x < X + 250 && !cave; x += 10) for (let y = Y - 150; y < Y + 150 && !cave; y += 10) {
         if (world.houseAt(x, 200) || !world.getTile(x, y + 4)) continue;
         let free = true;
         for (let i = -20; i <= 130 && free; i += 10) for (let j = -90; j < 0 && free; j += 10) if (world.getTile(x + i, y + j)) free = false;
+        // (con techo: al pie de un acantilado también hay aire por debajo del suelo de al lado)
+        for (let i = -20; i <= 130 && free; i += 10) if (world.surfaceHeight(x + i) > y - 130) free = false;
         if (free) cave = { x, y };
       }
     }
@@ -194,7 +198,7 @@ export function installLightProbe(g: any) {
       await go(cave.x, cave.y);
       const r = compare({ x: player.x + Math.min(90, FLASH_RANGE / 2), y: player.y - 55 });
       say(r.near > 60, 'cueva', fmt(r));
-    } else say(false, 'cueva', 'no encuentro ninguna para probar');
+    } else if (CAVES) say(false, 'cueva', 'no encuentro ninguna para probar');
     app.ticker.start();
     const text = out.join('\n');
     console.log(text);

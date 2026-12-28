@@ -41,6 +41,7 @@ interface Layer {
   uniforms: UniformGroup;
   hideOnMap: boolean;
   hidden?: Sprite;               // lo que se le pone delante (la fachada de una casa), borrándolo
+  under?: Container;             // otra parte del contenido: detrás, y solo a ella la tapa la fachada
   // Las capas con mallas que se doblan se pintan primero sin filtro en su propia imagen y el filtro se aplica a un
   // sprite quieto de esa imagen: pintadas directamente dentro del filtro, el redondeo de los bordes de las mallas
   // cambiaba según dónde cayera la vista y temblaban al moverse
@@ -91,8 +92,9 @@ export class SpriteLayers {
   }
 
   /** Añade una capa encima de las anteriores. prerender: ver Layer.pre. behind (con prerender): va detrás de `front`.
+   *  under (con prerender): más cosas de la misma capa, detrás de `front` y de content.
    *  relief (con prerender): las mismas piezas con su relieve */
-  add(content: Container, m: Material, opts: { prerender?: boolean; hideOnMap?: boolean; behind?: boolean; relief?: Container } = {}): Container {
+  add(content: Container, m: Material, opts: { prerender?: boolean; hideOnMap?: boolean; behind?: boolean; under?: Container; relief?: Container } = {}): Container {
     const uniforms = this.makeUniforms(m);
     const relief = opts.relief && { content: opts.relief, rt: RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest', dynamic: true }) };
     const filter = this.makeFilter(uniforms, relief?.rt);
@@ -102,6 +104,7 @@ export class SpriteLayers {
       const sprite = new Sprite(rt);
       sprite.filters = [filter];
       const holder = new Container();
+      if (opts.under) { layer.under = opts.under; layer.hidden = new Sprite(); layer.hidden.blendMode = 'erase'; holder.addChild(opts.under, layer.hidden); }
       holder.addChild(content);
       if (opts.behind) { layer.hidden = new Sprite(); layer.hidden.blendMode = 'erase'; holder.addChild(layer.hidden); }
       layer.pre = { holder, rt, sprite, relief };
@@ -118,11 +121,12 @@ export class SpriteLayers {
   update(renderer: Renderer, viewX: number, viewY: number, zoom: number, w: number, h: number, mapMode: boolean) {
     for (const L of this.layers) {
       // Sin nada que pintar, la capa entera se salta (su filtro recorre toda la imagen aunque esté vacía)
-      const visible = !(mapMode && L.hideOnMap) && L.content.children.some((c) => c.visible);
+      const visible = !(mapMode && L.hideOnMap) && (L.content.children.some((c) => c.visible) || !!L.under?.children.length);
       L.content.visible = visible;
       (L.uniforms.uniforms.uView as Float32Array).set([viewX, viewY]);
       L.content.position.set(-viewX / zoom, -viewY / zoom);
       L.content.scale.set(1 / zoom);
+      if (L.under) { L.under.position.copyFrom(L.content.position); L.under.scale.copyFrom(L.content.scale); }
       // El filtro cubre toda la imagen (área fija y entera). Si no, Pixi ajusta el área al contenido, y como los props
       // están en posiciones con decimales (y el viento los mueve) el filtro se desalinea medio píxel y tiemblan
       if (L.pre) {

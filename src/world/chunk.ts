@@ -2,7 +2,7 @@ import { BufferImageSource, Geometry, Mesh, Shader, Texture, UniformGroup } from
 import type { ChunkData } from './gen/generator';
 import { Tile } from './tiles';
 import { CHUNK_SIZE, GEN_STEP, SURFACE_BG_MARGIN, SLAB_ABOVE, BUILDING_STEP } from '../config';
-import { FIELD_SIZE, fieldByte } from './gen/field';
+import { FIELD_SIZE, fieldBytes } from './gen/field';
 import { TERRAIN_VERTEX, TERRAIN_FRAGMENT, OCC_FRAGMENT } from '../render/shaders/terrain';
 import type { LightMaps } from '../render/lightMaps';
 
@@ -11,6 +11,7 @@ const K = FIELD_SIZE;
 let noBuild: BufferImageSource | null = null;
 const emptyBuild = () => noBuild ??= new BufferImageSource({ resource: new Uint8Array(4), width: 1, height: 1, format: 'rgba8unorm', alphaMode: 'no-premultiply-alpha', scaleMode: 'nearest' });
 
+let skyField: BufferImageSource | null = null;
 
 export class Chunk {
   readonly cx: number;
@@ -34,10 +35,14 @@ export class Chunk {
   /** Material de los edificios (r = metal, g = concreto, b = distancia sin el metal, a = rejilla; 0..255), o null si no hay */
   private readonly build: Uint8Array | null;
   private buildSource: BufferImageSource | null = null;
+  private bytes: Uint8Array | undefined;
+  private readonly sky: boolean;
 
   constructor(cx: number, cy: number, d: ChunkData) {
     const { field, under, sand, moss } = d;
     this.build = d.build;
+    this.bytes = d.bytes;
+    this.sky = !!d.plain && field[0] > 0;
     this.cx = cx;
     this.cy = cy;
     this.field = field;
@@ -96,22 +101,18 @@ export class Chunk {
 
   /** Crea el cuadrado que dibuja este chunk. El shader lee el campo y pinta el borde a resolución de pantalla. */
   buildMesh(shared: UniformGroup, maps: LightMaps, textures: Record<string, Texture>): Mesh<Geometry, Shader> {
-    // El campo viaja a la GPU como una textura pequeña: rojo = borde, verde = bajo tierra, azul = arena
-    const data = new Uint8Array(K * K * 4);
-    for (let k = 0; k < K * K; k++) {
-      data[k * 4] = fieldByte(this.field[k]);
-      data[k * 4 + 1] = fieldByte(this.under[k]);
-      data[k * 4 + 2] = Math.round(this.sand[k] * 255);
-      data[k * 4 + 3] = Math.round(this.moss[k] * 255);    // alfa = bioma de musgo
-    }
-    this.source = new BufferImageSource({
-      resource: data,
+    // El campo viaja a la GPU como una textura pequeña (la del cielo, la misma para todos)
+    const make = (resource: Uint8Array) => new BufferImageSource({
+      resource,
       width: K,
       height: K,
       format: 'rgba8unorm',
       alphaMode: 'no-premultiply-alpha',
       scaleMode: 'linear', // la GPU interpola entre muestras
     });
+    const { field, under, sand, moss } = this, bytes = () => fieldBytes({ field, under, sand, moss });
+    this.source = this.sky ? skyField ??= make(bytes()) : make(this.bytes ?? bytes());
+    this.bytes = undefined;
 
     // El material de los edificios, en otra textura igual (r = metal, g = concreto, b = distancia sin el metal, a = rejilla)
     if (this.build) this.buildSource = new BufferImageSource({ resource: this.build, width: K, height: K, format: 'rgba8unorm', alphaMode: 'no-premultiply-alpha', scaleMode: 'linear' });
@@ -156,7 +157,7 @@ export class Chunk {
     this.mesh?.destroy();
     this.occMesh?.destroy();
     this.geometry?.destroy();
-    this.source?.destroy();
+    if (!this.sky) this.source?.destroy();
     this.buildSource?.destroy();
     this.buildSource = null;
     // el shader comparte el grupo de uniformes con todos los chunks: no se destruye con él

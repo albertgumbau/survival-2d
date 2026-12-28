@@ -1,7 +1,8 @@
 import { Texture } from 'pixi.js';
 import { rgb, smoothstep } from '../util/math';
+import { SHADOWED_LIGHTS } from './shaders/common';
 import {
-  SUN_ANGLE, SUN_FRONT, SUN_SKY_MIX, LIGHT_SATURATION, SUN_INTENSITY, AMBIENT_INTENSITY, CAVE_AMBIENT, MAX_LIGHTS, TEXTURE_NORMAL_BAKE,
+  SUN_ANGLE, SUN_FRONT, SUN_SKY_MIX, LIGHT_SATURATION, SUN_INTENSITY, AMBIENT_INTENSITY, CAVE_AMBIENT, MAX_LIGHTS, LIGHT_SWAP, TEXTURE_NORMAL_BAKE,
 } from '../config';
 
 // Sistema de luz.
@@ -11,7 +12,8 @@ import {
 //   - La del cielo: la luz principal (el sol de día, la luna de noche), que llega con una dirección, y la ambiente
 //     que llega de todo el cielo. Las dos salen del color del cielo, así que si el cielo cambia, la luz cambia con él
 //     (setSky). Bajo tierra se apagan poco a poco, así que las cuevas quedan a oscuras.
-//   - Las puntuales: setas, el rebote de la linterna... (addLight). Las 8 primeras a la vista tienen sombra.
+//   - Las puntuales: setas, el rebote de la linterna... (addLight). Caben MAX_LIGHTS a la vez, las más cercanas al centro de la vista, y
+//     las SHADOWED_LIGHTS primeras con sombra: al cambiar cuáles son, unas se apagan y otras se encienden poco a poco (choose).
 //   La linterna va aparte (World.setFlashlight): tiene su propio haz.
 //
 // En los sprites y el terreno la luz se calcula por píxel con un mapa de normales.
@@ -103,6 +105,45 @@ export class Lighting {
     };
   }
 
+  /** Los sitios que hay para luces (primero los que tienen sombra): qué luz tiene cada uno y cuánto está encendida (0..1) */
+  private slots = Array.from({ length: MAX_LIGHTS }, () => ({ l: null as PointLight | null, k: 0 }));
+  private seen = new Set<PointLight>();
+  private last = { x: 0, y: 0, t: 0 };
+
+  /** Reparte los sitios entre las luces a la vista. Una que se queda sin sitio, o lo gana, cambia poco a poco: ninguna salta */
+  private choose(viewX: number, viewY: number, viewW: number, viewH: number) {
+    const { slots, last } = this, mx = viewX + viewW / 2, my = viewY + viewH / 2, now = performance.now();
+    const step = Math.min(0.05, (now - last.t) / 1000) / LIGHT_SWAP, jump = Math.abs(mx - last.x) > viewW * 0.5 || Math.abs(my - last.y) > viewH * 0.5;
+    last.x = mx; last.y = my; last.t = now;
+    if (jump) { this.seen.clear(); for (const s of slots) s.l = null; }
+    const at = (l: PointLight, a: number, b: number) => { for (let i = a; i < b; i++) if (slots[i].l === l) return slots[i]; return null; };
+    const S = SHADOWED_LIGHTS, view = this.lights.filter((l) => l.intensity > 0 && l.x + l.radius >= viewX && l.x - l.radius <= viewX + viewW && l.y + l.radius >= viewY && l.y - l.radius <= viewY + viewH);
+    // (la que ya tiene sitio lo conserva mientras no haya otra bastante más cerca. La de la linterna, siempre la primera)
+    const far = new Map(view.map((l) => [l, l.haze ? Math.hypot(l.x - mx, l.y - my) - (at(l, 0, S) ? 50 : at(l, S, slots.length) ? 25 : 0) : -1e9]));
+    const order = view.sort((a, b) => far.get(a)! - far.get(b)!), first = new Set(order.slice(0, S)), want = new Set(order.slice(0, slots.length));
+    const fill = (list: Iterable<PointLight>, a: number, b: number) => {
+      for (const l of list) {
+        if (at(l, a, b)) continue;
+        const s = slots.slice(a, b).find((q) => !q.l);
+        if (!s) return;
+        s.l = l; s.k = this.seen.has(l) ? 0 : 1;                 // (la que acaba de entrar en la vista, encendida: aún no se ve)
+      }
+    };
+    for (const s of slots) if (s.l && !far.has(s.l)) s.l = null;
+    for (let i = 0; i < S; i++) { const s = slots[i]; if (s.l) { s.k = Math.max(0, Math.min(1, s.k + (first.has(s.l) ? step : -step))); if (!s.k && !first.has(s.l)) s.l = null; } }
+    fill(first, 0, S);
+    // Sin sombra: las demás, y las que están pasando de un lado a otro (entre los dos sitios suman una)
+    for (let i = S; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s.l) continue;
+      const other = at(s.l, 0, S);
+      s.k = other && want.has(s.l) ? Math.min(1 - other.k, s.k + step) : Math.max(0, Math.min(1, s.k + (want.has(s.l) ? step : -step)));
+      if (!s.k && (other || !want.has(s.l))) s.l = null;
+    }
+    fill([...want].filter((l) => !first.has(l) || !at(l, 0, S)), S, slots.length);
+    this.seen = new Set(view);
+  }
+
   /** Copia el estado de la luz a los uniforms. Solo se envían las luces que tocan la zona visible. */
   apply(u: Record<string, any>, viewX: number, viewY: number, viewW: number, viewH: number) {
     u.uSunDir.set(this.sunDir);
@@ -112,15 +153,14 @@ export class Lighting {
     u.uCaveLight.set(this.caveLight);
     const pos = u.uLights as Float32Array, col = u.uLightColors as Float32Array;
     let n = 0;
-    for (const l of this.lights) {
-      if (n >= MAX_LIGHTS) break;
-      if (l.intensity <= 0) continue;            // apagada: ni ocupa sitio ni se calcula su sombra
-      if (l.x + l.radius < viewX || l.x - l.radius > viewX + viewW || l.y + l.radius < viewY || l.y - l.radius > viewY + viewH) continue;
+    this.choose(viewX, viewY, viewW, viewH);
+    this.slots.forEach(({ l, k }, i) => {
+      if (!l) { pos.fill(0, i * 4, i * 4 + 4); return; }
       const c = rgb(l.color);
-      pos.set([l.x, l.y, l.radius, l.intensity], n * 4);
-      col.set([c[0], c[1], c[2], l.haze ? 1 : 0], n * 4);
-      n++;
-    }
+      pos.set([l.x, l.y, l.radius, l.intensity * k], i * 4);
+      col.set([c[0], c[1], c[2], l.haze ? 1 : 0], i * 4);
+      n = i + 1;
+    });
     u.uLightCount = n;
   }
 

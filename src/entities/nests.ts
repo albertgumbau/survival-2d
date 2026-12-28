@@ -26,7 +26,9 @@ export class Nests {
   /** Lo que mueve la carne: pisadas [x, y, hundido, -] y bultos dentro de los agujeros llenos [x, y, radio, px que empujan] (ver shaders/house.ts) */
   private flesh = new UniformGroup({ uStreet: { value: 0, type: 'f32' }, uGround: { value: 0, type: 'f32' },
     uPokes: { value: new Float32Array(8 * 4), type: 'vec4<f32>', size: 8 }, uPokeCount: { value: 0, type: 'f32' },
-    uLumps: { value: new Float32Array(16 * 4), type: 'vec4<f32>', size: 16 }, uLumpCount: { value: 0, type: 'f32' } });
+    uLumps: { value: new Float32Array(20 * 4), type: 'vec4<f32>', size: 20 }, uLumpCount: { value: 0, type: 'f32' } });
+  /** Agujeros que se abren (+) o se cierran (-) al pasar un bicho: [x, y, radio, px] (los pone beetles.ts) */
+  lips: number[][] = [];
   private pokes: { x: number; y: number; s: number; leg: number }[] = [];
   private time = 0;
   private list = new Map<number, Nest>();
@@ -42,6 +44,7 @@ export class Nests {
     this.view = this.pane.view;
     this.worker = new Worker(new URL('./nest/worker.ts', import.meta.url), { type: 'module' });
     this.worker.postMessage({ seed });
+    world.crew.tell(this.worker);
     this.worker.onmessage = (e: MessageEvent<{ cell: number; im: NestData | null }>) => { this.busy = null; this.built.set(e.data.cell, e.data.im); this.onReady?.(); };
   }
 
@@ -60,6 +63,14 @@ export class Nests {
   loaded(x: number, margin = 0) { return this.cells(x - margin, x + margin).every((c) => { const im = this.built.get(c); return im === null || im && (this.list.has(c) || im.x > x + margin || im.x + im.w < x - margin); }); }
 
   get placed(): Iterable<Nest> { return this.list.values(); }
+  /** ¿Hay alguno entre x0 y x1? (de los que ya se conocen) */
+  any(x0: number, x1: number) { return [...this.built.values()].some((im) => im && im.x < x1 && im.x + im.w > x0); }
+  /** El más cercano a x de los que ya se conocen, esté puesto o no */
+  around(x: number) {
+    let best: { cell: number; x: number } | null = null;
+    for (const [cell, im] of this.built) if (im?.holes.length) { const at = (im.x0 + im.x1) / 2; if (!best || Math.abs(at - x) < Math.abs(best.x - x)) best = { cell, x: at }; }
+    return best;
+  }
   has(n: Nest) { return this.list.get(n.cell) === n; }
 
   /** Al arrancar: espera a lo que se verá primero */
@@ -160,6 +171,7 @@ export class Nests {
     const u = this.flesh.uniforms, a = u.uPokes as Float32Array, b = u.uLumps as Float32Array;
     this.pokes.forEach((p, i) => a.set([p.x, p.y, p.s * p.s * (3 - 2 * p.s), 0], i * 4));
     const all = seen.flatMap((im) => im.full).slice(0, 8).flatMap((q) => curled(this.time, q.x * 0.7).map(([x, y, r, k]) => [q.x + x * q.r, q.y + y * q.r, r * q.r, k * q.r * NEST_STIR]));
+    all.unshift(...this.lips.slice(0, 4)); all.length = Math.min(all.length, 20);
     all.forEach((q, i) => b.set(q, i * 4));
     u.uPokeCount = this.pokes.length; u.uLumpCount = all.length;
   }

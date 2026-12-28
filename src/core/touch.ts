@@ -1,4 +1,4 @@
-import { TOUCH_STICK, TOUCH_RUN, TOUCH_AIM_HOLD } from '../config';
+import { TOUCH_STICK, TOUCH_RUN, TOUCH_AIM_HOLD, TOUCH_KEY, FLASHLIGHT_KEY, GOTO_KEY, MAP_HOLD_TO_VIEW, MAP_KEY, NEW_SEED_KEY, TELEPORT_KEY, UNLIT_KEY } from '../config';
 
 // En el móvil: dos joysticks. El izquierdo pulsa las teclas de moverse (arriba = saltar, abajo = agacharse, a tope = correr) y el
 // derecho apunta y, al soltarlo, pega. Salen donde pongas el dedo, en su mitad de la pantalla. El resto del juego no sabe que existen.
@@ -54,7 +54,45 @@ class Stick {
   }
 }
 
+/** Arriba a la derecha, un botón con su letra por cada tecla suelta. La de la linterna, en la esquina; la de mundo nuevo, la más apartada */
+class Keys {
+  private all = new Map<string, HTMLElement>();
+  constructor() {
+    const row = document.createElement('div');
+    row.style.cssText = 'position:fixed;z-index:6;top:calc(28px + env(safe-area-inset-top));right:calc(6px + env(safe-area-inset-right));display:flex;pointer-events:none';
+    for (const code of [NEW_SEED_KEY, UNLIT_KEY, GOTO_KEY, TELEPORT_KEY, MAP_KEY, FLASHLIGHT_KEY]) {
+      // (lo que se toca es algo más grande que lo que se ve)
+      const hit = document.createElement('div'), key = document.createElement('div');
+      hit.style.cssText = 'padding:4px;pointer-events:auto;touch-action:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none';
+      key.style.cssText = `width:${TOUCH_KEY}px;height:${TOUCH_KEY}px;box-sizing:border-box;display:grid;place-items:center;border-radius:7px;border:2px solid rgba(255,225,200,.35);color:rgba(255,225,200,.9);font:bold 14px monospace`;
+      key.textContent = code.replace('Key', '');
+      const lit = (on: boolean) => { key.style.background = on ? 'rgba(255,225,200,.45)' : 'rgba(20,10,8,.6)'; };
+      const send = (type: string) => window.dispatchEvent(new KeyboardEvent(type, { code }));
+      const hold = code === MAP_KEY && MAP_HOLD_TO_VIEW;
+      let id: number | null = null;
+      const end = (e: PointerEvent, tap: boolean) => {
+        if (e.pointerId !== id) return;
+        id = null; lit(false);
+        // (al soltar, y no al tocar: la de ir a un sitio abre una ventana, y con el dedo puesto se quedaría pulsada)
+        const b = hit.getBoundingClientRect(), on = e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
+        if (hold) send('keyup'); else if (tap && on) { send('keydown'); send('keyup'); }
+      };
+      lit(false);
+      for (const t of ['touchstart', 'touchend'] as const) hit.addEventListener(t, (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
+      hit.addEventListener('mousedown', (e) => e.stopPropagation());       // (con ratón: que no pegue además)
+      hit.addEventListener('pointerdown', (e) => { if (id !== null) return; id = e.pointerId; lit(true); if (hold) send('keydown'); });
+      hit.addEventListener('pointerup', (e) => end(e, true));
+      hit.addEventListener('pointercancel', (e) => end(e, false));
+      hit.addEventListener('pointerleave', (e) => end(e, false));
+      hit.append(key); row.append(hit); this.all.set(code, hit);
+    }
+    document.body.append(row);
+  }
+  show(code: string, on: boolean) { const d = on ? '' : 'none', s = this.all.get(code)!.style; if (s.display !== d) s.display = d; }
+}
+
 export class TouchPads {
+  private buttons = new Keys();
   private down = new Set<string>();
   private move: Stick;
   private hit: Stick;
@@ -82,6 +120,9 @@ export class TouchPads {
     for (const c of want) if (!was.has(c)) window.dispatchEvent(new KeyboardEvent('keydown', { code: c }));
     this.down = want;
   }
+
+  /** La de aparecer ahí solo sirve en el mapa */
+  set map(on: boolean) { this.buttons.show(TELEPORT_KEY, on); }
 
   /** Cada fotograma. from = el pecho, facing = hacia dónde mira; point pone ahí la mira (null = no se apunta) */
   update(dt: number, from: { x: number; y: number }, facing: number, point: (at: { x: number; y: number } | null) => void) {

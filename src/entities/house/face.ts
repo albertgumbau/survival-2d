@@ -1,5 +1,5 @@
 import type { TilePixels } from '../../render/lighting';
-import { TEXTURE_NORMAL_STRENGTH, ROCK_VARIATION, SAND_DUST } from '../../config';
+import { TEXTURE_NORMAL_STRENGTH, ROCK_VARIATION, SAND_DUST, SUN_ANGLE } from '../../config';
 import { clamp, clamp01, smoothstep as sm } from '../../util/math';
 import { noise, fbm } from './noise';
 import type { HouseFrame } from './frame';
@@ -31,6 +31,9 @@ export const BONE: V3[] = [[70, 52, 42], [124, 98, 72], [172, 146, 108]];
 const TILE_RELIEF = TEXTURE_NORMAL_STRENGTH * 1.7;
 /** Hasta dónde se hincha la casa desde el borde (px) */
 const PUFF = 64;
+const SUN_X = Math.sin(SUN_ANGLE * Math.PI / 180), SUN_Y = Math.cos(SUN_ANGLE * Math.PI / 180);
+/** Junto al cielo: hasta dónde entra su luz (px), cuánto levanta los tonos hundidos (0..1), cuánto aclara lo que no mira al sol, y lo que se alisa el relieve */
+const SKY = { deep: 26, lift: 0.7, glow: 0.55, calm: 0.7 };
 
 const lum = (r: number, g: number, b: number) => r * 0.299 + g * 0.587 + b * 0.114;
 /** Un resalte de 1 en el centro que se apaga a los lados */
@@ -284,14 +287,25 @@ export class HouseFace {
     const put = (i: number, c: V3) => { col[i * 4] = c[0]; col[i * 4 + 1] = c[1]; col[i * 4 + 2] = c[2]; col[i * 4 + 3] = 255; };
     const face = (i: number, x: number, y: number) => { const l = Math.hypot(x, y, 1); nor[i * 4] = (x / l * 0.5 + 0.5) * 255; nor[i * 4 + 1] = (y / l * 0.5 + 0.5) * 255; };
     const climb = this.climber(sand, tiles), blot = f.grid(48, 48, 60), tint = f.grid(15, 7, 52), grain = f.grid(2.6, 2.6, 53);
+    const edge = r.blur(E.map((e) => Math.min(e, 30)), 5, D);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x; if (D[i] >= 0) continue;
       const wx = x + x0, wy = y + y0, u = gs[x] - wy, k = K[i];
+      // La silueta no se corta contra el cielo: le entra luz desde el borde, más por arriba. Sobre todo a lo oscuro: lo que da al sol
+      // (sunny) ya la tiene, y con más se quemaría. (ix, iy) = hacia dentro
+      let ix = 0, iy = 0, sky = 0, sunny = 0;
+      if (E[i] < SKY.deep + 6) {
+        r.slope(i, x, y, (j) => D[j] < 0 ? edge[j] : 0);
+        const l = Math.hypot(r.gx, r.gy) || 1; ix = r.gx / l; iy = r.gy / l;
+        sunny = clamp(-ix * SUN_X + iy * SUN_Y, 0, 1);
+        sky = (1 - sm(1, SKY.deep, E[i] + (noise(wx / 26, wy / 26, S + 95) - 0.5) * 10)) * clamp(0.6 + 0.5 * iy, 0, 1);
+      }
       const spike = k === SPIKE, no = Z[i] - (spike ? 2.2 : 0.5);
       r.slope(i, x, y, (j) => D[j] < 0 && (K[j] === SPIKE) === spike ? Z[j] : no);
       let gx = r.gx, gy = r.gy;
       if (k === PIT) { gx = 0; gy = 0; }
       { const g = Math.hypot(gx, gy), top = k ? 9 : 1.1; if (g > top) { gx *= top / g; gy *= top / g; } }      // (de canto del todo, el borde saldría negro)
+      if (!k) { const s = 1 - sm(0, SKY.deep, E[i]), out = 0.4 * s * sunny; gx = gx * (1 - s * SKY.calm) + ix * out; gy = gy * (1 - s * SKY.calm) + iy * out; }
       face(i, -gx, -gy);
       nor[i * 4 + 2] = 178 + clamp(Math.round(G[x] - wy), -25, 25); nor[i * 4 + 3] = 255;
       if (k === PIT) { put(i, [9, 7, 8]); continue; }
@@ -303,12 +317,13 @@ export class HouseFace {
       let t = 2.3 + clamp((Z[i] - around[i]) * 0.17, -1.2, 0.8) * sm(3, 16, E[i]) + (blot.at(x, y) - 0.5) * 1.1 + b * 2.2 + (tint.at(x, y) - 0.5) * 0.7 - (Math.abs(b) < 0.018 ? 0.7 : 0);
       t -= stain[i] * 1.2 + sm(40, 0, u + (noise(wx / 14, 1, S + 61) - 0.5) * 20) * 0.4;       // chorretones y humedad de abajo
       t += (grain.at(x, y) - 0.5) * 1.1;                                    // grano
-      const tone = skin[clamp(Math.round(t), 0, 4)], g = climb(x, wx, wy);
-      if (!g) { put(i, tone); continue; }
+      t += (2.9 - t) * sky * SKY.lift;
+      const glow = 1 + sky * (SKY.glow - 0.5 * sunny), tone = skin[clamp(Math.round(t), 0, 4)], g = climb(x, wx, wy);
+      if (!g) { put(i, tone.map((c) => c * glow) as V3); continue; }
       // La piel sigue debajo, con sus estratos y sus bultos: el terreno se le mezcla encima
       const n = g.n, big = noise((wx + tiles.x) / 40, (wy + tiles.y) / 28, S + 37), shade = 1 + (Math.floor(clamp(big, 0, 0.999) * 3 + n[g.i + 2] / 255 * 0.6 - 0.3) - 1) * ROCK_VARIATION;
       face(i, -gx * (1 - g.a * 0.6) + (n[g.i] / 127.5 - 1) * TILE_RELIEF * g.a, -gy * (1 - g.a * 0.6) + (n[g.i + 1] / 127.5 - 1) * TILE_RELIEF * g.a);
-      put(i, [0, 1, 2].map((c) => tone[c] + (g.c[c] * shade - tone[c]) * g.a) as V3);
+      put(i, [0, 1, 2].map((c) => (tone[c] + (g.c[c] * shade - tone[c]) * g.a) * glow) as V3);
     }
   }
 }

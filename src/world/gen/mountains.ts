@@ -4,7 +4,7 @@ import { Noise } from '../noise';
 import type { Surface } from './surface';
 import { S, N, FIELD_RANGE } from './field';
 import {
-  MOUNTAIN_ROOF, MOUNTAIN_MOUTH_MAX, MOUNTAIN_TIP, PLAYER_HEIGHT, MOUNTAIN_FORMS, MOUNTAIN_CELL, MOUNTAIN_CHANCE, MOUNTAIN_HALF, MOUNTAIN_HEIGHT, MOUNTAIN_OVERHANG, MOUNTAIN_CLEAR, MOUNTAIN_SLATE_BELOW, MOUNTAIN_EXIT_MAX, MOUNTAIN_TUNNEL,
+  MOUNTAIN_ROOF, MOUNTAIN_MOUTH_MAX, MOUNTAIN_TIP, PLAYER_HEIGHT, MOUNTAIN_FORMS, MOUNTAIN_CELL, MOUNTAIN_CHANCE, MOUNTAIN_HALF, MOUNTAIN_HEIGHT, MOUNTAIN_OVERHANG, MOUNTAIN_CLEAR, MOUNTAIN_SLATE_BELOW, MOUNTAIN_FOOT, MOUNTAIN_EXIT_MAX, MOUNTAIN_TUNNEL, RELIEF_OVERHANG,
 } from '../../config';
 
 // Montañas: macizos sueltos (como mucho uno por tramo). Su perfil se levanta con crestas y luego se erosiona de verdad: la
@@ -40,7 +40,7 @@ interface Shape {
   x0: number; ys: Float32Array | null;
 }
 
-interface Column { x: number; m: Shape | null; w: number; g: number; far: number; bend: number; natural: number }
+interface Column { x: number; m: Shape | null; w: number; g: number; far: number; bend: number; natural: number; top?: number; low?: number }
 
 const FOOT = 90;       // a cada lado, lo que tarda el bioma en empezar (px)
 const LAYERS = 5200;   // alto de la tabla de estratos (px)
@@ -198,13 +198,32 @@ export class Mountains {
     return ys[i] + (ys[i + 1] - ys[i]) * (f - i);
   }
 
+  /** Las montañas que quedan cerca de la columna x (dónde están y cuánto suben): el relieve se prepara para ellas */
+  shapesNear(x: number): Shape[] {
+    const c = Math.floor(x / MOUNTAIN_CELL), out: Shape[] = [];
+    for (let k = c - 1; k <= c + 1; k++) { const m = this.shape(k); if (m) out.push(m); }
+    return out;
+  }
+
+  /** Montaña o, fuera de ellas, el terreno allanado bajo las casas */
+  private lift(x: number): number { return this.shapeAt(x) ? this.height(x) : this.s.groundAt(x); }
+
   /** Píxeles bajo la superficie en (x, y), en vertical. En las paredes las capas blandas quedan metidas y las duras asoman */
   depth(x: number, y: number): number { return this.depthIn(this.column(x), y); }
 
   /** Lo de depth() que solo depende de la columna: se calcula una vez y sirve para todas sus alturas */
   private column(x: number): Column {
     const m = this.shapeAt(x), w = this.weight(x);
-    if (!m || w <= 0) return { x, m: null, w: 0, g: 0, far: 0, bend: 0, natural: this.s.naturalHeightF(x) };
+    if (!m || w <= 0) {
+      // Pared del relieve: como en las montañas, las capas blandas metidas y las duras fuera (w < 0 = es una)
+      const cw = this.s.relief.wall(x);
+      if (cw < 0.02) return { x, m: null, w: 0, g: 0, far: 0, bend: 0, natural: this.s.groundF(x) };
+      const G = (dx: number) => this.s.groundAt(x + dx), far = clamp01(Math.abs(G(26) - G(-26)) / 80 - 0.4) * (0.3 + 0.7 * this.s.relief.rock(x)), natural = G(0);
+      // Sus capas solo mueven el borde entre lo más alto y lo más bajo de alrededor (top..low): fuera de ahí no hay que mirarlas
+      let top = natural, low = natural;
+      if (far > 0) for (let dx = -Math.ceil(RELIEF_OVERHANG * 1.7); dx <= RELIEF_OVERHANG * 1.7; dx += 1) { const h = G(dx); top = Math.min(top, h); low = Math.max(low, h); }
+      return { x, m: null, w: -cw, g: Math.max(-1, Math.min(1, (G(12) - G(-12)) / 24)), far, bend: 0, natural, top: top - 6, low: low + 6 };
+    }
     // Hacia dónde cae la ladera (-1..1): en una pared, el terreno se mira algo más afuera (se mete) o más adentro (asoma)
     const g = Math.max(-1, Math.min(1, (this.height(x + 14) - this.height(x - 14)) / 28));
     // En las puntas no: la ladera tiene que seguir cayendo también de lejos (si no, saldrían pagodas)
@@ -213,7 +232,7 @@ export class Mountains {
   }
   private depthIn(c: Column, y: number): number {
     const { x, m, w, g, far } = c;
-    if (!m) return y - c.natural;
+    if (!m) return w < 0 && far > 0 && y > c.top! && y < c.low! ? y - this.s.groundAt(x + g * (1.1 - 2 * this.s.relief.hard(x, y) + this.noise.noise2(x * 0.012, y * 0.011) * 0.4) * far * RELIEF_OVERHANG * -w) : y - c.natural;
     const n = (0.6 - this.layer(m, y + c.bend) + this.noise.noise2(x * 0.011, y * 0.021) * 0.5) * far;
     return y - this.height(x + g * Math.max(-1, Math.min(1, n)) * MOUNTAIN_OVERHANG * w);
   }
@@ -221,12 +240,13 @@ export class Mountains {
   /** Lo primero que se encuentra bajando desde el cielo en la columna x (null = no hay montaña) */
   top(xf: number): number | null {
     const x = Math.round(xf);
-    if (this.weight(x) <= 0) return null;
+    const over = this.weight(x) > 0 ? MOUNTAIN_OVERHANG : this.s.relief.wall(x) >= 0.02 ? Math.ceil(RELIEF_OVERHANG * 1.7) : 0;
+    if (!over) return null;
     const hit = this.tops.get(x);
     if (hit !== undefined) return hit;
     if (this.tops.size > 40000) this.tops.clear();
     let y = Infinity;
-    for (let dx = -MOUNTAIN_OVERHANG; dx <= MOUNTAIN_OVERHANG; dx += 2) y = Math.min(y, this.height(x + dx));
+    for (let dx = -over; dx <= over; dx += 2) y = Math.min(y, this.lift(x + dx));
     const col = this.column(x);
     let d = this.depthIn(col, y);
     for (let i = 0; i < 600 && d < 0; i++) { y += Math.min(3, Math.max(0.25, -d)); d = this.depthIn(col, y); }
@@ -234,10 +254,20 @@ export class Mountains {
     return y;
   }
 
+  private cragMemo = new Float64Array(2048).fill(NaN);
   /** Pizarra en (x, y): 0..1, 0.5 = el borde. La montaña entera, y por debajo acaba mezclándose con la tierra */
   slateAt(x: number, y: number): number {
     const m = this.shapeAt(x);
-    if (!m) return 0;
+    if (!m) {                                                  // las sierras del relieve
+      // (en lo llano, tierra; y al pie, cada vez más parches de la tierra de los valles)
+      const R = this.s.relief, q = (x * 0.25) & 1023, M = this.cragMemo;
+      if (M[q * 2] !== x) { M[q * 2] = x; M[q * 2 + 1] = R.crag(x) * (1 - R.low(x)); }
+      const c = M[q * 2 + 1];
+      if (c < 0.05) return 0;
+      const n = this.noise.fbm2(x * 0.012 + 80, y * 0.012, 2), foot = 1 - smooth01((R.foot(x) - y) / MOUNTAIN_FOOT);
+      const earth = foot > 0 ? foot * Math.max(0, 1.5 + 2.8 * this.noise.noise2(x * 0.0032 + 17, y * 0.0045)) : 0;
+      return clamp01(0.5 + Math.min((c - 0.4) * 4, (this.s.groundAt(x) + MOUNTAIN_SLATE_BELOW - y) / 90) - earth + n * 0.6) * smooth01(c * 3);
+    }
     const g = this.s.naturalHeightF(x), n = this.noise.fbm2(x * 0.012 + 80, y * 0.012, 2);
     const up = (g - this.height(x)) / 45 - 0.4, down = (g + MOUNTAIN_SLATE_BELOW - y) / 90;
     return clamp01(0.5 + Math.min(up, down) + n * 0.6) * smooth01(this.weight(x) * 2);
@@ -429,11 +459,11 @@ export class Mountains {
   distance(x0: number, y0: number): Float32Array | null {
     const w = new Float32Array(N);
     let any = false;
-    for (let i = 0; i < N; i++) { w[i] = this.weight(x0 + i * S); if (w[i] > 0) any = true; }
+    for (let i = 0; i < N; i++) { const r = this.s.relief.wall(x0 + i * S); w[i] = Math.max(this.weight(x0 + i * S), r < 0.02 ? 0 : r); if (w[i] > 0) any = true; }
     if (!any) return null;
     // Del todo dentro o del todo fuera: no hay borde que medir
     let lo = Infinity, hi = -Infinity;
-    for (let x = x0 - MOUNTAIN_OVERHANG - S; x <= x0 + N * S + MOUNTAIN_OVERHANG; x += S) { const h = this.height(x); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    for (let x = x0 - MOUNTAIN_OVERHANG - S; x <= x0 + N * S + MOUNTAIN_OVERHANG; x += S) { const h = this.lift(x); lo = Math.min(lo, h); hi = Math.max(hi, h); }
     const far = FIELD_RANGE * 1.5;
     if (y0 > hi + far + 20) return new Float32Array(N * N).fill(far);
     if (y0 + N * S < lo - far - 20) return new Float32Array(N * N).fill(-far);

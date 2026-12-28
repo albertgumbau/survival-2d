@@ -266,8 +266,10 @@ export class Ghoul {
     if (this.walk.leap) body.facing = this.walk.leap.face;                // (corrigiendo en el aire no se da la vuelta)
     char.hanging = K.on ? 1 : 0; char.hauled = K.up; char.tug = K.pull; char.through = K.on; if (K.on) this.rig.edge = K.hands;
     this.rig.grip = K.grip;
-    char.leaping = !K.on && !body.onGround && this.walk.air > 0.03 && (!!this.walk.leap || M.kind === 'leap' || this.walk.air > 0.12) ? clamp(1.25 - body.vy / 240, 0, 1) : 0;
-    if (body.onGround && this.walk.air > 0.16 && !body.knocked && this.mood !== 'maul') this.walk.land(this.walk.air);
+    char.leaping = !K.on && !body.onGround && this.walk.air > 0.03 && (!!this.walk.leap || M.kind === 'leap' || char.dropping || this.walk.air > 0.12) ? clamp(1.25 - body.vy / 240, 0, 1) : 0;
+    if (body.onGround && this.walk.air > 0.16 && !body.knocked && this.mood !== 'maul') this.walk.land(this.walk.air, char.dropping);
+    char.dropping = !K.on && !body.onGround && !body.knocked && !this.walk.leap && !M.kind && this.mood !== 'maul' && (char.dropping || this.walk.air > 0.03);
+    this.walk.settle(dt);
     if (body.knocked) this.walk.leap = null;
     this.walk.air = body.onGround || K.on ? 0 : this.walk.air + dt;
     char.lookAt = !this.awake || (this.mood === 'home' || this.mood === 'lurk') && !char.dread.on || this.mood === 'rouse' && this.t < 0.45 || this.stun > 0 || this.nerve.fleeT > 0 || this.grief.on && (this.grief.saw < 0.5 || this.grief.broke > 0.5) ? null : this.mood === 'maul' && victim ? victim.headAt : { x: p.x, y: p.y - p.height * 0.85 };

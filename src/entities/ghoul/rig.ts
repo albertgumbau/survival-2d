@@ -22,6 +22,8 @@ const HINGE = { x: -1.5, y: -3 };
 const NECK = { chest: 5, head: 5, free: 2.6, soft: 1 };
 /** Lo que baja la mandíbula con la boca abierta del todo (px): recta, sin girar */
 const JAW = 4;
+/** Lo más rápido que gira una pierna de pie (rad/s) */
+const SPIN = 30;
 
 /** Como el personaje, y además manos y mandíbula: van pegadas al antebrazo y a la cabeza ya dibujados */
 export class GhoulRig extends Rig {
@@ -184,6 +186,20 @@ export class GhoulRig extends Rig {
     return [l.up, l.lo, l.foot, this.armUp[1], this.armLo[1], this.hands[1].s, this.shoulders[1]];
   }
 
+  /**
+   * De pie, con el pie pegado a la cadera (cuesta empinada), la rodilla cambia de lado sin camino por el que ir. El pie se queda donde está,
+   * y muslo y espinilla giran hasta allí a la velocidad de una pierna
+   */
+  private spun = [NaN, NaN, NaN, NaN];
+  private swing(i: number, up: Sprite, lo: Sprite) {
+    const most = SPIN * this.dt, go = (n: number, a: number) => { const was = this.spun[n]; return this.spun[n] = Number.isNaN(was) ? a : was + clamp(wrap(a - was), -most, most); };
+    const a = go(i * 2, up.rotation), was = lo.rotation, b = go(i * 2 + 1, was);
+    up.rotation = a;
+    if (Math.abs(wrap(b - was)) < 1e-4) return;
+    const L = lo.position, ex = L.x - Math.sin(was) * L_LO_LEG, ey = L.y + Math.cos(was) * L_LO_LEG;
+    lo.rotation = b; L.set(ex + Math.sin(b) * L_LO_LEG, ey - Math.cos(b) * L_LO_LEG);
+  }
+
   /** El cuello es una articulación: haga lo que haga la cabeza (un golpe, un gesto, estirarse), su base no se aparta del tronco más que esto */
   override join() {
     this.loose ||= !this.rising && this.kneel > 0.05;
@@ -191,7 +207,8 @@ export class GhoulRig extends Rig {
     this.tail = this.lying || this.rising ? 1 : Math.max(0, this.tail - this.dt / 0.4);
     this.legs.forEach(({ up, lo, foot }, i) => {
       const a = this.smooth(4 + i * 2, up.rotation), b = this.smooth(5 + i * 2, lo.rotation);
-      if (!this.tail) return;
+      if (!this.tail) { this.swing(i, up, lo); return; }
+      this.spun[i * 2] = up.rotation; this.spun[i * 2 + 1] = lo.rotation;
       const H = up.position, F = foot.position, L = lo.position, fx = F.x - (L.x - Math.sin(lo.rotation) * L_LO_LEG), fy = F.y - (L.y + Math.cos(lo.rotation) * L_LO_LEG);
       foot.rotation += wrap(b - lo.rotation);
       up.rotation = a; lo.rotation = b;

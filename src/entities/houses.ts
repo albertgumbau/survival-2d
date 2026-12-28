@@ -95,6 +95,7 @@ export class Houses {
     for (let i = 0; i < n; i++) {
       const worker = new Worker(new URL('./house/worker.ts', import.meta.url), { type: 'module' });
       worker.postMessage({ seed, ground: world.ground });
+      world.crew.tell(worker);
       worker.onmessage = (e: MessageEvent<{ cell: number; im: HouseData; sun: [number, number] }>) => {
         const { cell, im, sun } = e.data;
         this.idle.push(worker); this.busy.delete(cell);

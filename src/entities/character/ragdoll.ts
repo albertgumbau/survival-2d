@@ -8,6 +8,7 @@ import { COM_H, FOOT_H, HEAD_DY, HIP_DY, HIP_SIDE, L_LO_ARM, L_LO_LEG, L_UP_ARM,
 
 const LIMB_TURN = 26, LIMB_TURN_UP = 11;     // lo más rápido que se ve girar un miembro (radianes/s): cayendo y levantándose
 const SLEEP = 0.35;                          // muerto, lo que lleva sin moverse cuando se queda quieto del todo (s)
+const HOOK = 16, HOOK_OUT = 40;             // ensartado en un canto: hasta dónde busca la salida (px) y lo deprisa que resbala hacia ella (px/s)
 const GU_FAST = 210;                         // levantándose, lo más rápido que se mueve cualquier parte del cuerpo (px/s)
 
 export interface Point extends Vec { px: number; py: number }
@@ -38,6 +39,8 @@ export class Ragdoll {
   /** Muerto: se posa donde cae, y una vez quieto no se mueve hasta que algo lo mueva */
   dead = false;
   private quiet = 0; private bed: Vec[] = [];
+  /** Dónde estaban la cadera y el pecho la última vez que se movieron de verdad, y los s que llevan ahí */
+  private rest: Vec[] = []; private restT = 0;
   /** Dormido, sigue apoyado en lo mismo */
   private get asleep() { return this.dead && this.quiet > SLEEP && this.bed.every((q) => this.ground.solid(q.x, q.y)); }
   /** Consciente: lo que gira el cuello (rad, + = la barbilla hacia el pecho). Solo se dibuja: no mueve el cuerpo */
@@ -111,7 +114,7 @@ export class Ragdoll {
       q.x += d; q.px += d;
     }
     this.drawn = [];
-    this.alive = this.guided = this.jointed = this.dead = false; this.quiet = 0; this.load = null; this.pace = 1; this.still = this.nod = 0; this.soft.clear();
+    this.alive = this.guided = this.jointed = this.dead = false; this.quiet = 0; this.load = null; this.pace = 1; this.still = this.nod = this.restT = 0; this.rest = []; this.soft.clear();
   }
 
   /** Un tirón a un punto (px/s) */
@@ -181,7 +184,7 @@ export class Ragdoll {
       if (!guided) this.holdShoulders(sub);
       if (this.alive || this.jointed) this.hinge(sub);
     }
-    if (!guided && !this.alive && !this.load) this.calm(v0);
+    if (!guided && !this.alive && !this.load) { this.unhook(dt); this.calm(v0); }
     if (was) this.slow(was, dt);
     for (let k = 0; k < 2; k++) {
       this.thudT[k] -= dt;
@@ -194,7 +197,10 @@ export class Ragdoll {
       this.thud((x0 + x1) / 2, at[k].y, v, (x1 - x0) / 2);
     }
     const pace = (q: Point) => Math.hypot(q.x - q.px, q.y - q.py);
-    this.still = Math.max(pace(pts[0]), pace(pts[1])) / dt < 45 ? this.still + dt : 0;
+    // Quieto es ir despacio o no salir del sitio (mal apoyado, los huesos tiran sin parar y nunca va despacio)
+    if (this.rest.length && this.rest.every((r, i) => Math.hypot(pts[i].x - r.x, pts[i].y - r.y) < 3)) this.restT += dt;
+    else { this.rest = [0, 1].map((i) => ({ x: pts[i].x, y: pts[i].y })); this.restT = 0; }
+    this.still = Math.max(pace(pts[0]), pace(pts[1])) / dt < 45 || this.restT > 0.6 ? this.still + dt : 0;
     this.load?.end();
     if (this.dead) this.doze(dt);
     if (beat !== 1) for (const q of pts) { q.px = q.x - (q.x - q.px) / beat; q.py = q.y - (q.y - q.py) / beat; }
@@ -269,6 +275,28 @@ export class Ragdoll {
         continue;
       }
       B.px += x - B.x; B.py += y - B.y; B.x = x; B.y = y;
+    }
+  }
+
+  /**
+   * El tronco solo choca por las puntas de sus huesos: el canto de un piso puede quedar entre dos y dejarlo ensartado.
+   * Entonces resbala hacia el lado por el que antes se sale, sin ganar velocidad
+   */
+  private unhook(dt: number) {
+    const { pts, ground } = this;
+    for (const [a, b] of [[0, 1], [1, 2]]) {
+      const A = pts[a], B = pts[b], dx = B.x - A.x, dy = B.y - A.y, l = Math.hypot(dx, dy) || 1, mx = A.x + dx / 2, my = A.y + dy / 2;
+      if (!ground.solid(mx, my)) continue;
+      const nx = -dy / l, ny = dx / l;
+      let side = 0;
+      for (let n = 1; n <= HOOK && !side; n++) side = !ground.solid(mx + nx * n, my + ny * n) ? 1 : !ground.solid(mx - nx * n, my - ny * n) ? -1 : 0;
+      if (side && !ground.solid(mx + nx * side * -2, my + ny * side * -2)) continue;      // (apenas lo roza: es un bulto del suelo)
+      const go = side * HOOK_OUT * dt;
+      if (go) for (const q of pts) {
+        const x = q.x + nx * go, y = q.y + ny * go;
+        if (ground.solid(x, y)) continue;
+        q.x = x; q.y = y; q.px += nx * go; q.py += ny * go;
+      }
     }
   }
 

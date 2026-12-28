@@ -1,10 +1,10 @@
 import { Blow } from './entities/character/blow';
 import { Application, Assets, Container, FillGradient, Filter, GlProgram, Graphics, RenderTexture, Sprite, Texture, TextureSource, UniformGroup, defaultFilterVert } from 'pixi.js';
 import {
-  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MOSS_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE, NEW_SEED_KEY,
+  BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, GRASS_TONES, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE, NEW_SEED_KEY,
   TERRAIN_PIXEL_SIZE, CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
-  CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, GOTO_KEY, PLAYER_HEIGHT, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
-  FLASH_BATTERY, FLASH_WEAK, PALETTE_COLORS, PUNCH_COMBO, PUNCH_STEP, PUNCH_KNOCK, PUNCH_RECOIL, STAMINA, HIT_CAMERA, PUNCH_CAMERA, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, GHOUL_SMOKE, DUST_INDOOR_MORE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
+  CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, GOTO_KEY, PLAYER_HEIGHT, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_ZOOMS, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
+  FLASH_BATTERY, FLASH_WEAK, LATER_REACH, PALETTE_COLORS, PUNCH_COMBO, PUNCH_STEP, PUNCH_KNOCK, PUNCH_RECOIL, STAMINA, HIT_CAMERA, PUNCH_CAMERA, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, GHOUL_SMOKE, DUST_INDOOR_MORE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
 } from './config';
 import { World } from './world/world';
 import { isGround } from './world/tiles';
@@ -16,6 +16,7 @@ import { TouchPads, isTouch } from './core/touch';
 import { Heat } from './fx/heat';
 import { Gore, OF } from './fx/gore';
 import { Trail } from './fx/trail';
+import { recolor } from './render/recolor';
 import { Palette } from './fx/palette';
 import { Critters } from './entities/critters';
 import { Beetles } from './entities/beetles';
@@ -62,11 +63,9 @@ async function start() {
   const query = new URLSearchParams(location.search), urlSeed = Number(query.get('seed'));
   const seed = Number.isFinite(urlSeed) && urlSeed > 0 ? urlSeed : anySeed();
   if (seed !== urlSeed) { query.set('seed', String(seed)); history.replaceState(null, '', `?${query}`); }
-  const rockTexture = await Assets.load(TERRAIN_TEXTURE);
-  const sandTexture = await Assets.load(SAND_TEXTURE);
-  const mossTexture = await Assets.load(MOSS_TEXTURE);
-  const [mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture] = await Promise.all([MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE].map((u) => Assets.load(u)));
-  const world = new World(seed, rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture);
+  const charTextures = Promise.all(CHAR_PARTS.map((n) => Assets.load<Texture>(`./assets/char/${n}.png`)));
+  const [rockTexture, sandTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture] = await Promise.all([TERRAIN_TEXTURE, SAND_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE].map((u) => Assets.load(u)));
+  const world = new World(seed, rockTexture, sandTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture);
   await breathe();
   // La luz sale del cielo: para cambiar el cielo (día, noche...) basta con lighting.setSky(arriba, abajo)
   const lighting = new Lighting(SKY_TOP_COLOR, SKY_BOTTOM_COLOR);
@@ -128,15 +127,12 @@ async function start() {
   applySize();
   window.addEventListener('resize', applySize);
 
+  { const x = Number(new URLSearchParams(location.search).get('x')); await world.prepare(0); if (x && Number.isFinite(x)) await world.prepare(x); }
   const camera = new DebugCamera(0, world.surfaceHeight(0) - 40);
 
   // ── Personaje ──
   const textures: Record<string, Texture> = {};
-  for (const name of CHAR_PARTS) {
-    const t = await Assets.load<Texture>(`./assets/char/${name}.png`);
-    t.source.scaleMode = 'nearest';
-    textures[name] = t;
-  }
+  (await charTextures).forEach((t, i) => { t.source.scaleMode = 'nearest'; textures[CHAR_PARTS[i]] = t; });
   // También se puede empezar en un sitio concreto: ?seed=123&x=-600&y=150
   const qs = new URLSearchParams(location.search);
   const startX = Number(qs.get('x')), startY = Number(qs.get('y'));
@@ -144,6 +140,8 @@ async function start() {
   const player = new Player(world, hasStart ? startX : 0, hasStart && qs.has('y') && Number.isFinite(startY) ? startY : world.surfaceHeight(hasStart ? startX : 0));
   const character = new Character(new Rig(textures), world);
   camera.x = player.x; camera.y = player.y - 36;
+  const reach = size.gameW / 2 + LATER_REACH, houseNear = world.housesNear(camera.x - reach, camera.x + reach).length > 0;
+  if (houseNear) shaders.later();
   await breathe();
   const props = await Props.create(world, seed, lighting);
   await breathe();
@@ -152,7 +150,7 @@ async function start() {
   const beetles = await Beetles.create(world, seed);
   await breathe();
   const dust = new Dust(world);
-  const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, ...Object.values(textures), ...props.textures, ...critters.paletteTextures]) : null;
+  const palette = PALETTE_COLORS > 0 ? new Palette([rockTexture, sandTexture, recolor(grassTexture, GRASS_TONES.moss), mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, ...Object.values(textures), ...props.textures, ...critters.paletteTextures]) : null;
   const water = new Water(world, seed, palette);
   await breathe();
   // Onda de calor del jetpack (encima de todo, solo mientras se vuela)
@@ -172,7 +170,7 @@ async function start() {
   app.stage.addChildAt(heat.patch.view, app.stage.getChildIndex(scene) + 2);
   const bars = new Bars();
   app.stage.addChildAt(bars.view, app.stage.getChildIndex(heat.patch.view) + 1);
-  let jetPow = 0, jetSmokeT = 0;
+  let jetPow = 0, jetSmokeT = 0, allReady = false;     // allReady: ya están también los shaders de humo y barras
 
   // ── Capas de sprites, de atrás adelante ──
   // Primero los haces de luz (godrays): una capa a pantalla completa justo encima del terreno, que aclara
@@ -194,7 +192,7 @@ async function start() {
   beetles.nests = nests;
   layers.add(props.layers.glow, MATERIALS.glow, { prerender: true });
   layers.add(props.layers.plant, MATERIALS.plant, { prerender: true });
-  layers.add(props.layers.matte, MATERIALS.matte, { prerender: true });
+  layers.add(props.layers.matte, MATERIALS.matte, { prerender: true, under: props.hanging });
   layers.add(props.layers.rock, MATERIALS.rock, { prerender: true });
   const gore = new Gore(world, (x, y) => water.covers(x, y));
   layers.add(gore.stains, MATERIALS.stain, { prerender: true, hideOnMap: true, behind: true });
@@ -207,7 +205,7 @@ async function start() {
 
   // ── Mapa alejado con cámara libre (J) ──
   // Al entrar, la cámara libre empieza donde está el personaje y se mueve con WASD; al salir vuelve a seguirlo. Con T, él va a ella.
-  let mapMode = false, teleporting = false;
+  let mapMode = false, teleporting = false, mapZoom: number = MAP_ZOOM, wheel = 0, litZoom = 0, litAge = 0;
   const setMap = (on: boolean) => {
     if (on && !mapMode) { camera.x = player.x; camera.y = player.y - 36; }
     mapMode = on;
@@ -263,7 +261,19 @@ async function start() {
     { const dpr = window.devicePixelRatio || 1; mouse.x = e.clientX * dpr; mouse.y = e.clientY * dpr; mouse.moved = true; }
     if (e.button === 0 && !mapMode) punch();         // clic izquierdo: puñetazo
   });
-  window.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
+  // La rueda, en el mapa: se aleja y se acerca, hacia donde apunta el ratón
+  window.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (!mapMode) return;
+    wheel += e.deltaMode === 0 ? e.deltaY : e.deltaY * 33;
+    if (Math.abs(wheel) < 50) return;                         // (los paneles táctiles mandan muchos pasos pequeños)
+    const next = MAP_ZOOMS[Math.max(0, Math.min(MAP_ZOOMS.length - 1, MAP_ZOOMS.indexOf(mapZoom) + Math.sign(wheel)))];
+    wheel = 0;
+    const dpr = window.devicePixelRatio || 1, k = (mapZoom - next) / size.scale;
+    camera.x += (e.clientX * dpr - app.canvas.width / 2) * k;
+    camera.y += (e.clientY * dpr - app.canvas.height / 2) * k;
+    mapZoom = next;
+  }, { passive: false });
   document.body.style.userSelect = 'none';
 
   // ── Semilla y coordenadas (arriba a la izquierda) ──
@@ -356,7 +366,7 @@ async function start() {
   let skyVersion = lighting.version;
   let frameDt = 1 / 60, drawTerrainAt = { x: 0, y: 0 };
   function draw(maxNewChunks: number) {
-    const zoom = mapMode ? MAP_ZOOM : 1;
+    const zoom = mapMode ? mapZoom : 1;
 
     // Zona del mundo que se ve (en píxeles de juego del mundo)
     const viewW = size.gameW * zoom;
@@ -388,7 +398,9 @@ async function start() {
     world.updateSwamp(viewX, viewW);
     houses.blockLight(viewX, viewW);
     nests.blockLight();
-    world.renderOcclusion(app.renderer, viewX, viewY, viewW, viewH);
+    // Muy de lejos la luz cuesta mucho y casi no cambia: se rehace cada pocos fotogramas (o ya, al cambiar de distancia)
+    const relight = zoom < 4 || zoom !== litZoom || ++litAge >= (zoom < 8 ? 3 : 5);
+    if (relight) { litZoom = zoom; litAge = 0; world.renderOcclusion(app.renderer, viewX, viewY, viewW, viewH); }
     const lamp = flashOn && !mapMode, walls = lamp && houses.blockFlash(viewX, viewW), bags = lamp && nests.blockFlash(viewX, viewW);
     world.maps.renderFlashOcclusion(app.renderer, walls || bags);
     water.update(frameDt, viewX, viewY, viewW, viewH, viewX + offX / ppu, viewY + offY / ppu, ppu, player.view());
@@ -439,7 +451,7 @@ async function start() {
       bounce.intensity = 0;
     }
     world.applyLighting(lighting, viewX, viewY, viewW, viewH);
-    world.renderLightmap(app.renderer);
+    if (relight) world.renderLightmap(app.renderer);
     if (lighting.version !== skyVersion) { skyVersion = lighting.version; palette?.rebuild(lighting); drawSky(); }
     (shaftU.uniforms.uView as Float32Array).set([viewX, viewY]);
     shaftSprite.width = lowRes.width; shaftSprite.height = lowRes.height;
@@ -469,22 +481,26 @@ async function start() {
     // Onda de calor: la vista (anclada a los píxeles del mundo) y la silueta del personaje (que no se deforma)
     playerLayer.cover = { textures: [front, ghouls.drawGrip(app.renderer, viewX, viewY, lowRes.width, lowRes.height)], x: viewX, y: viewY };
     playerLayer.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, character.anchor, !mapMode);
-    smoke.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, !mapMode, houses.opened);
+    smoke.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, !mapMode && allReady, houses.opened);
     heat.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu);
-    bars.draw(viewX + offX / ppu, viewY + offY / ppu, ppu, app.renderer.width, app.renderer.height, !mapMode);
+    bars.draw(viewX + offX / ppu, viewY + offY / ppu, ppu, app.renderer.width, app.renderer.height, !mapMode && allReady);
   }
 
   // Todo lo que se ve se carga antes de empezar, para que no salga a trozos. El humo y el chorro del jetpack se pintan un
   // instante en una esquina: así sus shaders se compilan ahora y no dan un parón la primera vez que salen
-  await world.preload(Math.floor(camera.x - size.gameW / 2), Math.floor(camera.y - size.gameH / 2), size.gameW, size.gameH, breathe);
+  await world.preload(Math.floor(camera.x - size.gameW / 2), Math.floor(camera.y - size.gameH / 2), size.gameW, size.gameH);
   await Promise.all([houses.preload(camera.x - size.gameW / 2, size.gameW), nests.preload(camera.x - size.gameW / 2, size.gameW)]);
   if (houses.blocked(player)) { player.teleport(player.x, player.y - PLAYER_HEIGHT / 2); character.teleport(player.view()); }     // (empieza donde hay una pared)
-  await shaders;
+  // Casas, ghouls y humo se siguen compilando con el juego ya en marcha, si no hay ninguna casa ni nido cerca
+  const near = houseNear || nests.any(camera.x - reach, camera.x + reach);
+  await (near ? shaders.later() : shaders.first);
   draw(Infinity);
+  ghouls.ready(player);                                       // (ya con el sol puesto: buscan sombra)
   for (const p of [smoke.patch, heat.patch]) p.place(app.renderer, 0, 0, 8, 8);
   app.render();
   document.getElementById('loading')?.remove();
   document.body.appendChild(app.canvas);
+  shaders.later().then(() => { allReady = true; });
 
   const camX = new Spring(camera.x), camY = new Spring(camera.y);          // dónde está la cámara siguiendo al personaje (sin el ratón)
   /** T en el mapa, o P: en cuanto está cargado lo de alrededor de la marca, el personaje aparece ahí y se vuelve a la vista normal */
@@ -505,6 +521,7 @@ async function start() {
     if (teleporting) teleport();
     battery.update(dt, flashOn && !mapMode);
     if (battery.empty) flashOn = false;
+    if (pads) pads.map = mapMode;
     pads?.update(dt, character.chestAt, player.facing, point);
     character.lookAt = mouse.moved && !mapMode ? { x: lastView.x + mouse.x / lastView.ppu, y: lastView.y + mouse.y / lastView.ppu } : null;
     if (rising()) character.scrap.quit();
@@ -541,7 +558,7 @@ async function start() {
         dust.step(gx + side * spread * Math.random(), gy, -side * 160, (0.3 + 0.7 * (1 - len / JET_HEAT_REACH)) * jetPow);   // hacia fuera del chorro, y más cuanto más cerca del suelo
       }
     }
-    { const w = size.gameW * (mapMode ? MAP_ZOOM : 1); houses.update(dt, player, camera.x - w / 2, w); nests.update(player, camera.x - w / 2, w); }
+    { const w = size.gameW * (mapMode ? mapZoom : 1); houses.update(dt, player, camera.x - w / 2, w); nests.update(player, camera.x - w / 2, w); }
     ghouls.update(dt, player);
     gore.update(dt, { x: camera.x - size.gameW / 2 - 16, y: camera.y - size.gameH / 2 - 16, w: size.gameW + 32, h: size.gameH + 32 });
     dust.update(dt, [...critters.touchers, ...beetles.touchers], player.view());
@@ -557,7 +574,7 @@ async function start() {
       camY.step(dt, ty, CAMERA_FOLLOW_Y / firm);
     }
     if (mapMode) {
-      camera.update(dt, mapMode ? MAP_ZOOM : 1);
+      camera.update(dt, mapZoom);
     } else if (!teleporting) {                                   // (yendo a otro sitio, la vista espera allí a que cargue)
       // Mirar alrededor: el ratón respecto al centro de la pantalla (-1..1), con zona muerta y curva suave
       let gx = 0, gy = 0;

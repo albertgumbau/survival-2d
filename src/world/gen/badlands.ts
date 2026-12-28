@@ -1,7 +1,8 @@
 import { mulberry32, hashInt } from '../../util/random';
 import { Surface } from './surface';
 import type { Ruins } from './ruins';
-import { BADLANDS_HEIGHT, CHUNK_SIZE, GEN_STEP, MOUNTAIN_FORM_HEIGHT } from '../../config';
+import { clamp01, mix } from '../../util/math';
+import { BADLANDS_CELL, BADLANDS_CHANCE, BADLANDS_HALF, BADLANDS_HEIGHT, CHUNK_SIZE, GEN_STEP, MOUNTAIN_FORM_HEIGHT } from '../../config';
 
 // Formaciones de los badlands (fondo; también salen, en pizarra, en los sitios suaves de las montañas): pilares (butte, columna, tocón) unidos por aletas con arcos, como en Arches.
 // Todo es un campo de distancia: > 0 dentro de la roca, < 0 fuera.
@@ -18,19 +19,85 @@ const BAD_CELL = 150;           // ancho de cada tramo de los badlands (un pilar
 const BAD_CLEAR = 35;           // altura mínima de un hueco de arco
 const HOLE_MARGIN = 448;        // cuánto se mira a cada lado para saber si un hueco está cerrado (px)
 const HOLE_MIN = 30;            // tamaño mínimo de un hueco para que deje pasar un haz (celdas de GEN_STEP px)
+const PILLAR_REACH = 23;        // hasta dónde se mira un pilar más allá de su pie (px)
 const BAD_SMOOTH = 6;           // radio de la unión suave entre piezas (px)
 
+/** Un grupo de formaciones: su centro, lo que ocupa a cada lado y lo altas que son (1 = BADLANDS_HEIGHT) */
+export interface BadGroup { x: number; hw: number; tall: number }
+
 export class Badlands {
+  private groups = new Map<number, BadGroup | null>();
   private badBases = new Map<number, number>();
   private badPillars = new Map<number, BadPillar | null>();
 
-  constructor(private seed: number, private s: Surface, private ruins: Ruins) {}
+  /** busy = ¿hay una casa o una boca de cueva entre x0 y x1? */
+  constructor(private seed: number, private s: Surface, private ruins: Ruins, private busy: (x0: number, x1: number) => boolean) {}
+
+  /** El grupo del tramo c, si lo hay */
+  group(c: number): BadGroup | null {
+    let g = this.groups.get(c);
+    if (g === undefined) { g = this.find(c); this.groups.set(c, g); }
+    return g;
+  }
+  /** Lo que ya ha buscado otro hilo */
+  give(c: number, g: BadGroup | null) { if (!this.groups.has(c)) this.groups.set(c, g); }
+
+  /** Cuánto se está dentro de un grupo en la columna x (0..1; 0.5 = su borde). Cada uno queda entero en su tramo */
+  groupAt(x: number): number {
+    const g = this.group(Math.floor(x / BADLANDS_CELL));
+    return g ? clamp01(0.5 + (g.hw - Math.abs(x - g.x)) / 300) : 0;
+  }
+
+  /** Busca sitio: llano, rellano, collado o ladera suave, a cualquier altura. Primero uno ancho; si no cabe, cada vez más pequeño */
+  private find(c: number): BadGroup | null {
+    const r = mulberry32(hashInt(c, 6607, this.seed));
+    if (r() > BADLANDS_CHANCE) return null;
+    const most = mix(BADLANDS_HALF[0], BADLANDS_HALF[1], r()), tall = 0.72 + 0.33 * r(), T = 60;
+    for (let t = 0; t < T; t++) {
+      const hw = mix(most, BADLANDS_HALF[0], t / T), room = hw + 200, x = Math.round(c * BADLANDS_CELL + room + r() * (BADLANDS_CELL - 2 * room));
+      if (this.s.swampAt(x) > 0.3) continue;
+      // De punta a punta, sin mucha cuesta ni escalones grandes
+      const a = this.s.surfaceHeightF(x - hw), b = this.s.surfaceHeightF(x + hw);
+      if (Math.abs(b - a) > hw * 1.2) continue;
+      let ok = true;
+      for (let d = -hw; d <= hw && ok; d += 20) ok = Math.abs(this.s.surfaceHeightF(x + d) - (a + (b - a) * (d + hw) / (2 * hw))) < 110;
+      if (!ok) continue;
+      // Que haya dónde apoyar casi todos sus pilares
+      let slots = 0, good = 0;
+      for (let k = Math.ceil((x - hw) / BAD_CELL - 0.5); (k + 0.5) * BAD_CELL <= x + hw; k++) { slots++; if (this.stand(k, 0.5, 32) !== null) good++; }
+      if (good >= Math.max(2, slots * 0.7) && !this.busy(x - hw - 70, x + hw + 70)) return { x, hw, tall };
+    }
+    return null;
+  }
 
   /** ¿Puede haber roca de una formación en la columna x? */
-  at(x: number): boolean { return this.s.badlandsAt(x) > 0.3 || this.s.mountains.formAt(x, 100); }
+  at(x: number): boolean { return this.s.badlandsAt(x) > 0.3 || this.s.mountains.formAt(x, 100) || this.reaches(x); }
+
+  /** ¿Llega hasta x un pilar o una aleta? El último de la zona puede salirse de ella: sin esto acabaría en un corte recto */
+  private reaches(x: number): boolean {
+    const k0 = Math.floor(x / BAD_CELL);
+    for (let k = k0 - 3; k <= k0 + 1; k++) {
+      const P = this.badLink(k);
+      if (P && (Math.abs(x - P.x) < P.hw + P.flare + PILLAR_REACH || P.fins.some((f) => x > f.xa && x < f.xb))) return true;
+    }
+    return false;
+  }
 
   /** Lo mismo, contando las ruinas: también son pared de fondo, con sus huecos y sus haces */
   wallAt(x: number): boolean { return this.at(x) || this.ruins.over(x) !== null; }
+
+  /** Dónde se apoya un pilar de medio ancho w en el tramo k: lo más cerca de `want` (0..1 del tramo) que haya suelo firme. null = en ningún sitio */
+  private stand(k: number, want: number, w: number): number | null {
+    for (let t = 0; t < 9; t++) {
+      const f = want + (t & 1 ? 1 : -1) * ((t + 1) >> 1) * 0.09, x = (k + f) * BAD_CELL;
+      if (f < 0.2 || f > 0.8) continue;
+      const base = this.s.surfaceHeightF(x);
+      let ok = true;
+      for (let d = -w; d <= w && ok; d += 8) ok = this.s.surfaceHeightF(x + d) - base <= 34;      // (si baja más, colgaría; si sube, solo queda más metido)
+      if (ok) return x;
+    }
+    return null;
+  }
 
   /** Suelo de las formaciones: la superficie suavizada (no siguen cada bache) */
   private badBase(x: number): number {
@@ -50,11 +117,12 @@ export class Badlands {
   private badPillar(k: number): BadPillar | null {
     if (this.badPillars.has(k)) return this.badPillars.get(k)!;
     const r = mulberry32(hashInt(k, 7331, this.seed));
-    const x = (k + 0.5 + (r() - 0.5) * 0.5) * BAD_CELL;
+    const want = 0.5 + (r() - 0.5) * 0.5, mid = (k + 0.5) * BAD_CELL;
+    const x = this.groupAt(mid) > 0.3 ? this.stand(k, want, 32) ?? mid : (k + want) * BAD_CELL;
     const rocky = this.s.mountains.formAt(x), b = rocky ? 1 : this.s.badlandsAt(x);
     let P: BadPillar | null = null;
     if (b > 0.5 && r() < 0.95) {
-      const edge = rocky ? MOUNTAIN_FORM_HEIGHT : Math.min(1, 0.4 + (b - 0.5) * 3);
+      const edge = rocky ? MOUNTAIN_FORM_HEIGHT : Math.min(1, 0.4 + (b - 0.5) * 3) * (this.group(Math.floor(x / BADLANDS_CELL))?.tall ?? 1);
       const kind = r();
       // La cima sale de una cresta suave (vecinos a alturas parecidas: las cubiertas no quedan empinadas), más un poco propio
       const ridge = BADLANDS_HEIGHT * edge * (0.5 + 0.55 * (this.s.detailNoise.fbm2(x * 0.0015 + 11.0, 3.7, 2) * 0.5 + 0.5));
@@ -65,9 +133,9 @@ export class Badlands {
       P = { x, base: this.s.surfaceHeightF(x), H, hw, flare: 8 + r() * 14, cap: kind >= 0.92 ? 1 : 0, ph: r() * 100, fins: [], linked: false };   // cap = tocón (bajo, suelto, sin arcos)
     }
     // En una ladera, el pie que cuelga acabaría en un corte recto: ahí no hay pilar
-    if (P && rocky) {
+    if (P) {
       const w = P.hw + P.flare, low = Math.max(this.s.surfaceHeightF(x - w), this.s.surfaceHeightF(x + w));
-      if (low - P.base > 32) P = null;
+      if (low - P.base > 60) P = null;
     }
     if (this.badPillars.size > 2000) this.badPillars.clear();
     this.badPillars.set(k, P);
@@ -108,8 +176,8 @@ export class Badlands {
     const style = r();
     if (room < 40) return A;
     if (!M && style < 0.25 && room > 95) {
-      // Gemelos
-      const leg = 8 + r() * 6, a = (room - leg) / 4;
+      // Gemelos (la columna de en medio, con cuerpo: sus capas le comen hasta 13 px y más fina se partiría en trozos)
+      const leg = 18 + r() * 6, a = (room - leg) / 4;
       for (const cx of [in0 + a, in1 - a]) add(cx, a * (0.9 + r() * 0.1), ground(cx), deck(cx) + th, false);
     } else {
       const a = room / 2 * (0.8 + r() * 0.2), cx = in0 + room / 2 + (r() - 0.5) * (room / 2 - a);

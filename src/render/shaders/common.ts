@@ -1,4 +1,5 @@
 import { FIELD_RANGE } from '../../world/gen/field';
+import { bake } from './fixed';
 import {
   MOSS_LIGHT, MOSS_LIGHT_REACH, MOSS_LIGHT_COLOR, MOSS_HAZE, GLOW_HAZE,
   BADLANDS_SHAFT, SHAFT_CAVE_FADE, SHAFT_CAVE_DEPTH, SHAFT_SAMPLES, SHAFT_STEP,
@@ -99,7 +100,7 @@ float vnoise(vec2 p) {
 `;
 
 /** Uniforms de la luz (ver lighting.ts) */
-export const LIGHT_UNIFORMS = `
+export const LIGHT_UNIFORMS = bake(`
 uniform vec3 uSunDir;        // hacia la luz principal: el sol de día, la luna de noche
 uniform vec3 uSunColor;
 uniform float uDay;          // 1 = de día (sol), 0 = de noche (luna)
@@ -123,7 +124,7 @@ vec2 sunDir2() { return normalize(uSunDir.xy + vec2(0.0, -0.0001)); }
 /** Lo tenue de la linterna (luz dispersa y rebotes): al aire libre y de día no se nota. Si se sumase, cambiaría de tono piedras sueltas
  *  por todo el suelo. sky = cielo que llega (lm.g). En las cuevas y de noche, entera */
 float flashSoft(float sky) { return 1.0 - uDay * smoothstep(0.45, 0.85, sky); }
-`;
+`);
 
 /**
  * La luz reducida a uSteps tonos como mucho (pixel art), el más oscuro negro. Se cuenta el brillo respecto a la luz
@@ -160,7 +161,7 @@ vec3 expose(vec3 c) {
  * El borde del terreno píxel a píxel: el campo con el granulado de la tierra, las huellas en la arena y el material.
  * Necesita uNormal (el relieve de la roca) declarado antes. Lo usan el terreno (para dibujarlo) y los sprites (que se esconden detrás exactamente del mismo borde).
  */
-export const EDGE = `
+export const EDGE = bake(`
 uniform float uPixel;        // tamaño del píxel de terreno, en píxeles de pantalla
 uniform float uPPU;          // píxeles de pantalla por píxel de juego
 uniform float uRough;        // irregularidad del borde, en píxeles de terreno
@@ -187,9 +188,8 @@ float mudNoise(vec2 p) {
 // El barro abraza la cubeta: distancia a media elipse bajo el nivel del agua (de orilla a orilla y hasta el fondo),
 // y por encima del nivel solo se extiende un poco por los lados. El borde se deshilacha con ruido (nada de cajas).
 float mudAmount(vec2 q) {
-  float m = 0.0;
-  for (int k = 0; k < 8; k++) {
-    if (float(k) >= uMudCount) break;
+  float m = 0.0, n = mudNoise(q * 0.09) * 0.65 + mudNoise(q * 0.23 + 5.0) * 0.35 - 0.5;
+  for (int k = 0; k < int(uMudCount); k++) {
     vec4 P = uMudPools[k];
     float cx = (P.x + P.y) * 0.5, hw = max((P.y - P.x) * 0.5, 1.0), top = P.z - 2.0, D = max(P.w - top, 1.0);
     float dx = q.x - cx, dy = q.y - top, dist;
@@ -199,7 +199,6 @@ float mudAmount(vec2 q) {
       vec2 g = vec2(dx / (hw * hw), dy / (D * D)) / max(e, 1e-3);
       dist = max(e - 1.0, 0.0) / max(length(g), 1e-4);
     }
-    float n = mudNoise(q * 0.09) * 0.65 + mudNoise(q * 0.23 + 5.0) * 0.35 - 0.5;
     m = max(m, 1.0 - (dist + n * uMudWidth * 0.9) / uMudWidth);
   }
   return m;
@@ -223,8 +222,7 @@ Edge terrainEdge(vec2 cell, vec2 q, float f, float sandA) {
   // Huellas en la arena (solo visual): bajo el pie apoyado la arena se hunde, con forma suave
   if (uPrintCount > 0.0 && sandA > 0.35 && f > -10.0 && f < 6.0) {
     float wf = 1.0 - smoothstep(2.0, 9.0, -f);   // se apaga suave hacia dentro (sin cortes)
-    for (int k = 0; k < 16; k++) {
-      if (float(k) >= uPrintCount) break;
+    for (int k = 0; k < int(uPrintCount); k++) {
       vec4 P = uPrints[k];
       float dx = abs(q.x - P.x), dy = q.y - P.y;
       if (dx > ${PRINT_WIDTH.toFixed(1)} || abs(dy) > 10.0) continue;
@@ -250,7 +248,7 @@ Edge terrainEdge(vec2 cell, vec2 q, float f, float sandA) {
 bool chippedAt(Edge e, float stone) {
   return !e.mud && e.f <= 0.0 && uChipDepth > 0.0 && stone < uChipCut * (1.0 - (-e.f) / uChipDepth);
 }
-`;
+`);
 
 /** Sombras por el mapa de obstáculos (sphere tracing). Necesita MAPS y LIGHT_UNIFORMS */
 export const SHADOW = `
@@ -441,8 +439,7 @@ vec3 skyLight(vec3 N, vec4 lm, bool isFlat) {
 // mirar la normal (la que atraviesa las hojas)
 vec3 pointLights(vec3 N, vec2 q, vec4 s0, vec4 s1, float flatK, inout vec3 through) {
   vec3 light = vec3(0.0);
-  for (int i = 0; i < MAX_LIGHTS; i++) {
-    if (float(i) >= uLightCount) break;
+  for (int i = 0; i < int(uLightCount); i++) {
     vec4 L = uLights[i];
     vec2 d = L.xy - q;
     float dist = length(d);
@@ -461,8 +458,7 @@ vec3 glowHaze(vec2 q, vec3 moss) {
   vec4 s0, s1;
   bool read = false;
   vec3 h = moss * ${MOSS_HAZE.toFixed(2)};
-  for (int i = 0; i < MAX_LIGHTS; i++) {
-    if (float(i) >= uLightCount) break;
+  for (int i = 0; i < int(uLightCount); i++) {
     if (uLightColors[i].a < 0.5) continue;
     vec4 L = uLights[i];
     float dist = distance(L.xy, q);

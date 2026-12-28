@@ -14,7 +14,7 @@ src/
     chunk.ts         mallas de un chunk (terreno + su parte del mapa de obstáculos)
     tiles.ts         Tile y sus propiedades (solid, platform, blocksLight)
     gen/             generador: generator (junta todo), field (constantes, cómo se guarda la distancia, limpieza), surface, caves,
-                     badlands, mountains, ruins, houses (dónde van) y housePlans (sus planos), buildings (apagado); worker = en otro hilo
+                     badlands, mountains, ruins, houses (dónde van) y housePlans (sus planos), buildings (apagado); worker = en otros hilos, crew = quién hace qué
   render/
     lighting.ts      la luz: cielo, luz principal (sol/luna, `day`), luces puntuales
     lightMaps.ts     mapas por fotograma: occ, lm, lm2/lm3, fm
@@ -37,6 +37,8 @@ src/
     house/           shape (junta las partes), frame (plano y distancias), face (por fuera), inside (por dentro), raster (cuentas sobre
                      la imagen), noise (ruido por tablas) y worker (en otro hilo). El orden en que piden azar decide cómo sale cada casa
     nests.ts         pone los nidos de coleópteros
+    brood.ts         las crías de los nidos
+    contour.ts       andar pegado al contorno de la roca (cochinillas y crías)
     nest/            land (dónde caben, sobre la roca ya hecha), shape (el dibujo y los choques) y worker (en otro hilo)
   fx/                water, heat, dust (polvo y humo), smokeView (cómo se ve), trail, palette
   dev/animProbe.ts   solo en desarrollo
@@ -50,13 +52,36 @@ Paredes de piedra rotas en la superficie (`world/gen/ruins.ts`, `RUIN_*`): decor
 En las montañas sí: cada trozo mide su altura desde el suelo (alisado) que tiene debajo, y donde no cabe una ancha se pone una estrecha.
 Cinco tipos (par, muro, hastial, arco, muralla): cada una se dibuja en una rejilla de 2 px (cima gastada a tramos desiguales, menos los huecos, más lo caído; se quita lo fino y lo que no toca el suelo) y de ahí sale su distancia al borde.
 Su zona se marca con un rojo bajo en el material (`RUIN_MARK`; el metal es rojo alto): ahí el shader del terreno usa `cobblestone.png` y el borde sigue sus piedras.
-Su sitio y el perfil erosionado de cada montaña tardan: el hilo del terreno los busca a `WORLD_AHEAD` px y se los da al juego (`World.lookAhead`, `give`). Preguntar dónde hay montaña no la erosiona.
+Su sitio y el perfil erosionado de cada montaña tardan: los hilos del terreno los buscan a `WORLD_AHEAD` px y se los dan al juego (`World.lookAhead`, `crew.ts`, ver «Varios hilos»). Preguntar dónde hay montaña no la erosiona.
 
 ## Linterna: una sola cuenta
 Toda pared que se ve de frente (fondo de cueva, formación, fachada, interior de casa) usa `flashWall` + `flashFacing` (`shaders/common.ts`):
 la mancha va en el ratón. Roca, suelo y sprites usan `flashHit`: al aire libre también acaba en el ratón (`FLASH_OPEN_CONE`), en las cuevas el haz sigue.
 Con `flashBeam` a secas no sigue al ratón. Con el ratón bajo tierra, en la superficie, la mancha cae donde el haz toca el suelo (`flashCut` en `main.ts`). Lo tenue (luz dispersa, rebote) pasa por
 `flashSoft`: al aire libre y de día, nada. Para el rebote, las casas por fuera no cuentan (`raycast(…, houses)`).
+
+## Relieve
+El perfil del terreno sale de `world/gen/relief.ts` (`RELIEF_*`), por trozos de `RELIEF_TILE` px que calculan los hilos del terreno (ver «Varios hilos»). Lo llano, esté a la altura que esté, cuenta como tierra baja (`Relief.low`): tierra en vez de pizarra, hierba y casas. En los montes, `MOUNTAIN_FOOT` px por encima del valle hay parches de tierra.
+- El mundo es una fila de **valles**, cada uno a su altura, y entre dos valles hay un **macizo** (`gen/massif.ts`): sierra, monte o mesa (`KINDS`), con valles anchos y tranquilos en medio (`RELIEF_VALLEY`; dentro de una cordillera, `RELIEF_PASS`). De vez en cuando, dos o tres seguidos forman una **cordillera** altísima (`RELIEF_EPIC*`), nunca junto al inicio.
+- Lo llano ondula con lomas (`Relief.hills`: formas de muchos tamaños y fondos rellenos; una sola ola suave parece un seno), que se apagan poco a poco al empezar una cuesta: de golpe salen dientes. Los llanos que quedan son los solares de las casas (`houses.ts`, `FLAT` y `RAMP`).
+- Un macizo es un trozo de mundo con fondo que se desgasta: los ríos excavan según el agua que llevan y lo demasiado empinado se derrumba al ángulo que aguanta su roca (la dura hace pared, la blanda ladera). En la mesa la roca va a capas; en sierra y monte, por manchas grandes tumbadas (`bed`): por eso una ladera tiene paredones, hombros y collados y no es una recta. Cada 500 px de pared, más o menos, una veta blanda deja una repisa: un vuelo del jetpack sube unos 660. El juego es el corte por su mitad. Cada uno se calcula sin mirar a los demás: en los valles la altura ya está dada.
+- **Pantano**: solo en lo bajo (`Relief.low`). `mesas` (dónde abundan las mesas) usa `wet`, que no mira el relieve (si no, se llamarían en círculo).
+- **Badlands**: no son un bioma, son grupos de formaciones repartidos por todo el mundo, a cualquier altura (`Badlands.find`, `BADLANDS_*`): como mucho uno por `BADLANDS_CELL`, donde casi todos sus pilares
+  tengan dónde apoyarse (`stand`), lejos de casas, pantano y de lo que se come una cueva (`Caves.openIn`). Ni el terreno ni las casas los miran. Entre ellos no hay hierba naranja (`Surface.grassAt`, `World.grassTone`).
+  Los busca un hilo cualquiera (encargo `bad`), que antes espera al suelo y a las cuevas de ahí (`badNeeds`).
+- **Apagado**: las montañas antiguas (`MOUNTAIN_CHANCE`, 0.65 = como estaban). Sus salas por dentro ya no se excavan (iban con las cuevas viejas): si vuelven, hay que rehacerlas en `caves.ts`.
+- **Ojo**: preguntar una altura lejos calcula su trozo y su macizo. En el hilo principal, preguntar antes `World.knows(x)`; si dice que no, esperar al fotograma siguiente.
+
+## Cuevas
+
+`gen/caves.ts`. Un sistema por macizo (de valle a valle) y piso de `CAVE_ROW` px; cada uno se calcula solo y se guarda. Lo hace el hilo generador (unos 100 ms).
+
+- **La roca** (`cost`): un mapa de lo que cuesta pasar. Barato en las crestas de un ruido; tumbadas (capas) o de pie (grietas) según la zona (`style`). Caro pegado a la ladera, imposible sin techo o bajo una casa (`sink`).
+- **Entradas** (`findMouths`): leen el suelo ya hecho. `pie` = un llano topa con una pared; `ventana` = en mitad de un paredón; `sima` = embudo en lo llano. `neck` es el tramo de la boca hasta tener roca encima. Separadas `CAVE_MOUTH_GAP`.
+- **Conductos**: cada boca, sala y paso busca el camino más barato hasta lo que ya hay (Dijkstra, `Search`), así que todo queda unido y se junta como ríos. Por donde pasan más, galería más grande (`bore`), con cañones, estrecheces y pozos. Más `CAVE_LOOPS` vueltas de más.
+- **Pasos** entre sistemas (`sideDoor`, `floorDoors`): salen de la semilla, iguales vistos desde los dos lados. Un pico aislado es una cueva aparte.
+- **Ruina sobre una cueva**: sus piedras siguen `RUIN_FOOT` px por la pared del fondo, cada vez más sueltas (cuántas va en el rojo de `uBuild`, `RUIN_MARK`).
+- **Salas** (`placeRooms`, `stampRoom`): `boveda` (techo caído, suelo de derrumbe), `catedral` (con coladas), `queso`, `grieta`, `lago` (techo llano, fondo en cubeta); de vez en cuando, una enorme.
 
 ## Casas
 Para los bichos son macizas enteras (`world.inHouse`) y la fachada los tapa (capas `behind` de `spriteLayers.ts`). Sol por los agujeros: `HOUSE_HOLE_SUN`.
@@ -65,7 +90,7 @@ obstáculos, `uOccFlash` (`Houses.blockFlash`, `LightMaps.renderFlashOcclusion`;
 La fachada coge luz en sus primeros 24 px desde el borde (`house.ts`); si ese borde es una entrada, nada. Por los agujeros (`HOLE`) solo se ve
 la pared de dentro si el haz ha llegado hasta ella (`HOUSE_HOLE_FLASH`).
 
-- **Dónde** (`gen/houses.ts`): como mucho una por `HOUSE_CELL`, fuera de montañas y badlands. Bajo ella el terreno se suaviza
+- **Dónde** (`gen/houses.ts`): como mucho una por `HOUSE_CELL` y nunca a menos de `HOUSE_GAP` de otra (sale sola: cada una se queda a la mitad de eso del borde de su tramo), fuera de las zonas de mesas. Bajo ella el terreno se suaviza
   (`grade`), no hay cubetas (`Surface.dry`) y las cuevas pasan por debajo del sótano (`sink`). Solo mira la superficie natural.
 - **Choques**: `World.patches` va encima del terreno en `getTile`. Lo que solo quiere el terreno (props, charcos) usa `terrainTile`.
 - **Planos** (`gen/housePlans.ts`): choza, casa, torre, larga, casona y caserón. Cada uno da su cuerpo por fuera (`lobes`), sus salas
@@ -83,15 +108,21 @@ la pared de dentro si el haz ha llegado hasta ella (`HOUSE_HOLE_FLASH`).
 - **Que nunca aparezcan de golpe**: se dibujan en hasta `HOUSE_WORKERS` hilos a `HOUSE_AHEAD` px de la vista (la más cercana primero), se ponen a `HOUSE_BUILD_MARGIN`, y sus imágenes suben a la gráfica de una en una. Las ya dibujadas se guardan (`HOUSE_KEEP`).
 - **Dibujarlas deprisa**: los ruidos van por tablas (`house/noise.ts`, da lo mismo que `noise()`) y las distancias solo se calculan cerca del borde (`near`, `house/raster.ts`).
 - **Luz del día en la fachada**: entra desde el borde y se apaga hacia dentro como en la roca (`rockLight`, `house.ts`), pero `HOUSE_LIGHT_REACH` veces más hondo y sin bajar de `HOUSE_LIGHT_FLOOR`. La distancia (`deep`, `house/shape.ts`) cuenta casa y terreno como una sola masa; la tierra de debajo se oscurece con la misma cuenta (`earth`).
+- **El borde contra el cielo** (`SKY`, `face.ts`): la silueta no se corta en negro. Pintado en el dibujo: junto al borde se levantan los tonos hundidos, se alisa el relieve y se aclara lo que no mira al sol.
 
 ## Nidos (entities/nests.ts, entities/nest/)
 Bolsas de carne apiladas que salen del suelo: terreno de más, macizo (`World.addPatch`). Como mucho uno por `NEST_CELL`.
 - **Dónde** (`land.ts`): cualquier terreno (llano, cuesta, cortado, montaña, badlands) menos junto a casas, ruinas y charcos, y donde se abra una cueva: genera esos trozos de mundo y mira que no haya ni un hueco bajo el suelo. El generador no sabe nada de ellos.
 - **Forma** (`shape.ts`): las bolsas van en (s, altura): s = px andados por la línea del suelo, hacia arriba de la cuesta. En lo muy empinado crecen hacia fuera de la pared. Tres tamaños.
-- **Agujeros**: vacíos (negros) o llenos (piel pálida). Reventados no.
+- **Agujeros**: vacíos (una garganta con pliegues, `THROAT`, que se pierde en lo negro; pintada en el dibujo, sin coste por fotograma) o llenos (piel pálida). Reventados no.
 - **Luz**: la de la fachada de una casa (`house.ts`), en su propio `Pane`: solo cuesta con uno a la vista. Para el sol no tapan; para la linterna sí (`blockFlash`).
 - **Lo que crecía ahí** se esconde (`Props.bury`).
-- **Coleópteros** (`beetles.ts`): viven dentro (`den`), asoman la cabeza y salen (`out`), y vuelven (`dock`, `in`). En el agujero se recortan con una máscara: lo que cae en él, y lo que ya ha pasado hacia fuera (`cover`). Volando pasan por delante del nido (`wall`); para posarse y andar es suelo (`solid`). Si te acercas a menos de `NEST_SHY` o les pegas, se meten.
+- **Coleópteros** (`beetles.ts`): cada uno es de un nido, `NEST_BEETLES` como mucho. Unos rondan (`NEST_NEAR`) y otros exploran (`far`, `NEST_FAR`) y vuelven; con el nido fuera de la vista, el que explora puede entrar volando por el borde de la pantalla (`rest`). Los perdidos (`spawn`, `BEETLE_CHANCE`) son raros, van hacia su nido y cuentan como uno de los suyos.
+- **Crías** (`brood.ts`, las lleva `Beetles`), hechas mirando avispas: `NEST_BABIES` por nido, casi todas dentro. Fuera, `NEST_BABIES_OUT` como mucho, y nunca más de `NEST_OUT` bichos del nido contando adultos. Modos: `den` → `cross` (se cuelan a apretones por un agujero, casi siempre de los pequeños, `NestData.small`, y reptan por la piel hasta otro o hasta el contorno: `track`) → `crawl` (corretean por el contorno, `contour.ts`) → `cross` → `den`. Sin saltos. A ratos vuelan (`fly`): como los adultos, con peso (`BABY_AIR`, `BABY_LIFT`): colgando de las alas, en vueltas pequeñas y torcidas por el nido (`BABY_FLY`), a su bola y apartándose del personaje (`BABY_AWAY`). Antes bombean el abdomen (`warm`) y al posarse se meten las alas a empujones (`tuck`). El abdomen cae por su peso hasta apoyarse (`raise`, `DROOP`). Andan como los adultos (`step`, `dart`): seis patas en dos trípodes, con los pies clavados, a carreritas y parándose en seco. La baba solo sale con ellas del agujero. Pasan más tiempo volando que andando (`BABY_WALK`, `BABY_FLY`). La que no avanza (`still`, `stuck`) despega hacia donde más hueco hay (`wayOut`), no se posan en rincones (`roomy`), las losas no cuentan como roca para ellas (son fondo; se encajaban entre una y el nido), y para volver a casa se posan donde tengan un agujero a mano. Paradas hacen un gesto (`ACTS`: bombear, sacudir el abdomen, limpiarse, masticar...). Nunca más empinado que `LEAN` ni por donde no caben (`room`). Si te acercas, echan a volar; un golpe las lanza (`air`) y se rehacen volando o se agarran donde caen (`grab`).
+- **Garganta** (`nest/throat.ts`): lo que se ve de un bicho en un agujero. Sale de lo negro del centro y pasa por encima de la pared solo por el lado hacia el que va (`funnel`); cada pieza, más oscura cuanto más dentro (`shade`).
+- **Baba** (`nest/slime.ts`): hilos de adultos y crías. Del que cruza un agujero solo se dibuja lo que se vería (`seen`); si no, quedaba su silueta pintada sobre la carne.
+- **Nada atraviesa nada**: volando chocan con tórax, cabeza y abdomen (`bulk`, `move`) contra terreno, casas y nidos. Solo pasan por la carne al entrar y salir (`out`, `in`), por la dirección que antes llega al aire (`way`); a posarse y a su agujero solo van si hay línea libre (`line`).
+- **Entrar y salir**: listas de tirones (`EXIT`, `ENTER`). De cada vez, `NEST_FLY` (0,5) lo hacen volando (`airy`, `EXIT_FLY`): asoman y saltan con las alas abiertas, o entran en picado. Las patas se agarran a la carne y el cuerpo pasa (`hold`); el agujero se abre según lo ancho que lo cruza y luego traga (`ooze` → `Nests.lips` → `uLumps`, `NEST_LIP`); las babas (`Strand`) se estiran, se rompen y gotean. En el agujero se recortan con una máscara (`cover`). Si te acercas a menos de `NEST_SHY` o les pegas, se meten.
 - **Carne** (`Nests.animate`, `give` en `shaders/house.ts`): cede bajo los pies, y en los agujeros llenos algo se revuelve (dos bultos que giran y empujan la piel: `curled`). Se mueven píxeles enteros del dibujo antes de darle la luz; no cambia los choques ni añade pasadas.
 - Para ir a uno: P y «nido».
 
@@ -166,7 +197,7 @@ fotograma en `LightMaps`, en este orden:
   `naturalHeightF`, el terreno sin montaña (lo que usan las cuevas de abajo y el musgo).
 - `distance`: dentro de la montaña, el campo y `under` guardan distancia de verdad a la superficie, no profundidad vertical (en
   una pared, la luz no entraría en la roca). En el pie se pasa de una a otra poco a poco.
-- Cuevas (el plano en `plan`, las excava `Caves.getMountain`): salas en cadena de abajo arriba, algunas laterales, bocas que dan
+- Cuevas (el plano en `plan`; ahora no las excava nadie, ver «Cuevas»): salas en cadena de abajo arriba, algunas laterales, bocas que dan
   a repisas, un piso que cruza de lado a lado y una bajada a la sala más cercana del subsuelo. Los túneles entran a las
   salas por un lado (`door`) y bajo salas y bocas se guarda roca (`keep`): si no, se comerían el suelo.
 - Nada suelto: sobre las cuevas queda siempre un techo (`MOUNTAIN_ROOF`; `Mountains.openAt` lo abre solo en las bocas, los túneles bajan bajo
@@ -207,8 +238,12 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
   entra luz por puertas, ventanas y claraboyas (con sus rebotes); la pared del fondo es de concreto liso (`CONCRETE_BACK`).
   En `occ`, alfa = 0.75 marca el edificio: ahí la linterna va sin penumbra y el fondo sin
   sombra de contacto (sus paredes rectas harían un corte en L).
-- Texturas: el shader del terreno solo puede leer 16. Losa, concreto, metal, musgo, barro y hierba van en una tira
+- Texturas: el shader del terreno solo puede leer 16. Losa, concreto, metal, barro y hierba van en una tira
   (`uMatA`) y los relieves de losa, concreto y metal en otra (`uMatN`); `matA`/`matN` por índice.
+- Hierba y musgo: un solo tile (`grass.png`) y una sola mata (`short_grass.png`), de dos tonos; cada variante cambia esos dos tonos (`GRASS_TONES`, config.ts).
+  El color de cada sitio lo da `World.grassTone(x)`; el suelo lo pinta `grassTone` (terrain.ts) y las matas usan copias recoloreadas al cargar (`recolor.ts`).
+  En los valles, cada charca lleva su pradera verde (`MEADOW`, `Surface.meadowAt`), y debajo no hay arena (`sandAt`).
+  En las montañas sale a manchas (`MOUNTAIN_GRASS`, en `Surface.grassAt`); las matas del musgo, por suelos, paredes y techos (`Props.spawnMoss`).
 
 ## Comprobaciones
 
@@ -228,7 +263,8 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
   La mirada con el ratón se suma aparte. Si el personaje aparece lejos (> 500 px), salta con él.
 - Ragdoll: tumbado, la caja no existe y manda el cuerpo (`followBody`; la cámara va con él). Cuando se para (`bodyCalm`, o
   `RAGDOLL_MAX`), `settle` pone la caja en el sitio libre más cercano al cuerpo y ahí se levanta. Las teclas no cuentan hasta el
-  final; las de saltar y agacharse hay que volver a pulsarlas, y el control vuelve poco a poco (`RAGDOLL_RECOVER`).
+  final; las de saltar y agacharse hay que volver a pulsarlas, y el control vuelve poco a poco (`RAGDOLL_RECOVER`). Quieto es ir despacio o no salir del sitio un rato. Si desde donde está no se ve
+  ningún sitio libre (`LOST`), `crawlOut` busca el más cercano rodeando esquinas. El canto de un piso no ensarta el tronco: lo suelta `Ragdoll.unhook`.
 - **Encogerse en el aire** (S volando o saltando, `tuck` en `player.ts`): la caja baja a `PLAYER_CROUCH_MIN` subiendo sobre todo los pies, y al
   soltar se estira solo si cabe de pie entera. `shift` le dice al dibujo cuánto se han movido los pies por eso, para que el cuerpo no salte.
 - `settle` (`character.ts`) borra lo que la animación recordaba del sitio anterior. Hay que llamarla siempre que el cuerpo aparezca en otro lado.
@@ -360,6 +396,20 @@ Desactivados por ahora (`BUILDINGS` en config.ts): el diseño está por madurar.
 
 ## Rendimiento
 
+**Varios hilos** (`gen/crew.ts`): hasta 6 (la mitad de los núcleos), todos con el mismo generador. Un macizo, las cuevas, una casa o una ruina los calcula uno solo y se lo cuenta a los demás, al hilo principal y a los de casas y nidos (`give`).
+Cada encargo (`Job`) espera a lo que necesita (`needs`, `chunkNeeds`). Lo que se ve va antes que lo de por si acaso, que nunca ocupa todos los hilos. Se carga antes hacia donde se mueve la vista (`CHUNK_LEAD`, `AHEAD_TIME`).
+Un trozo todo cielo o todo roca sale casi gratis (`plain`), y arena, musgo y pizarra se calculan en una muestra de cada dos (`coarse`).
+
+
+**La carga** (la primera vez, en frío) es casi toda compilar shaders. Reglas para que no vuelva a crecer (de 17 a 3-4 s):
+
+- `shaders/fixed.ts`: lo que sale de `config.ts` y no cambia jugando va en `FIXED` y `bake` lo escribe como constante. Los shaders derivados del de sprites (casa, ghoul, humo) hornean también lo de su material que no usan.
+- Una función grande se llama desde **un solo sitio**: la gráfica la copia entera en cada llamada. Por eso `covered` y `rockCell` van dentro de un único bucle, y la linterna se calcula una vez por píxel (`lampAt`).
+- Los bucles, con su tope de verdad (`k < int(uMudCount)`), no con el máximo y un `break`.
+- `warmup.ts`: primero lo de la primera imagen; casas, ghouls, humo y barras (`LATER`) se compilan con el juego ya en marcha, salvo que haya una casa o un nido cerca (`LATER_REACH`).
+
+**Nada de leer dibujos a mitad de partida**: `getImageData` de algo que está en la gráfica la espera (hasta 50 ms). Lienzos de lectura con `willReadFrequently`, y `keep` (rotsprite.ts) al cargar para lo que se estrena luego. El ghoul de cada casa se prepara por partes (`Ghouls.settle`), una por fotograma.
+
 Brillo de las setas y del musgo: dibujo encendido (`GLOW_PROP_MIN`, `MOSS_GLOW`), halo liso en el aire (`glowHaze`; solo las luces con `haze`, la linterna no) y luz del musgo a lo
 que tiene cerca (`mossLight`, sale de la distancia al borde; la zona de musgo va en el alfa del mapa de obstáculos, de 1 a 0.92).
 En los bichos rebota además como brillo dorado (`glowBounce` en `shaders/sprite.ts`, `GLOW_BOUNCE`).
@@ -373,6 +423,9 @@ Casi todo el coste es de la gráfica, y lo más caro son las cuevas (rayos de so
   ramas ni cortar los bucles. Una textura con versiones reducidas (mipmaps) se lee con `textureLod` y su `lod`.
 - Los rayos (`shadowTo`, `skyRay`) paran en cuanto han cruzado `SHADOW_SOFT` px de roca: ya no llega luz.
 - El terreno no calcula la luz del cielo ni del interior de la roca (sale siempre vacío o negro).
+- **Abedules** (`Props.birch`, `BIRCH_*`): solo donde la hierba es naranja, a corros y con sitio entre uno y otro (`birchRoom`, `BIRCH_GAP`); derechos, más hundidos cuanta más cuesta, y nunca al borde de un cortado.
+- **Raíces** (`entities/roots.ts`, `ROOT_*`): cuelgan de cualquier techo con hueco debajo: cuevas, sus entradas, salientes y casas (de los nidos no); donde hay poco, nacen más metidas en la roca y asoman menos, o sale otra más corta (`ROOT_KINDS`). Son cuerdas (puntos a distancia fija) que arrastra
+  quien pasa (`Toucher`); solo se mueven las que se ven. Van en la capa `matte` (`under`): detrás de lo demás y tapadas por la fachada de las casas, sin pasadas nuevas. Con el mapa muy lejos no se crean (`MAP_FAR`): son muchísimas y frenaban el vuelo.
 - Los props se doblan y se aplastan con el personaje y con las criaturas: cada criatura nueva solo tiene que ofrecer su `Toucher`
   (props.ts; ver `Critters.touchers`) y pasarse a `props.animate`.
 - **Cochinillas** (`critters.ts`): la cabeza sigue el contorno de la roca (`march`) y guarda el camino; las siete placas y las patas
@@ -392,4 +445,4 @@ Casi todo el coste es de la gráfica, y lo más caro son las cuevas (rayos de so
 
 ## Móvil
 
-`core/touch.ts`: dos joysticks (HTML encima del lienzo), solo con pantalla táctil. El izquierdo pulsa las teclas de siempre (arriba W, abajo S, a tope Shift) y el derecho mueve la mira y pega al soltar; el juego no distingue. De pie, el píxel se hace más pequeño para que quepan `TOUCH_MIN_WIDTH` px de ancho (`core/screen.ts`).
+`core/touch.ts`: dos joysticks (HTML encima del lienzo), solo con pantalla táctil. El izquierdo pulsa las teclas de siempre (arriba W, abajo S, a tope Shift) y el derecho mueve la mira y pega al soltar; el juego no distingue. Arriba a la derecha, un botón con su letra por cada tecla suelta (F, J, T en el mapa, P, H, R): una tecla nueva se añade a la lista de `Keys`. De pie, el píxel se hace más pequeño para que quepan `TOUCH_MIN_WIDTH` px de ancho (`core/screen.ts`).

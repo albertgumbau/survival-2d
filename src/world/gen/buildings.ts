@@ -57,7 +57,7 @@ export class Buildings {
     if (this.surface.mountains.weight(x - 500) > 0 || this.surface.mountains.weight(x + 500) > 0) return 0;   // ni en las montañas
     const n = this.surface.surfaceNoise.fbm2(x * BUILDING_FREQUENCY + 517.3, 211.9, 2);
     const v = Math.max(0, Math.min(1, 0.5 + (n - (0.5 - BUILDING_AMOUNT) * 0.9) * 4));
-    return v * (1 - Math.min(1, this.surface.badlandsAt(x) * 4));
+    return v * (1 - Math.min(1, this.surface.mesas(x) * 4));
   }
 
   /** Edificios que tocan las columnas x0..x1 */
@@ -206,7 +206,7 @@ export class Buildings {
     for (const q of rooms) { bx0 = Math.min(bx0, q.x0 - T - 4); bx1 = Math.max(bx1, q.x1 + T + 4); by0 = Math.min(by0, q.y0 - T - 4); }
     const b: Building = { x0: bx0, x1: bx1, y0: by0, y1: by1, pad0, pad1, base, outer, inner, holes: [...holes, ...open], open, steps, grates, floors };
     // Nunca en los badlands ni encima del agua (con margen)
-    for (let x = b.x0 - 120; x <= b.x1 + 120; x += 24) if (this.surface.badlandsAt(x) > 0.01) return null;
+    for (let x = b.x0 - 120; x <= b.x1 + 120; x += 24) if (this.surface.mesas(x) > 0.01) return null;
     for (let x = Math.min(b.x0, pad0) - RAMP - 24; x <= Math.max(b.x1, pad1) + RAMP + 24; x += 8) if (this.surface.poolDip(x) > 0) return null;
     return b;
   }

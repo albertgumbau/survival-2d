@@ -38,6 +38,13 @@ export function gesture(g: Ghoul, p: Prey, victim: Character | null): Act {
   const { vy } = g.body, L = g.walk.leap;
   if (g.walk.climb.on) return g.walk.climb.pose();
   if (L && L.coil > 0) return { hunch: 0.6, hip: -4, head: -0.4, jaw: 0.2, shake: 0, pace: 0.06, arms: [arm(8, 15, 1, 0.5), arm(4, 17, 1, 0.4)] };      // encogido, mirando a dónde
+  // A punto de colarse por las tablas: encogido, las manos en el suelo y mirando abajo
+  if (g.walk.dip > 0) return { hunch: mix(0.12, 0.66, g.walk.room), hip: -4 * g.walk.room, head: 0.22 * g.walk.room, jaw: 0.2, shake: 0, pace: 0.07, arms: [arm(13, 17, 1, 0.9), arm(5, 18, 1, 0.7)] };
+  if (g.char.dropping) {
+    // Cayendo de un piso a otro: los brazos se le quedan arriba, uno más que otro, y bajan buscando el suelo cuando ya llega
+    const k = smooth01((vy - 90) / 210), one = arm(mix(9, 14, k), mix(-15, 9, k), 1, mix(0.2, 0.7, k)), two = arm(mix(-3, 9, k), mix(-7, 15, k), 1, mix(0.4, 0.8, k));
+    return { hunch: mix(0.42, 0.62, k) * mix(0.2, 1, g.walk.room), hip: mix(1, -3, k), head: mix(0.18, -0.25, k) * g.walk.room, jaw: 0.35, shake: 0, pace: 0.08, arms: g.char.lead ? [two, one] : [one, two] };
+  }
   if (g.walk.air > 0.07) {
     // Subiendo, las manos por delante buscando el borde; cayendo, hacia el suelo
     const up = smooth01(0.5 - vy / 200);

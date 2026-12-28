@@ -209,7 +209,7 @@ export class Nav {
     const { im } = this;
     for (const dx of [-14, 0, 14]) for (const h of [12, 34, 52]) for (const turn of [-0.12, 0, 0.12]) {
       const vx = sun[0] - sun[1] * turn, vy = sun[1] + sun[0] * turn;
-      for (let k = 0; ; k += 2) {
+      for (let k = 0; k < 6000; k += 2) {
         const x = Math.round(s.x + dx + vx * k), y = Math.round(s.y - h + vy * k);
         if (x < 0 || x >= im.w || y < 0) return true;
         const t = im.tiles[y * im.w + x];

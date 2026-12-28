@@ -40,6 +40,32 @@ const CHAR = 0.13, SOOT = 0.32;
 /** burn = deshaciéndose: cuándo cae cada píxel (0..1) y por dónde va. big = la pieza ampliada 8 veces; w, h = su tamaño; px, py = su pivote; mask = sus píxeles manchados; ink = de qué color (sin él, se apunta en el verde: es un relieve) */
 interface RotSet { tex: (Texture | undefined)[]; anchorX: number; anchorY: number; size: number; steps: number; big: Uint32Array; w: number; h: number; px: number; py: number; mask?: Uint8Array; ink?: number; burn?: { when: Float32Array; at: number }; get(i: number): Texture }
 const cache = new Map<string, RotSet>();
+/** Las que aún no se han pedido: se amplían al usarlas, o de una en una con enlargeNext() */
+const cold: { ready(): boolean; set: RotSet }[] = [];
+
+/** Los píxeles de una textura */
+function read(texture: Texture): Uint32Array {
+  const f = texture.frame, cv = document.createElement('canvas'), w = cv.width = Math.round(f.width), h = cv.height = Math.round(f.height);
+  const ctx = cv.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(texture.source.resource as CanvasImageSource, f.x, f.y, w, h, 0, 0, w, h);
+  return new Uint32Array(ctx.getImageData(0, 0, w, h).data.buffer);
+}
+const kept = new WeakMap<Texture, Uint32Array>();
+/** Para lo que se estrena a mitad de partida: deja leídos sus píxeles al cargar. Leer luego un dibujo es esperar a la gráfica (hasta 50 ms) */
+export const keep = (texture: Texture) => { kept.set(texture, read(texture)); };
+
+/** La textura ampliada 8 veces, con el color ya multiplicado */
+function enlarge(texture: Texture, w: number, h: number): Uint32Array {
+  let big: Uint32Array = (kept.get(texture) ?? read(texture)).slice();
+  let bw = w, bh = h;
+  // El color, ya multiplicado por su opacidad: así se sube tal cual
+  for (let i = 0; i < big.length; i++) {
+    const c = big[i], a = c >>> 24, m = (s: number) => Math.round(((c >>> s) & 255) * a / 255) << s;
+    if (a < 255) big[i] = (a << 24 | m(16) | m(8) | m(0)) >>> 0;
+  }
+  for (let i = 0; i < 3; i++) { big = scale2x(big, bw, bh); bw *= 2; bh *= 2; }
+  return big;
+}
 
 /**
  * Las imágenes giradas de una textura, girando alrededor de su punto de anclaje (ax, ay en 0..1).
@@ -48,20 +74,7 @@ const cache = new Map<string, RotSet>();
 function build(key: string, texture: Texture, ax: number, ay: number, STEPS = STEPS_DEFAULT): RotSet {
   const hit = cache.get(key);
   if (hit) return hit;
-  const f = texture.frame, w = Math.round(f.width), h = Math.round(f.height);
-  const cv = document.createElement('canvas');
-  cv.width = w; cv.height = h;
-  const ctx = cv.getContext('2d')!;
-  ctx.drawImage(texture.source.resource as CanvasImageSource, f.x, f.y, w, h, 0, 0, w, h);
-  let big: Uint32Array = new Uint32Array(ctx.getImageData(0, 0, w, h).data.buffer.slice(0));
-  let bw = w, bh = h;
-  // El color, ya multiplicado por su opacidad: así se sube tal cual
-  for (let i = 0; i < big.length; i++) {
-    const c = big[i], a = c >>> 24, m = (s: number) => Math.round(((c >>> s) & 255) * a / 255) << s;
-    if (a < 255) big[i] = (a << 24 | m(16) | m(8) | m(0)) >>> 0;
-  }
-  for (let i = 0; i < 3; i++) { big = scale2x(big, bw, bh); bw *= 2; bh *= 2; }
-
+  const w = Math.round(texture.frame.width), h = Math.round(texture.frame.height);
   // Lienzo cuadrado con el pivote en el centro (más su parte fraccionaria, para que el ángulo 0 sea idéntico al original)
   const px = ax * w, py = ay * h;
   const R = Math.max(Math.hypot(px, py), Math.hypot(w - px, py), Math.hypot(px, h - py), Math.hypot(w - px, h - py));
@@ -69,8 +82,9 @@ function build(key: string, texture: Texture, ax: number, ay: number, STEPS = ST
   const fx = px - Math.floor(px), fy = py - Math.floor(py);
   const cx = N / 2 + fx, cy = N / 2 + fy;
   const tex: (Texture | undefined)[] = new Array(STEPS);
-  const set: RotSet = { tex, anchorX: cx / N, anchorY: cy / N, size: N, steps: STEPS, big, w, h, px, py, get: (i) => tex[i] ?? (tex[i] = turn(set, i)) };
-  cache.set(key, set);
+  let big: Uint32Array | null = null;
+  const set: RotSet = { tex, anchorX: cx / N, anchorY: cy / N, size: N, steps: STEPS, get big() { return big ??= enlarge(texture, w, h); }, w, h, px, py, get: (i) => tex[i] ?? (tex[i] = turn(set, i)) };
+  cache.set(key, set); cold.push({ ready: () => !!big, set });
   return set;
 }
 
@@ -97,7 +111,12 @@ function turn({ big, w, h, px, py, mask, ink, burn, size: N, steps, anchorX, anc
 }
 
 /** Deja hecha la ampliación (lo lento) de una textura que se pedirá con rotated(): al cargar, no a mitad de partida */
-export const prepare = (key: string, texture: Texture, ax: number, ay: number) => { build(key, texture, ax, ay); };
+export const prepare = (key: string, texture: Texture, ax: number, ay: number) => { void build(key, texture, ax, ay).big; };
+/** Amplía una de las que esperan. false = no queda ninguna */
+export function enlargeNext() {
+  for (let c; (c = cold.pop());) if (!c.ready()) { void c.set.big; return true; }
+  return false;
+}
 
 /** Textura girada con RotSprite (el ángulo se redondea al paso más cercano) y su anclaje */
 export function rotated(key: string, texture: Texture, ax: number, ay: number, angle: number, steps = STEPS_DEFAULT) {

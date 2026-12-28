@@ -6,7 +6,7 @@ import { HouseRaster } from '../house/raster';
 import { fbm, noise } from '../house/noise';
 import type { Land } from './land';
 
-// Nidos de coleópteros: bolsas de carne apiladas que salen del suelo, con tubos cortos arriba y agujeros. Los hay vacíos (negros) y llenos
+// Nidos de coleópteros: bolsas de carne apiladas que salen del suelo, con tubos cortos arriba y agujeros. Los hay vacíos (una garganta que se pierde en lo negro) y llenos
 // (tapados con piel pálida). Las bolsas se colocan andando por la línea del suelo, así que valen para cualquier terreno (land.ts).
 // Aquí se dibuja: una altura por píxel, y de ella el color y el relieve.
 
@@ -27,6 +27,7 @@ const SIZES: [number, number][] = [[10, 0.5], [6, 0.8], [4, 1]];
 
 const SKIN = [[26, 13, 12], [56, 31, 25], [90, 55, 41], [126, 82, 59], [160, 112, 81]];
 const FULL = [[46, 32, 34], [88, 66, 60], [128, 102, 90], [164, 138, 122], [190, 166, 148]];
+const THROAT = [[0, 0, 0], [13, 6, 7], [27, 13, 13], [45, 23, 20], [68, 38, 30], [94, 56, 43]];      // por dentro de un agujero vacío, de lo hondo al borde
 const PUFF = 30;                         // px desde el borde hasta que deja de abombarse
 const DEEP = 110;                        // px que se dibujan bajo el suelo
 
@@ -34,7 +35,7 @@ const DEEP = 110;                        // px que se dibujan bajo el suelo
 export interface NestHole { x: number; y: number; r: number; rows: number[]; dx: number; dy: number }
 export interface NestData { deep: Uint8Array; color: Uint8Array; normal: Uint8Array; occ: Uint8Array; tiles: Uint8Array; w: number; h: number; x: number; y: number;
   /** De dónde a dónde ocupa el suelo (x) */
-  x0: number; x1: number; holes: NestHole[];
+  x0: number; x1: number; holes: NestHole[]; small: NestHole[];
   /** Los agujeros llenos, que laten */
   full: { x: number; y: number; r: number }[] }
 
@@ -78,13 +79,20 @@ export function buildNest(land: Land, rockAt: (x: number, y: number) => boolean,
 
   // ── La imagen (su esquina, en par: ver Houses) ──
   const ground = land.span(s0 - 10, s1 + 10), even = (v: number) => Math.floor(v / 2) * 2;
-  const X = even(Math.min(...ground.map((p) => p.x), ...bags.map((b) => b.x - b.rx - 30))), Y = even(Math.min(...bags.map((b) => b.y - b.ry - 36), ...ground.map((p) => p.y - 40)));
-  const W = even(Math.max(...ground.map((p) => p.x), ...bags.map((b) => b.x + b.rx + 30)) - X) + 2, H = even(Math.max(...ground.map((p) => p.y)) + DEEP - Y) + 2, N = W * H, r = new HouseRaster(W, H);
+  // (la carne entra DEEP px en la roca, a escuadra con el suelo: en una cuesta eso se va también de lado, y la imagen tiene que llegar)
+  const into = ground.map((p) => { const a = land.at(p.s - 34), b = land.at(p.s + 34), l = Math.hypot(b.x - a.x, b.y - a.y) || 1; return p.x - ((b.y - a.y) / l) * Math.sign((b.x - a.x) || 1) * (DEEP + 6); });
+  const X = even(Math.min(...into, ...ground.map((p) => p.x - 24), ...bags.map((b) => b.x - b.rx - 30))), Y = even(Math.min(...bags.map((b) => b.y - b.ry - 36), ...ground.map((p) => p.y - 40)));
+  const W = even(Math.max(...into, ...ground.map((p) => p.x + 24), ...bags.map((b) => b.x + b.rx + 30)) - X) + 2, H = even(Math.max(...ground.map((p) => p.y)) + DEEP - Y) + 2, N = W * H, r = new HouseRaster(W, H);
 
   // Lo que se aparta cada píxel del suelo (+ aire, - roca), su altura en vertical y por dónde del suelo cae (s, cada 8 px)
   const rock = new Uint8Array(N), air = new Float32Array(N), inn = new Float32Array(N), top = new Float32Array(W).fill(1e4);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (rockAt(X + x + 0.5, Y + y + 0.5)) { rock[y * W + x] = 1; if (top[x] > y) top[x] = y; }
-  for (let i = 0; i < N; i++) { air[i] = rock[i] ? 0 : 1e4; inn[i] = rock[i] ? 1e4 : 0; }
+  // (lo hondo se mide desde el aire de fuera: una cueva que pasa por debajo no cuenta, o la carne bajaría hasta su techo)
+  const out = new Uint8Array(N), todo: number[] = [];
+  const open = (i: number) => { if (!rock[i] && !out[i]) { out[i] = 1; todo.push(i); } };
+  for (let x = 0; x < W; x++) open(x);
+  while (todo.length) { const i = todo.pop()!, x = i % W; if (x) open(i - 1); if (x < W - 1) open(i + 1); if (i >= W) open(i - W); if (i < N - W) open(i + W); }
+  for (let i = 0; i < N; i++) { air[i] = rock[i] ? 0 : 1e4; inn[i] = out[i] ? 0 : 1e4; }
   chamfer(air, W, H, true); chamfer(inn, W, H, true);
   const GW = (W >> 3) + 2, near = new Float32Array(GW * ((H >> 3) + 2)), walk = land.span(-1e9, 1e9).filter((_, i) => i % 2 === 0);
   for (let j = 0; j < near.length; j++) {
@@ -111,11 +119,15 @@ export function buildNest(land: Land, rockAt: (x: number, y: number) => boolean,
   }
   // Lo que queda hueco debajo de las bolsas se rellena, menos en la punta de abajo, que cuelga
   for (let x = 0; x < W; x++) {
-    let inside = false;
+    let inside = false, from = 0;                               // (from: dónde empieza el hueco)
     for (let y = 0; y < Math.min(H, top[x]); y++) {
       const i = y * W + x;
-      if (M[i] < 0) inside = true;
-      else if (inside && top[x] - y < 95) { const s = along(x, y); if (s > s0 + 90 && s < s1 - 40) M[i] = -1; }
+      if (M[i] < 0) { inside = true; from = y + 1; }
+      else if (inside && top[x] - y < 95) {
+        // (de lado hace cintura, y se abre al llegar al suelo: a plomo parecía cortado)
+        const s = along(x, y), t = (y - from) / Math.max(1, top[x] - from), waist = 26 * Math.sin(Math.PI * Math.pow(t, 0.75)) + (fbm((X + x) / 18, (Y + y) / 18, S + 33) - 0.5) * 14 - 16 * t * t;
+        if (s > s0 + 90 + waist && s < s1 - 40 - waist) M[i] = -1;
+      }
     }
   }
   const E = r.depth((i) => M[i] < 0);
@@ -192,7 +204,16 @@ export function buildNest(land: Land, rockAt: (x: number, y: number) => boolean,
     const u = Math.hypot(gx, gy, 1);
     normal[j] = (-gx / u * 0.5 + 0.5) * 255; normal[j + 1] = (-gy / u * 0.5 + 0.5) * 255; normal[j + 2] = 203; normal[j + 3] = 255;
     color[j + 3] = f * 255;
-    if (k === 1) continue;
+    if (k === 1) {
+      // La pared entra curvándose, con pliegues que la rodean, y se pierde en lo negro. La de abajo coge luz; la de arriba queda en sombra
+      const h = holes[which[i]], w = Math.min(h.rx, h.ry), d = clamp(-A[i] / w, 0, 1), ux = (px - h.x) / h.rx, uy = (py - h.y) / h.ry, wob = fbm(px / 11, py / 11, S + 200) - 0.5;
+      const fold = Math.sin((d * w + wob * 5) / 3.6 * Math.PI) * 0.75 * (1 - sm(0.3, 0.8, d));
+      const lit = (4.6 * (1 - sm(-0.05, 0.78, d - 0.2 * uy + wob * 0.18)) + fold) * mix(0.3, 1, sm(-10, 24, dark[i]));        // (en lo oscuro del nido, también)
+      const c = THROAT[clamp(Math.round(lit), 0, 5)], l = Math.hypot(ux * 0.7, uy * 0.7, 1);
+      normal[j] = (-ux * 0.7 / l * 0.5 + 0.5) * 255; normal[j + 1] = (-uy * 0.7 / l * 0.5 + 0.5) * 255;
+      color[j] = c[0] * f; color[j + 1] = c[1] * f; color[j + 2] = c[2] * f;
+      continue;
+    }
     const t = 2.05 + clamp((Z[i] - flat[i]) * 0.24, -1.5, 1.3) + line[i] * 1.15 + (fbm(px / 40, py / 40, S + 60) - 0.5) * 1.2 + 0.55 * bell((A[i] - 2) / 1.8);
     const tone = E[i] < 2.3 ? clamp(Math.round(3.6 - (r.gy > 0 ? 1.6 : 0)), 0, 4)
       : clamp(Math.round(t - 0.15 - seam[i] * 1.05 - sm(26, 70, E[i]) * 0.6 - sm(26, -6, dark[i] + (fbm(px / 16, py / 16, S + 97) - 0.5) * 14) * 1.6 + (k === 2 ? 0.25 : 0)), 0, 3);
@@ -211,9 +232,10 @@ export function buildNest(land: Land, rockAt: (x: number, y: number) => boolean,
   }
 
   // ── Por dónde entran y salen: los agujeros vacíos grandes, hacia el lado que esté más libre ──
-  const doors: NestHole[] = [];
+  const doors: NestHole[] = [], small: NestHole[] = [];            // (small: por los que solo caben las crías)
   holes.forEach((q, n) => {
-    if (q.full || Math.min(q.rx, q.ry) < 10.5) return;
+    if (q.full) return;
+    const tight = Math.min(q.rx, q.ry) < 10.5;
     const rows: number[] = []; let ax = 0, ay = 0, count = 0;
     for (let y = Math.max(0, q.y - Y - 40 | 0); y < Math.min(H, q.y - Y + 40); y++) for (let x = Math.max(0, q.x - X - 40 | 0); x < Math.min(W, q.x - X + 40);) {
       const is = (c: number) => c < W && kind[y * W + c] === 1 && which[y * W + c] === n;
@@ -221,11 +243,13 @@ export function buildNest(land: Land, rockAt: (x: number, y: number) => boolean,
       const from = x; while (is(x)) { ax += x; ay += y; count++; x++; }
       rows.push(Y + y, X + from, X + x);
     }
-    if (count < 200) return;
-    const cx = X + ax / count, cy = Y + ay / count, a = rr(0.35, 0.65);
+    if (count < (tight ? 50 : 200)) return;
+    const cx = X + ax / count, cy = Y + ay / count;
+    if (tight) { small.push({ x: cx, y: cy, r: Math.min(q.rx, q.ry), rows, dx: 0, dy: -1 }); return; }
+    const a = rr(0.35, 0.65);
     const free = (d: number) => { for (let k = 12; k <= 84; k += 8) for (const o of [-14, 0, 24]) if (rockAt(cx + d * Math.cos(a) * k, cy - Math.sin(a) * k + o)) return false; return true; };
     const side = R() < 0.5 ? 1 : -1, d = free(side) ? side : free(-side) ? -side : 0;
     if (d) doors.push({ x: cx, y: cy, r: Math.min(q.rx, q.ry), rows, dx: d * Math.cos(a), dy: -Math.sin(a) });
   });
-  return { deep, color, normal, occ, tiles, w: W, h: H, x: X, y: Y, x0: Math.min(...ground.map((p) => p.x)), x1: Math.max(...ground.map((p) => p.x)), holes: doors, full: holes.filter((q) => q.full).map((q) => ({ x: q.x, y: q.y, r: (q.rx + q.ry) / 2 })) };
+  return { deep, color, normal, occ, tiles, w: W, h: H, x: X, y: Y, x0: Math.min(...ground.map((p) => p.x)), x1: Math.max(...ground.map((p) => p.x)), holes: doors, small, full: holes.filter((q) => q.full).map((q) => ({ x: q.x, y: q.y, r: (q.rx + q.ry) / 2 })) };
 }

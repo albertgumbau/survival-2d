@@ -8,10 +8,13 @@ import { clamp } from '../util/math';
 import type { BodyState } from './character/bodyState';
 import { Toucher } from './props';
 import type { Nest, Nests } from './nests';
+import { Brood } from './brood';
+import { funnel, shade } from './nest/throat';
+import { Slime, dry, strand, type Strand } from './nest/slime';
 import type { NestHole } from './nest/shape';
 import { BEETLE_BLOOD,
-  BEETLE_CELL, BEETLE_CHANCE, BEETLE_MAX, BEETLE_FLY_SPEED, BEETLE_FLY_TIME, BEETLE_GROUND_TIME, BEETLE_ALTITUDE, BEETLE_WALK_SPEED, BEETLE_WING_HZ,
-  BEETLE_WING_SWING, BEETLE_WING_ALPHA, BEETLE_WING_BLUR, BEETLE_WOBBLE, BEETLE_SCARE, BEETLE_ACCEL, BEETLE_OUCH, NEST_BEETLES, NEST_REST, NEST_SHY,
+  BEETLE_CELL, BEETLE_CHANCE, BEETLE_FLY_SPEED, BEETLE_FLY_TIME, BEETLE_GROUND_TIME, BEETLE_ALTITUDE, BEETLE_WALK_SPEED, BEETLE_WING_HZ,
+  BEETLE_WING_SWING, BEETLE_WING_ALPHA, BEETLE_WING_BLUR, BEETLE_WOBBLE, BEETLE_SCARE, BEETLE_ACCEL, BEETLE_OUCH, NEST_BEETLES, NEST_FAR, NEST_FLY, NEST_LIP, NEST_NEAR, NEST_OUT, NEST_REST, NEST_SHY,
 } from '../config';
 
 // Coleópteros: bichos grandes que vuelan por la superficie, se posan, andan un poco y vuelven a volar.
@@ -20,8 +23,11 @@ import { BEETLE_BLOOD,
 //   - Alas: baten tan deprisa que no se ven sueltas. Se dibujan en varios momentos del mismo aleteo a la vez, medio transparentes.
 //   - Andar a trípode: tres patas apoyadas (delante y detrás de un lado, la del medio del otro) mientras las otras tres dan el paso, que
 //     dura siempre lo mismo. Y a arreones: corre, se para en seco, vuelve a correr.
-//   - Los de los nidos (nests.ts) viven dentro: asoman la cabeza por un agujero, salen, dan una vuelta y vuelven a meterse. Dentro solo se
-//     ve lo que cae en el agujero; por el lado por el que sale, el cuerpo pasa por encima del borde.
+//   - Cada uno es de un nido (nests.ts), tres como mucho por nido. Unos se quedan rondándolo y otros exploran los alrededores y vuelven:
+//     si te cruzas con uno, sigue hacia donde vuelve. Nada los deja atravesar el suelo ni la carne, salvo entrar y salir por un agujero.
+//   - Salir y entrar (EXIT, ENTER): como los escarabajos que viven en galerías. Primero tantean con las patas de delante, asoman la cabeza,
+//     empujan con el tórax, que es lo más ancho, y el abdomen sale después a ondas. El agujero se abre al paso del cuerpo, se queda
+//     pegado con babas y luego se cierra. La mitad de las veces lo hace volando: sale de un salto con las alas abiertas, o entra en picado. Dentro solo se ve lo que cae en el agujero; por el lado por el que sale, pasa por encima del borde.
 // Todo se calcula mirando a la derecha, como el dibujo, y se refleja al colocarlo (m = 1 derecha, -1 izquierda). Las medidas son
 // píxeles del dibujo entero, respecto al centro del tórax.
 
@@ -63,11 +69,30 @@ interface Leg {
   x: number; y: number;                   // punta de la pata, en el mundo
   sx: number; sy: number; tx: number; ty: number; t: number;   // paso: de dónde a dónde y cuánto lleva (1 = apoyada)
   ox: number; oy: number; ovx: number; ovy: number;            // volando: lo que se aparta de donde cuelga (muelle)
+  ax: number; ay: number; aw: number;     // en un agujero: dónde está agarrada, en el mundo, y s que le quedan al paso
 }
 interface Wing { s: Sprite; r: RotSprite; far: boolean; k: number }
 /** den: dentro del nido, sin verse. out: saliendo. dock: volando hacia su agujero. in: metiéndose */
 type Mode = 'fly' | 'land' | 'ground' | 'launch' | 'den' | 'out' | 'dock' | 'in';
-const TUNNEL = 58, PEEK = -13;           // px del centro del agujero al sitio donde ya no se ve nada de él, y al de solo asomar la cabeza
+const TUNNEL = 58, PEEK = -11, LIP = 34;  // px del centro del agujero al sitio donde ya no se ve nada de él, al de solo asomar la cabeza y al de estar posado en el borde
+type Act = 'crawl' | 'feel' | 'look' | 'belly' | 'dry';
+/** Un tirón: hasta dónde va (px desde el centro del agujero), en cuánto (s), cuánto se queda ahí (s, de..a) y qué hace mientras */
+type Heave = readonly [k: number, dur: number, rest: readonly [number, number], act: Act];
+const EXIT: Heave[] = [
+  [-32, 0.7, [0, 0.1], 'crawl'], [-21, 0.6, [0.5, 1.1], 'feel'], [PEEK, 0.6, [0.4, 1], 'look'],
+  [-5, 0.5, [0.1, 0.2], 'crawl'], [1, 0.6, [0.12, 0.25], 'crawl'], [13, 0.42, [0.1, 0.25], 'crawl'],                // el tórax: cuesta, cuesta... y pasa
+  [18, 0.45, [0.05, 0.1], 'belly'], [24, 0.5, [0.05, 0.12], 'belly'], [LIP, 0.6, [0.6, 1.2], 'dry']];
+const PEEP: Heave[] = [[-26, 0.45, [0.3, 0.7], 'crawl'], [PEEK, 0.55, [0.3, 0.7], 'look']];
+const ENTER: Heave[] = [
+  [LIP, 0.6, [0.35, 0.7], 'dry'], [22, 0.6, [0.4, 0.8], 'feel'], [11, 0.55, [0.08, 0.15], 'crawl'], [4, 0.6, [0.1, 0.2], 'crawl'], [-8, 0.45, [0.06, 0.12], 'crawl'],
+  [-14, 0.45, [0.05, 0.1], 'belly'], [-21, 0.5, [0.05, 0.1], 'belly'], [-TUNNEL, 1.1, [0, 0], 'crawl']];
+// Volando (NEST_FLY de las veces): asoma la cabeza, mira y sale ya con las alas abiertas; o entra de cabeza, sin posarse
+const EXIT_FLY: Heave[] = [[-24, 0.7, [0.1, 0.3], 'crawl'], [PEEK, 0.6, [0.5, 1.1], 'look']];
+const DIVE = 78;                          // lo deprisa que entra volando, de media (px/s)
+/** Por dónde se sale de un agujero: la dirección que antes llega al aire libre, y a cuántos px */
+interface Door { hole: NestHole; dx: number; dy: number; clear: number }
+/** Un hilo de baba, y de qué punto del cuerpo cuelga (en el abdomen, si es de atrás) */
+type Drool = Strand & { px: number; py: number };
 interface Beetle {
   key: number; home: number; view: Container; touch: Toucher;
   x: number; y: number; vx: number; vy: number; m: number; mode: Mode; t: number;    // t = s en este modo
@@ -80,7 +105,11 @@ interface Beetle {
   bob: number; trio: number;
   pushX: number; pushY: number;           // lo que lo aparta un golpe (se va gastando)
   hurt: number;                           // s que le quedan doliéndose del golpe
-  nest: Nest | null; hole: NestHole | null; k: number; kv: number; goal: number; peeks: number;   // su nido; el agujero, lo salido que va (px desde su centro), a qué velocidad, hasta dónde, y las veces que se asoma
+  nest: Nest | null; of: number;          // su nido, si está puesto, y el tramo del que es
+  far: boolean; spot: number; stops: number;                     // ¿explora?, a dónde va (x), y las veces que se posa antes de volver
+  door: Door | null; k: number; kv: number;                      // el agujero, lo salido que va (px desde su centro) y a qué velocidad
+  heaves: Heave[]; from: number; ht: number; hold: number; act2: Act; fled: boolean; airy: boolean;      // tirones que le quedan, de dónde sale el de ahora, s que lleva y s parado al acabar; airy = esta vez pasa volando
+  grip: number; strands: Drool[];        // cuánto se agarra con las patas al borde (0..1)
   mask: Graphics | null; offX: number; offY: number;
   legs: Leg[]; wings: Wing[]; thorax: RotSprite; abdomen: RotSprite; head: RotSprite;
 }
@@ -98,50 +127,60 @@ export class Beetles {
   private cells = new Set<number>();
   nests: Nests | null = null;
   private settled = new Set<Nest>();
+  /** Lo abierto que está cada agujero (px), a qué velocidad cambia, y s que le quedan tragando */
+  private lips = new Map<NestHole, { s: number; v: number; gulp: number; want: number }>();
+  private doors = new WeakMap<NestHole, Door | 'none'>();
+  private slime = new Slime((x, y) => this.solid(x, y));
   private started = false;
   private age = 0;
 
-  private constructor(private world: World, private seed: number, private tex: Record<string, Texture>) {}
+  private constructor(private world: World, private seed: number, private tex: Record<string, Texture>, private brood: Brood) {
+    brood.touchers = this.touchers;
+    this.container.addChild(brood.container);
+  }
 
   static async create(world: World, seed: number): Promise<Beetles> {
     const tex: Record<string, Texture> = {};
-    for (const p of Object.values(PART)) {
+    await Promise.all(Object.values(PART).map(async (p) => {
       const t = await Assets.load<Texture>(`./assets/critters/choleropteran_${p.tex}.png`);
       t.source.scaleMode = 'nearest';
       tex[p.tex] = t;
-    }
+    }));
     // Lo lento, al cargar: ampliar las piezas y girar las alas (pasan por todos sus ángulos en cuanto echa a volar)
     for (const [k, p] of Object.entries(PART)) if (k !== 'wing') prepare(`beetle:${k}`, tex[p.tex], p.px / p.w, p.py / p.h);
     const w = PART.wing;
     for (let a = -1.4; a < 2; a += (Math.PI * 2) / 96) rotated('beetle:wing', tex.wing, w.px / w.w, w.py / w.h, a);
-    return new Beetles(world, seed, tex);
+    return new Beetles(world, seed, tex, await Brood.create(world, seed));
   }
 
   // ── El mundo ──
   /** Las casas, macizas enteras para ellos: no entran por sus huecos */
   private solid(x: number, y: number) { return isGround(this.world.getTile(x, y)) || this.world.inHouse(x, y); }
 
-  /** Volando, los nidos no estorban: pasan por delante */
-  private wall(x: number, y: number) {
-    if (isGround(this.world.terrainTile(x, y))) return true;
-    if (!this.world.inHouse(x, y)) return false;
-    for (const n of this.nests?.placed ?? []) if (x >= n.im.x && x < n.im.x + n.im.w) return false;
-    return true;
-  }
-
-  /** Suelo debajo de (x, y), como mucho a `max` px (si empieza dentro de roca, sube). Infinity = no hay, o no está cargado.
-   *  bare = sin contar los nidos */
-  private ground(x: number, y: number, max = 400, bare = false): number {
-    const solid = (a: number, b: number) => bare ? this.wall(a, b) : this.solid(a, b);
+  /** Suelo debajo de (x, y), como mucho a `max` px (si empieza dentro de roca, sube). Infinity = no hay, o no está cargado */
+  private ground(x: number, y: number, max = 400): number {
     // (lo que no está cargado cuenta como roca: sin mirarlo, subiría sin fin buscando el aire)
     if (!this.world.isLoaded(x, y)) return Infinity;
     let g = Math.floor(y), i = 0;
-    while (solid(x, g)) { if (++i > 60) return Infinity; g--; }
+    while (this.solid(x, g)) { if (++i > 60) return Infinity; g--; }
     const end = g + max;
-    while (g < end && !solid(x, g)) g += 3;
+    while (g < end && !this.solid(x, g)) g += 3;
     if (g >= end || !this.world.isLoaded(x, g)) return Infinity;
-    for (i = 0; i < 3 && solid(x, g - 1); i++) g--;
+    for (i = 0; i < 3 && this.solid(x, g - 1); i++) g--;
     return g;
+  }
+
+  /** Lo que ocupa en el aire: tórax, cabeza y abdomen [x, y, radio], mirando a la derecha */
+  private bulk(b: { m: number; pitch: number }) {
+    const c = Math.cos(b.pitch), s = Math.sin(b.pitch);
+    return [[0, 0, RADIUS], [19, 0, 7], [-21, 6, 8]].map(([x, y, r]) => [b.m * (x * c - y * s), x * s + y * c, r]);
+  }
+
+  /** ¿Puede ir volando en línea recta de a a b sin tocar nada? */
+  private line(ax: number, ay: number, bx: number, by: number) {
+    const n = Math.ceil(Math.hypot(bx - ax, by - ay) / 8);
+    for (let i = 0; i <= n; i++) { const x = ax + (bx - ax) * i / (n || 1), y = ay + (by - ay) * i / (n || 1); for (const [ox, oy] of [[0, 0], [-15, 0], [15, 0], [0, -13], [0, 15]]) if (this.solid(x + ox, y + oy)) return false; }
+    return true;
   }
 
   /** Altura del agua en la columna x, si la hay cerca de y */
@@ -170,23 +209,36 @@ export class Beetles {
     return new RotSprite(s, `beetle:${name}`, this.tex[p.tex], p.px / p.w, p.py / p.h, name === 'wing' ? 96 : 192).bleeds(BEETLE_BLOOD);
   }
 
+  /** Uno perdido, lejos de su nido. Muy de vez en cuando */
   private spawn(cell: number, viewX: number, viewW: number) {
     const h = (k: number) => hashSeq(this.seed ^ 0x3c0e, cell, k);
     if (h(1) > BEETLE_CHANCE) return;
-    const x = Math.round((cell + 0.1 + h(2) * 0.8) * BEETLE_CELL), s = this.world.surfaceHeight(x), y = s - 70 - h(3) * 60;
-    if (this.world.houseAt(x, 60)) return;
+    const x = Math.round((cell + 0.1 + h(2) * 0.8) * BEETLE_CELL), n = this.nests?.around(x);
+    if (!n || this.list.some((b) => b.of === n.cell)) return;             // (con el nido puesto, ya están los suyos)
     // Nunca aparece a la vista (salvo al empezar la partida): se espera a que ese sitio quede fuera de la pantalla
     if (this.started && x > viewX - 60 && x < viewX + viewW + 60) { this.cells.delete(cell); return; }
-    for (const [dx, dy] of [[-80, 0], [80, 0], [-80, 90], [80, 90]]) if (!this.world.isLoaded(x + dx, y + dy)) { this.cells.delete(cell); return; }
-    for (let k = -30; k <= 30; k += 10) if (this.solid(x + k, y) || this.solid(x, y + k)) return;
-    this.build(cell, x, y, h);
+    const y = this.aloft(x);
+    if (y === 'later') { this.cells.delete(cell); return; }
+    if (y === null) return;
+    const b = this.build(cell, x, y, h);
+    b.of = n.cell; b.home = n.x; b.far = true; b.stops = 2; b.spot = x + rnd(-200, 200);
+  }
+
+  /** Altura libre para aparecer volando en x. null = ahí no se puede; 'later' = aún no está cargado */
+  private aloft(x: number): number | null | 'later' {
+    if (!this.world.knows(x)) return 'later';
+    if (this.world.houseAt(x, 60)) return null;
+    const y = this.world.surfaceHeight(x) - rnd(70, 130);
+    for (const [dx, dy] of [[-80, 0], [80, 0], [-80, 90], [80, 90]]) if (!this.world.isLoaded(x + dx, y + dy)) return 'later';
+    for (let k = -30; k <= 30; k += 10) if (this.solid(x + k, y) || this.solid(x, y + k)) return null;
+    return y;
   }
 
   private build(cell: number, x: number, y: number, h: (k: number) => number): Beetle {
 
     const legs = LEGS.map((def): Leg => {
       const rUp = this.sprite(def.up, def.far), rLo = this.sprite(def.lo, def.far);
-      return { def, up: rUp.sprite, lo: rLo.sprite, rUp, rLo, x, y, sx: x, sy: y, tx: x, ty: y, t: 1, ox: 0, oy: 0, ovx: 0, ovy: 0 };
+      return { def, up: rUp.sprite, lo: rLo.sprite, rUp, rLo, x, y, sx: x, sy: y, tx: x, ty: y, t: 1, ox: 0, oy: 0, ovx: 0, ovy: 0, ax: 0, ay: 0, aw: 0 };
     });
     const wings = [true, false].flatMap((far) => Array.from({ length: GHOSTS }, (_, k): Wing => { const r = this.sprite('wing', far); return { s: r.sprite, r, far, k }; }));
     const thorax = this.sprite('thorax'), abdomen = this.sprite('abdomen'), head = this.sprite('head');
@@ -204,9 +256,9 @@ export class Beetles {
       x, y, vx: 0, vy: 0, m: h(4) < 0.5 ? 1 : -1, mode: 'fly', t: 0, time: h(5) * 100, seed: h(6) * 6.283,
       pitch: -0.3, pv: 0, belly: 0, bv: 0, nod: 0, nv: 0, gx: x, gy: y, think: 0, left: between(BEETLE_FLY_TIME) * h(7), hover: false,
       goV: 0, act: 0, buzz: 0, nextBuzz: 1, wing: 1, beat: h(8) * 6.283, stroke: 1, bob: 0, trio: 0, pushX: 0, pushY: 0, hurt: 0,
-      nest: null, hole: null, k: 0, kv: 0, goal: 0, peeks: 0, mask: null, offX: 0, offY: 0, legs, wings, thorax, abdomen, head,
+      nest: null, of: NaN, far: false, spot: x, stops: 0, door: null, k: 0, kv: 0, heaves: [], from: 0, ht: 0, hold: 0, act2: 'crawl', airy: false, fled: false, grip: 0, strands: [], mask: null, offX: 0, offY: 0, legs, wings, thorax, abdomen, head,
     };
-    this.container.addChild(view);
+    this.container.addChild(view, this.slime.view);          // (las babas, siempre por encima)
     this.list.push(b);
     this.touchers.push(b.touch);
     return b;
@@ -214,10 +266,12 @@ export class Beetles {
 
   /** Los de un nido que acaba de ponerse: empiezan dentro, y van saliendo */
   private settle(n: Nest) {
-    const many = n.holes.length ? Math.min(NEST_BEETLES, n.holes.length + 1) : 0;
-    for (let i = 0; i < many; i++) {
+    const stray = this.list.find((b) => !b.nest && b.of === n.cell);              // (el que andaba perdido era uno de los suyos)
+    if (stray) stray.nest = n;
+    const many = n.holes.length ? Math.min(NEST_BEETLES, 2 + Math.floor(hashSeq(this.seed ^ 0x51e7, n.cell, 1) * (NEST_BEETLES - 1))) : 0;
+    for (let i = stray ? 1 : 0; i < many; i++) {
       const h = (k: number) => hashSeq(this.seed ^ 0x51e7, n.cell * 8 + i, k), b = this.build(NaN, n.x, n.im.y, h);
-      b.nest = n; b.home = n.x;
+      b.nest = n; b.of = n.cell; b.home = n.x; b.far = i === 0 || i === 2 && h(10) < 0.5;           // uno explora seguro, otro ronda seguro
       this.hide(b);
       b.left = 0.5 + i * 3 + h(9) * 3;
     }
@@ -236,11 +290,11 @@ export class Beetles {
     dt = Math.min(dt, 1 / 30);
     const cx = viewX + viewW / 2, cy = viewY + viewH / 2;
     for (let c = Math.floor((viewX - 300) / BEETLE_CELL); c <= Math.floor((viewX + viewW + 300) / BEETLE_CELL); c++) {
-      if (this.cells.has(c) || this.list.reduce((n, b) => n + (b.nest ? 0 : 1), 0) >= BEETLE_MAX) continue;
+      if (this.cells.has(c)) continue;
       this.cells.add(c);
       this.spawn(c, viewX, viewW);
     }
-    if (this.list.length || (this.age += dt) > 3) this.started = true;
+    if (this.list.length || (this.age += dt) > 0.6) this.started = true;
     for (const n of this.nests?.placed ?? []) if (!this.settled.has(n)) { this.settled.add(n); this.settle(n); }
     for (const n of this.settled) if (!this.nests!.has(n)) this.settled.delete(n);
     for (const b of [...this.list]) {
@@ -250,19 +304,22 @@ export class Beetles {
     for (const c of [...this.cells]) {
       if (Math.abs((c + 0.5) * BEETLE_CELL - cx) > viewW * 0.5 + 900 + BEETLE_CELL && !this.list.some((b) => b.key === c)) this.cells.delete(c);
     }
+    for (const l of this.lips.values()) l.want = 0;
     for (const b of this.list) {
       if (b.nest && Math.abs(b.x - cx) > viewW * 0.5 + 500 && b.mode !== 'den') this.hide(b);      // fuera de la vista: a casa sin más
-      if (b.mode === 'den') this.rest(b, dt, p, Math.abs(b.home - cx) < viewW * 0.5 + 350);
+      if (b.mode === 'den') this.rest(b, dt, p, Math.abs(b.home - cx) < viewW * 0.5 + 350, cx, viewW);
       else this.think(b, dt, p);
       // (el que acaba de esconderse no se coloca, y el que empieza a salir, sí: si no, se vería un instante donde estuvo antes)
       if ((b.mode as Mode) !== 'den') this.pose(b);
     }
+    this.brood.update(dt, this.nests?.placed ?? [], cx, viewW, p, (n) => this.about(n), (h) => this.list.some((b) => b.door?.hole === h));
+    this.ooze(dt);
   }
 
   /** Un golpe en (x, y): si hay un coleóptero ahí, retrocede encogiéndose, sin caerse. true = le ha dado */
   hitAt(x: number, y: number, dx: number, dy: number, force: number): boolean {
     for (const b of this.list) {
-      if (b.mode === 'den' || b.hole && b.mode !== 'dock' && b.k < PEEK - 12) continue;
+      if (b.mode === 'den' || this.boring(b) && b.k < PEEK - 12) continue;
       if (Math.hypot(b.x - x, b.y - y) > 20 && Math.hypot(b.x + b.m * 14 - x, b.y - y) > 14) continue;
       // Latigazo: el golpe entra por el tórax, que sale hacia atrás y gira; la cabeza, el abdomen y las patas se quedan donde
       // estaban y llegan tarde. Cada cosa vuelve con su muelle
@@ -275,10 +332,12 @@ export class Beetles {
       if (air) b.vy = this.ground(b.x, b.y, 50) < b.y + 48 ? -30 * q : 55 * q; else { b.bob = -130 * q; b.goV = 0; b.act = HURT + 0.1; }
       b.pv += back * (air ? 14 : 11) * q; b.nv -= back * 15 * q; b.bv -= back * 9 * q;
       for (const L of b.legs) { L.ovx -= back * rnd(200, 330) * q; L.ovy -= rnd(150, 280) * q; }
-      if (b.mode === 'out') { b.pushX = b.pushY = 0; b.goal = -TUNNEL; b.peeks = 0; }           // asomado, se mete corriendo
+      if (this.boring(b)) { b.pushX = b.pushY = 0; if (b.mode === 'out' && b.k < 16) this.flee(b); else if (b.mode === 'out') b.heaves = []; }           // asomado, se mete corriendo
       return true;
     }
-    return false;
+    const cut = this.brood.hitAt(x, y, dx, dy, force);
+    if (cut) this.onBleed?.(cut.x, cut.y, dx, dy);
+    return !!cut;
   }
 
   // ── Qué hace ──
@@ -321,10 +380,10 @@ export class Beetles {
     // Alas
     // (un golpe se las corta un instante; luego baten como locas hasta que se rehace)
     const cut = b.hurt > HURT - 0.09, wild = b.hurt > 0 && !cut;
-    const inside = (b.mode === 'out' || b.mode === 'in') && b.k < 14;
-    const on = cut || inside ? 0 : air || wild || b.buzz > 0 ? 1 : 0;
+    const inside = this.boring(b) && (b.mode === 'in' ? b.k < (b.airy ? 6 : LIP + 8) : b.heaves.length > 0);
+    const on = cut ? 0 : inside ? (b.buzz > 0 ? 1 : 0) : air || wild || b.buzz > 0 ? 1 : 0;
     b.wing += (on - b.wing) * ease(dt, on ? 0.03 : 0.06);
-    b.stroke += ((air && !inside || wild ? 1 : 0) - b.stroke) * ease(dt, 0.05);
+    b.stroke += ((air && !inside || wild && !inside ? 1 : 0) - b.stroke) * ease(dt, 0.05);
     b.beat += dt * 6.283 * BEETLE_WING_HZ * (wild ? 1.35 : 1) * (1 + 0.08 * Math.sin(b.time * 7 + b.seed));
   }
 
@@ -335,20 +394,22 @@ export class Beetles {
     if (b.mode === 'fly') {
       if (near < 34 && b.think < 0.5) { b.gx = b.x + (pdx >= 0 ? 90 : -90); b.gy = b.y - 50; b.think = 1.2; b.hover = false; }
       if (b.think <= 0 || (!b.hover && Math.hypot(b.gx - b.x, b.gy - b.y) < 30)) {
-        if (b.left <= 0 && b.nest && Math.random() < 0.7) { this.dock(b); return; }
-        if (b.left <= 0) {
+        const off = Math.abs(b.x - b.home), back = b.far && b.stops <= 0;
+        if (b.nest && (b.far ? back : b.left <= 0) && off < NEST_NEAR + 140 && (b.far || Math.random() < 0.7)) { this.dock(b); return; }
+        if (b.left <= 0 && !back) {
           for (let i = 0; i < 5; i++) {
             const x = b.x + b.m * rnd(-60, 160), g = this.perch(x, b.y);
-            if (g !== null && Math.abs(x - b.home) < BEETLE_CELL) { this.go(b, 'land'); b.gx = x; b.gy = g; return; }
+            if (g !== null && (b.far || Math.abs(x - b.home) < NEST_NEAR) && this.line(b.x, b.y, x, g - STAND - 22)) { this.go(b, 'land'); b.gx = x; b.gy = g; return; }
           }
         }
         b.hover = !b.hover && Math.random() < 0.22;
         b.think = b.hover ? rnd(0.8, 1.8) : rnd(2.5, 5);
         if (!b.hover) {
-          // Casi siempre sigue hacia donde iba; si se ha alejado mucho de su sitio, vuelve
-          const away = b.x - b.home, dir = Math.abs(away) > BEETLE_CELL * 0.45 ? -Math.sign(away) : Math.random() < 0.8 ? b.m : -b.m;
-          b.gx = b.x + dir * rnd(140, 360);
-          const g = Math.min(this.ground(b.gx, b.y - 60, 400, true), this.water(b.gx, b.y));
+          // Casi siempre sigue hacia donde iba. El que explora va a su sitio, y luego a casa; el que ronda no se aleja
+          const away = b.x - b.home, to = back ? b.home : b.far ? b.spot : b.x;
+          const dir = Math.abs(to - b.x) > 130 ? Math.sign(to - b.x) : !b.far && Math.abs(away) > NEST_NEAR * 0.6 ? -Math.sign(away) : Math.random() < 0.8 ? b.m : -b.m;
+          b.gx = b.x + dir * (b.far ? rnd(140, 360) : rnd(90, 200));
+          const g = Math.min(this.ground(b.gx, b.y - 60), this.water(b.gx, b.y));
           b.gy = (isFinite(g) ? g : b.y + 90) - between(BEETLE_ALTITUDE);
         }
       }
@@ -360,7 +421,7 @@ export class Beetles {
       const h = b.gy - STAND - b.y;
       dy = over ? h : h - 22;
       top = clamp(Math.hypot(dx, dy) * 1.5, 26, speed);
-      if (over && h <= 1) {
+      if (over && h <= 3) {
         this.go(b, 'ground');
         b.left = between(BEETLE_GROUND_TIME); b.act = rnd(0.25, 0.6); b.goV = 0; b.buzz = 0.18; b.nextBuzz = rnd(0.3, 1);
         b.bob = b.vy; b.vx = b.vy = 0;
@@ -374,19 +435,19 @@ export class Beetles {
       const far = Math.hypot(dx, dy);
       top = clamp(far * 1.5, 22, speed);
       if (far < 9 && Math.hypot(b.vx, b.vy) < 45) { this.enter(b); return; }
-      if (b.t > 14 || near < NEST_SHY * 0.7) { this.go(b, 'fly'); b.hole = null; b.left = 3; }
+      if (b.t > 9 || near < NEST_SHY * 0.7) { this.go(b, 'fly'); b.door = null; b.left = 3; }
     }
     const d = Math.hypot(dx, dy) || 1, still = b.mode === 'fly' && b.hover;
     let wx = still ? 0 : (dx / d) * top, wy = still ? 0 : (dy / d) * top;
     if (b.mode === 'fly') {
       // No se mete en la roca: mira por delante y por debajo
       const s = Math.sign(b.vx) || b.m;
-      for (let k = 16; k <= 64; k += 8) if (this.wall(b.x + s * k, b.y) || this.wall(b.x + s * k, b.y + 12)) {
+      for (let k = 16; k <= 64; k += 8) if (this.solid(b.x + s * k, b.y) || this.solid(b.x + s * k, b.y + 12)) {
         wy = -speed; wx *= (k - 16) / 60;
-        if (this.wall(b.x, b.y - 40)) { b.gx = b.x - s * 120; b.gy = b.y; b.think = 1; }                  // con techo: se da la vuelta
+        if (this.solid(b.x, b.y - 40)) { b.gx = b.x - s * 120; b.gy = b.y; b.think = 1; }                  // con techo: se da la vuelta
         break;
       }
-      if (Math.min(this.ground(b.x, b.y, 50, true), this.water(b.x, b.y)) < b.y + 44) wy = Math.min(wy, -speed * 0.5);
+      if (Math.min(this.ground(b.x, b.y, 50), this.water(b.x, b.y)) < b.y + 44) wy = Math.min(wy, -speed * 0.5);
     }
     // Pesa: acelera, frena y gira poco a poco (algo más vivo si se le echa la roca encima)
     const near2 = b.mode === 'land' || b.mode === 'dock' ? 4 : 2.6, cap = BEETLE_ACCEL, ax = clamp((wx - b.vx) * near2, -cap, cap), ay = clamp((wy - b.vy) * near2, -cap, cap * 0.8);
@@ -396,7 +457,8 @@ export class Beetles {
     if (Math.abs(wx) > 25 && Math.sign(wx) !== b.m && Math.sign(b.vx) !== b.m) { b.m = -b.m; for (const L of b.legs) L.ox = -L.ox; }
     // El cuerpo cuelga de las alas: morro arriba parado, más tumbado cuanto más corre; baja el morro al acelerar y lo sube al frenar
     const fwd = clamp((b.vx * b.m) / speed, -0.6, 1), w = b.time, q = b.seed;
-    const goal = -0.36 + 0.22 * fwd + clamp((ax * b.m) / cap, -1, 1) * 0.12 + BEETLE_WOBBLE * 0.03 * Math.sin(w * 2.3 + q);
+    const level = b.mode === 'land' ? clamp((b.gy - STAND - b.y) / 24, 0, 1) : 1;         // al posarse se pone llano, para no dar con el abdomen
+    const goal = (-0.36 + 0.22 * fwd) * level + clamp((ax * b.m) / cap, -1, 1) * 0.12 + BEETLE_WOBBLE * 0.03 * Math.sin(w * 2.3 + q);
     b.pv += ((goal - b.pitch) * (b.hurt > 0 ? 95 : 45) - b.pv * (b.hurt > 0 ? 11 : 13)) * dt;
     b.pitch += b.pv * dt;
   }
@@ -404,18 +466,21 @@ export class Beetles {
   /** Mueve el cuerpo en el aire; si toca roca, sale de ella */
   private move(b: Beetle, dt: number) {
     b.x += b.vx * dt; b.y += b.vy * dt;
-    if (b.mode === 'land' || b.mode === 'dock') return;
-    let nx = 0, ny = 0;
-    for (let k = 0; k < 12; k++) {
-      const a = k * 0.5236, cx = Math.cos(a), cy = Math.sin(a);
-      if (this.wall(b.x + cx * RADIUS, b.y + cy * RADIUS)) { nx -= cx; ny -= cy; }
+    if (this.solid(b.x, b.y)) { b.y -= 4; return; }            // (no debería: si le han puesto algo encima, sale hacia arriba)
+    // Un par de empujones por fotograma: lo justo para no hundirse
+    for (let i = 0; i < 3; i++) {
+      let nx = 0, ny = 0;
+      for (const [ox, oy, r] of this.bulk(b)) for (let k = 0; k < 12; k++) {
+        const cx = Math.cos(k * 0.5236), cy = Math.sin(k * 0.5236);
+        if (this.solid(b.x + ox + cx * r, b.y + oy + cy * r)) { nx -= cx; ny -= cy; }
+      }
+      const l = Math.hypot(nx, ny);
+      if (l < 0.01) return;
+      nx /= l; ny /= l;
+      b.x += nx * 1.2; b.y += ny * 1.2;
+      const vn = b.vx * nx + b.vy * ny;
+      if (vn < 0) { b.vx -= vn * nx; b.vy -= vn * ny; }
     }
-    const l = Math.hypot(nx, ny);
-    if (l < 0.01) { if (this.wall(b.x, b.y)) b.y -= 4; return; }
-    nx /= l; ny /= l;
-    b.x += nx * 1.5; b.y += ny * 1.5;
-    const vn = b.vx * nx + b.vy * ny;
-    if (vn < 0) { b.vx -= vn * nx; b.vy -= vn * ny; }
   }
 
   // ── El nido ──
@@ -423,89 +488,194 @@ export class Beetles {
   private hide(b: Beetle) {
     this.go(b, 'den');
     b.view.visible = false; b.left = between(NEST_REST); b.vx = b.vy = 0; b.pushX = b.pushY = 0;
-    b.x = b.home; b.y = b.nest!.im.y; b.hole = null; this.unmask(b);
+    b.x = b.home; b.y = b.nest!.im.y; b.door = null; for (const s of b.strands) s.on = false; this.unmask(b);
     b.touch.vx = b.touch.vy = 0; b.touch.y = -1e7; for (const p of b.touch.parts) p.y = -1e7;
   }
 
+  /** ¿Está pasando por un agujero? */
+  private boring(b: Beetle) { return b.mode === 'out' || b.mode === 'in'; }
+
+  /** Por dónde se sale de ese agujero: se prueban direcciones hacia arriba y a los lados, y gana la que antes llega al aire */
+  private way(h: NestHole): Door | null {
+    const was = this.doors.get(h);
+    if (was) return was === 'none' ? null : was;
+    if (![-150, 150].every((d) => this.world.isLoaded(h.x + d, h.y - 150) && this.world.isLoaded(h.x + d, h.y + 60))) return null;
+    let best: Door | null = null;
+    for (const side of [Math.sign(h.dx), -Math.sign(h.dx)]) for (let a = -0.1; a < 1.15; a += 0.12) {
+      const dx = side * Math.cos(a), dy = -Math.sin(a), body = this.bulk({ m: side, pitch: -a });
+      let last = 0;                                            // lo más lejos que aún toca algo
+      for (let k = 0; k <= 190; k += 6) if (body.some(([x, y, r]) => [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].some(([u, v]) => this.solid(h.x + dx * k + x + u, h.y + dy * k + y + v)))) last = k;
+      if (last < 150 && (!best || last + 8 < best.clear - 8)) best = { hole: h, dx, dy, clear: Math.max(LIP + 26, last + 8) };
+    }
+    this.doors.set(h, best ?? 'none');
+    return best;
+  }
+
+  /** Los adultos de ese nido que están fuera */
+  private about(n: Nest) { return this.list.filter((b) => b.nest === n && b.mode !== 'den').length; }
+
   /** Un agujero libre de su nido, sin el personaje delante */
-  private door(b: Beetle, p: BodyState | null): NestHole | null {
-    const free = b.nest!.holes.filter((h) => !this.list.some((o) => o !== b && o.hole === h) && !(p && Math.hypot(h.x - p.x, h.y - p.y + 35) < NEST_SHY));
+  private pick(b: Beetle, p: BodyState | null): Door | null {
+    const free = b.nest!.holes.filter((h) => !this.list.some((o) => o !== b && o.door?.hole === h) && !this.brood.uses(h) && !(p && Math.hypot(h.x - p.x, h.y - p.y + 35) < NEST_SHY)).map((h) => this.way(h)).filter((d) => d !== null);
     return free.length ? free[Math.floor(Math.random() * free.length)] : null;
   }
 
-  private rest(b: Beetle, dt: number, p: BodyState, seen: boolean) {
-    if (!seen || (b.left -= dt) > 0) return;
-    const h = this.door(b, p);
-    if (!h) { b.left = 1.5; return; }
+  private rest(b: Beetle, dt: number, p: BodyState, seen: boolean, cx: number, viewW: number) {
+    if ((b.left -= dt) > 0) return;
+    if (this.about(b.nest!) + this.brood.outside(b.nest!) >= NEST_OUT) { b.left = 1.5; return; }           // bastantes hay ya fuera
+    if (!seen) {
+      // Con el nido lejos de la vista, el que explora puede estar ya por aquí: entra volando desde fuera de la pantalla
+      if (!b.far) return;
+      const side = Math.sign(b.home - cx), x = cx + (Math.random() < 0.7 ? side : -side) * (viewW * 0.5 + rnd(110, 260)), y = Math.abs(x - b.home) < NEST_FAR ? this.aloft(x) : null;
+      if (typeof y !== 'number') { b.left = rnd(3, 6); return; }
+      this.go(b, 'fly');
+      b.x = b.gx = x; b.y = b.gy = y; b.m = Math.sign(cx - x); b.vx = b.m * 50; b.vy = 0; b.pitch = -0.3; b.pv = 0; b.wing = b.stroke = 1; b.hover = false;
+      b.stops = Math.floor(rnd(1, 3)); b.spot = clamp(cx + rnd(-200, 200), b.home - NEST_FAR, b.home + NEST_FAR); b.left = rnd(3, 7);
+      b.view.visible = true;
+      return;
+    }
+    const d = this.pick(b, p);
+    if (!d) { b.left = 1.5; return; }
     this.go(b, 'out');
-    b.hole = h; b.m = Math.sign(h.dx); b.k = -TUNNEL; b.kv = 0; b.goal = PEEK; b.act = rnd(0.7, 1.6); b.peeks = Math.random() < 0.4 ? 1 : 0; b.offX = b.offY = 0;
-    b.x = h.x + h.dx * b.k; b.y = h.y + h.dy * b.k;
-    b.pitch = Math.atan2(h.dy, Math.abs(h.dx)); b.pv = b.belly = b.bv = b.nod = b.nv = 0; b.wing = b.stroke = 0;
-    for (const L of b.legs) { L.t = 1; L.ox = L.oy = L.ovx = L.ovy = 0; }
-    this.cover(b, h, h.dx, h.dy);
+    b.door = d; b.m = Math.sign(d.dx); b.k = -TUNNEL; b.kv = 0; b.offX = b.offY = 0; b.fled = false; b.grip = 1; b.airy = Math.random() < NEST_FLY;
+    const script = b.airy ? [...EXIT_FLY] : [...EXIT]; if (Math.random() < 0.3) script.splice(b.airy ? 2 : 3, 0, ...PEEP);
+    this.heave(b, this.fit(d.hole, script));
+    b.x = d.hole.x + d.dx * b.k; b.y = d.hole.y + d.dy * b.k;
+    b.pitch = Math.atan2(d.dy, Math.abs(d.dx)); b.pv = b.belly = b.bv = b.nod = b.nv = 0; b.wing = b.stroke = 0; b.buzz = 0;
+    for (const L of b.legs) { L.t = 1; L.ox = L.oy = L.ovx = L.ovy = 0; L.aw = -1; }
+    this.cover(b, d);
     b.view.visible = true;
+    if (b.far) { b.stops = Math.floor(rnd(2, 5)); b.spot = b.home + (Math.random() < 0.5 ? -1 : 1) * rnd(0.35, 0.9) * NEST_FAR; }
   }
 
+  /** A casa: si desde aquí no se llega en línea recta a la boca del agujero, primero se pone por encima */
   private dock(b: Beetle) {
-    const h = this.door(b, null);
-    if (!h) { b.left = 3; b.think = 0; return; }
-    this.go(b, 'dock');
-    b.hole = h; b.hover = false; b.gx = h.x + h.dx * 56; b.gy = h.y + h.dy * 56;
+    const d = this.pick(b, null);
+    if (!d) { b.left = 3; b.think = 2; b.gx = b.x; b.hover = true; return; }
+    const x = d.hole.x + d.dx * d.clear, y = d.hole.y + d.dy * d.clear;
+    if (this.line(b.x, b.y, x, y)) { this.go(b, 'dock'); b.door = d; b.hover = false; b.gx = x; b.gy = y; return; }
+    b.hover = false; b.think = rnd(1.2, 2);
+    b.gx = x + Math.sign(d.dx) * rnd(0, 60); b.gy = y - rnd(40, 100);
   }
 
   /** De cabeza al agujero */
   private enter(b: Beetle) {
-    const h = b.hole!;
+    const d = b.door!;
     this.go(b, 'in');
-    b.k = 56; b.kv = 0; b.goal = -TUNNEL; b.act = 0; b.offX = b.x - b.gx; b.offY = b.y - b.gy;
-    const m = -Math.sign(h.dx); if (m !== b.m) { b.m = m; for (const L of b.legs) L.ox = -L.ox; }
-    this.cover(b, h, h.dx, h.dy);
+    b.k = d.clear; b.kv = 0; b.act = 0; b.offX = b.x - b.gx; b.offY = b.y - b.gy; b.grip = 0;
+    const [[k, , rest, act], ...more] = this.fit(d.hole, ENTER);
+    b.airy = Math.random() < NEST_FLY;
+    if (b.airy) this.heave(b, [[-TUNNEL, (d.clear + TUNNEL) / DIVE, [0, 0], 'crawl']]);
+    else this.heave(b, [[Math.min(k, d.clear), 0.5 + Math.max(0, d.clear - k) / 60, rest, act], ...more]);
+    const m = -Math.sign(d.dx); if (m !== b.m) { b.m = m; for (const L of b.legs) L.ox = -L.ox; }
+    for (const L of b.legs) L.aw = -1;
+    this.cover(b, d);
   }
+
+  /** En un agujero más ancho, los mismos tirones, algo más afuera */
+  private fit(h: NestHole, list: Heave[]) { const off = Math.max(0, h.r - 11) * 0.9; return list.map(([k, dur, rest, act]): Heave => [k > -TUNNEL ? k + off : k, dur, rest, act]); }
+  /** El borde del agujero en esa dirección */
+  private rim(h: NestHole, dx: number, dy: number) {
+    let l = 4;
+    for (; l < 40; l++) { const x = Math.floor(h.x + dx * l), y = Math.floor(h.y + dy * l); let hit = false; for (let i = 0; i < h.rows.length; i += 3) if (h.rows[i] === y && x >= h.rows[i + 1] && x < h.rows[i + 2]) { hit = true; break; } if (!hit) break; }
+    return { x: h.x + dx * l, y: h.y + dy * l };
+  }
+  private heave(b: Beetle, list: Heave[]) { b.heaves = list; b.from = b.k; b.ht = 0; b.hold = between(list[0][2]); b.act2 = list[0][3]; }
+  private flee(b: Beetle) { if (!b.fled) { b.fled = true; this.heave(b, [[-TUNNEL, 0.5, [0, 0], 'crawl']]); } }
 
   /** Se ve lo que cae en el agujero, y lo que pasa de él hacia fuera */
-  private cover(b: Beetle, h: NestHole, dx: number, dy: number) {
+  private cover(b: Beetle, d: Door) {
     this.unmask(b);
-    const g = b.mask = new Graphics(), F = 130, ox = h.x + dx * h.r * 0.35, oy = h.y + dy * h.r * 0.35;
-    for (let i = 0; i < h.rows.length; i += 3) g.rect(h.rows[i + 1], h.rows[i], h.rows[i + 2] - h.rows[i + 1], 1);
-    g.poly([ox - dy * F, oy + dx * F, ox + dy * F, oy - dx * F, ox + dy * F + dx * F, oy - dx * F + dy * F, ox - dy * F + dx * F, oy + dx * F + dy * F]);
-    g.fill(0xffffff);
-    b.view.addChild(g); b.view.mask = g;
+    b.view.addChild(b.mask = funnel(d)); b.view.mask = b.mask;
   }
-  private unmask(b: Beetle) { if (!b.mask) return; b.view.mask = null; b.mask.destroy(); b.mask = null; b.view.tint = 0xffffff; }
+  private unmask(b: Beetle) { if (!b.mask) return; b.view.mask = null; b.mask.destroy(); b.mask = null; shade(this.pieces(b), null); }
+  private pieces(b: Beetle) { return [b.thorax, b.abdomen, b.head, ...b.legs.flatMap((L) => [L.rUp, L.rLo]), ...b.wings.map((W) => W.r)]; }
 
-  /** Por el agujero: asoma la cabeza, mira, y sale a empujones hasta que puede abrir las alas. O entra */
+  /** Por el agujero, a tirones suaves (EXIT, ENTER). Al acabar de salir, abre las alas y se va volando */
   private tunnel(b: Beetle, dt: number, p: BodyState) {
-    const h = b.hole!, out = b.mode === 'out', shy = out && b.k < 12 && Math.hypot(h.x - p.x, h.y - p.y + 35) < NEST_SHY;
-    if (shy && b.goal > -TUNNEL) { b.goal = -TUNNEL; b.peeks = 0; }
-    const left = b.goal - b.k, flee = out && b.goal === -TUNNEL;
-    // A empujones: cada uno arranca con fuerza y se agota
-    const push = out && !flee ? (b.k > 12 ? 150 : 46 + 34 * Math.sin(b.time * 13)) : flee ? 190 : 95;
-    b.kv += (clamp(left * 9, -push, push) - b.kv) * ease(dt, 0.07);
-    b.k += b.kv * dt;
-    if (out && Math.abs(left) < 2) {
-      if (flee) { this.hide(b); return; }
-      b.act -= dt;
-      if ((b.nextBuzz -= dt) < 0) { b.nv += rnd(-5, 5); b.nextBuzz = rnd(0.2, 0.6); }          // mueve la cabeza, mirando
-      if (b.act <= 0) {
-        if (b.goal === PEEK && b.peeks > 0) { b.peeks--; b.goal = -34; b.act = rnd(0.3, 0.9); }
-        else if (b.goal === -34) { b.goal = PEEK; b.act = rnd(0.4, 0.9); }
-        else if (b.goal === PEEK) { b.goal = 13; b.act = rnd(0.12, 0.35); }
-        else b.goal = 200;
-      }
-    }
-    b.offX *= Math.exp(-dt / 0.12); b.offY *= Math.exp(-dt / 0.12);
-    b.x = h.x + h.dx * b.k + b.offX; b.y = h.y + h.dy * b.k + b.offY; b.vx = h.dx * b.kv; b.vy = h.dy * b.kv;
+    const d = b.door!, h = d.hole, out = b.mode === 'out';
+    if (out && !b.fled && Math.hypot(h.x - p.x, h.y - p.y + 35) < NEST_SHY) { if (b.k < 12 && b.heaves.length) this.flee(b); else if (b.act2 === 'dry') b.heaves = []; }
+    const was = b.k, now = b.heaves[0];
+    if (now) {
+      b.ht += dt;
+      const u = clamp(b.ht / now[1], 0, 1);
+      b.k = b.from + (now[0] - b.from) * u * u * u * (u * (u * 6 - 15) + 10);
+      if (b.ht > now[1] + b.hold) { b.heaves.shift(); if (b.heaves.length) this.heave(b, b.heaves); }
+      b.kv = (b.k - was) / dt;
+    } else if (out && !b.fled) { b.kv = Math.min(150, b.kv + 300 * dt); b.k += b.kv * dt; }
+    if ((!out || b.fled) && (!b.heaves.length || b.k < -TUNNEL + 1 && b.ht > 0.3)) { const l = this.lips.get(h); if (l && !b.fled) l.gulp = 0.9; this.hide(b); return; }
+    b.offX *= Math.exp(-dt / 0.2); b.offY *= Math.exp(-dt / 0.2);
+    b.x = h.x + d.dx * b.k + b.offX; b.y = h.y + d.dy * b.k + b.offY; b.vx = d.dx * b.kv; b.vy = d.dy * b.kv;
     // El cuerpo va con el túnel; entrando, morro abajo
-    const tilt = Math.atan2(h.dy, Math.abs(h.dx)) * (out ? 1 : -1);
-    b.pv += ((tilt - b.pitch) * 160 - b.pv * 20) * dt; b.pitch += b.pv * dt;
-    // Dentro no hay luz: se aclara al salir, a escalones
-    const lit = [0x40383a, 0x6b6163, 0x9a9092, 0xcac4c5, 0xffffff][clamp(Math.floor((b.k + 36) / 11), 0, 4)];
-    if (b.view.tint !== lit) b.view.tint = lit;
-    if (!out && b.k < -TUNNEL + 3) { this.hide(b); return; }
-    if (out && b.k > TUNNEL) {
-      this.go(b, 'fly'); this.unmask(b); b.hole = null;
+    const tilt = Math.atan2(d.dy, Math.abs(d.dx)) * (out ? 1 : -1), flying = !b.heaves.length || !out && b.k > LIP + 10;
+    b.pv += (((flying && !out ? tilt * 0.4 : tilt) - b.pitch) * 90 - b.pv * 19) * dt; b.pitch += b.pv * dt;
+    const loose = b.airy && !out ? b.k > 6 : flying;           // sin tocar la carne: las patas van colgando
+    b.grip += ((loose ? 0 : 1) - b.grip) * ease(dt, 0.1);
+    if (b.airy && loose && !out) for (const L of b.legs) L.aw = -1;
+    // La cabeza mira; el abdomen se arrastra a ondas y, posado, bombea
+    const w = b.time, q = b.seed, a = b.act2, still = now && b.ht > now[1] * 0.8;
+    b.nv += 320 * dt * (a === 'look' ? 0.3 * Math.sin(w * 2.1 + q) * Math.sin(w * 0.9 + q * 2) : a === 'feel' ? 0.14 * Math.sin(w * 3.1 + q) : 0);
+    b.bv += 190 * dt * (0.16 + (a === 'belly' ? 0.24 * Math.sin(w * 5.2) : a === 'dry' ? 0.1 * Math.sin(w * 7) - 0.04 : 0.05 * Math.sin(w * 3)));
+    b.buzz -= dt;
+    if (a === 'dry' && still && out && (b.nextBuzz -= dt) <= 0) { b.buzz = rnd(0.12, 0.3); b.nextBuzz = b.buzz + rnd(0.2, 0.5); }           // se sacude las alas
+    // El borde se abre con lo ancho que es lo que pasa por él: la cabeza, el tórax y el abdomen
+    const at = (h.r * 0.5 - b.k) * (out ? 1 : -1), bell = (c: number, s: number) => Math.exp(-(((at - c) / s) ** 2));
+    let l = this.lips.get(h); if (!l) this.lips.set(h, l = { s: 0, v: 0, gulp: 0, want: 0 });
+    l.want = Math.min(1, 0.55 * bell(17, 9) + bell(0, 10) + 0.85 * bell(-22, 11));
+    if (out && !b.fled && b.heaves.length > (b.airy ? 1 : 7)) l.want = 0.3 + 0.25 * Math.sin(b.t * 4.2);           // antes de asomar, algo empuja desde dentro
+    // Babas: se pegan a lo que cruza el borde
+    if (b.strands.length < 5 && !b.fled && (b.heaves.length || b.airy)) for (const [i, [px, py]] of [[8, -5], [-2, 7], [-16, -7], [-22, 7], [-30, 1]].entries()) {
+      if (b.strands.some((s) => s.px === px)) continue;
+      const v = this.spotOn(b, px, py), s = (v.x - h.x) * d.dx + (v.y - h.y) * d.dy, up = i % 2 ? 0.9 : -0.9, c = Math.cos(up), n = Math.sin(up);
+      if (out ? s < h.r * 0.75 || s > h.r * 1.5 : s > h.r * 0.9 || s < 0) continue;
+      const at = this.rim(h, d.dx * c - d.dy * n, d.dy * c + d.dx * n);
+      b.strands.push({ ...strand(at.x, at.y, v.x, v.y, rnd(22, 46), d), px, py });
+    }
+    if (out && b.k > d.clear) {
+      this.go(b, 'fly'); this.unmask(b); b.door = null;
       b.gx = b.x + b.m * rnd(110, 220); b.gy = b.y - rnd(30, 90); b.think = 2.5; b.hover = false; b.left = between(BEETLE_FLY_TIME);
     }
+  }
+
+  /** Un punto del abdomen (o del tórax, si es de delante), en el mundo */
+  private spotOn(b: Beetle, px: number, py: number) {
+    const a = b.pitch + (px < -10 ? b.belly : 0), c = Math.cos(a), s = Math.sin(a);
+    return { x: b.x + b.m * (px * c - py * s), y: b.y + px * s + py * c };
+  }
+
+  /** En un agujero, cada pata se agarra a la carne y ahí se queda mientras pasa el cuerpo; cuando ya no llega, da un paso. Tanteando, las
+   *  de delante se adelantan y van tocando el borde */
+  private hold(b: Beetle, L: Leg, i: number) {
+    const d = L.def, front = d.home > 10, kick = b.act2 === 'belly' && d.home < -10, w = b.time;
+    const feel = front && b.act2 === 'feel' ? 1 : 0, s = w * 5 + (d.far ? 2.4 : 0);
+    const to = this.spotOn(b, d.home * 0.9 + (front ? 6 : 0) + feel * (4 + 3 * Math.sin(s)) + (kick ? 3 * Math.sin(w * 8 + i) : 0), 15 - feel * (4 - 4 * Math.cos(s)));
+    const off = (L.ax - to.x) * b.m * Math.cos(b.pitch) + (L.ay - to.y) * Math.sin(b.pitch), gap = Math.hypot(L.ax - to.x, L.ay - to.y);
+    if (L.aw < 0) { L.ax = to.x; L.ay = to.y; L.aw = 0; }
+    else if (feel || kick || L.aw > 0) { const e = feel || kick ? 0.12 : 0.3; L.ax += (to.x - L.ax) * e; L.ay += (to.y - L.ay) * e; L.aw = Math.max(0, L.aw - 1 / 60); }
+    else if ((Math.abs(off) > 7 || gap > 11) && !b.legs.some((o) => o !== L && o.def.trio !== d.trio && o.aw > 0)) L.aw = 0.16;
+    L.x += (L.ax - L.x) * b.grip; L.y += (L.ay - L.y) * b.grip;
+  }
+
+  /** Los agujeros se abren y se cierran despacio, y las babas se estiran, se rompen y gotean */
+  private ooze(dt: number) {
+    const lips: number[][] = [], byHole = new Map(this.list.filter((b) => b.mask).map((b) => [b.door!.hole, b]));
+    for (const [h, l] of this.lips) {
+      l.gulp = Math.max(0, l.gulp - dt);
+      const goal = l.want || (l.gulp > 0 ? -0.6 * Math.sin(Math.PI * l.gulp / 0.9) : 0);
+      l.v += ((goal - l.s) * 70 - l.v * 15) * dt; l.s += l.v * dt;
+      if (goal === 0 && Math.abs(l.s) < 0.02 && Math.abs(l.v) < 0.05) { this.lips.delete(h); continue; }
+      lips.push([h.x, h.y, h.r, l.s * NEST_LIP]);
+      byHole.get(h)?.mask!.scale.set(1 + Math.max(0, l.s) * NEST_LIP / h.r);
+    }
+    if (this.nests) this.nests.lips = [...lips, ...this.brood.lips];
+    for (const b of this.list) {
+      for (const s of b.strands) {
+        if (b.mode !== 'den') { const e = this.spotOn(b, s.px, s.py); s.bx = e.x; s.by = e.y; }
+        if (b.mode === 'fly' || b.mode === 'in' && b.k < -16) s.on = false;
+      }
+      if (!this.boring(b)) b.strands = b.strands.filter((s) => !dry(s));
+    }
+    this.slime.update(dt, this.list.flatMap((b) => b.strands));
   }
 
   /** En el suelo: arreones y paradas, aleteos quieto; y el salto para echar a volar */
@@ -517,6 +687,7 @@ export class Beetles {
       if (b.t > 0.05) b.buzz = 0.1;
       if (b.t > 0.15) {
         this.go(b, 'fly');
+        if (b.far && --b.stops > 0) b.spot = clamp(b.x + b.m * rnd(120, 380), b.home - NEST_FAR, b.home + NEST_FAR);
         b.vx = b.m * 45; b.vy = -115;
         b.gx = b.x + b.m * rnd(120, 240); b.gy = b.y - rnd(60, 110); b.think = 2; b.hover = false; b.left = between(BEETLE_FLY_TIME);
         for (const L of b.legs) { L.t = 1; L.ox = L.oy = 0; L.ovx = 0; L.ovy = 60; }
@@ -597,7 +768,7 @@ export class Beetles {
 
   // ── Dibujo ──
   private pose(b: Beetle) {
-    const m = b.m, hole = b.mode === 'out' || b.mode === 'in', air = hole || b.mode === 'fly' || b.mode === 'land' || b.mode === 'dock', w = b.time, q = b.seed;
+    const m = b.m, hole = this.boring(b), air = hole || b.mode === 'fly' || b.mode === 'land' || b.mode === 'dock', w = b.time, q = b.seed;
     // En el aire flota un poco (solo el dibujo): un vaivén lento
     const sway = air && !hole ? BEETLE_WOBBLE * b.wing : 0;
     const X = b.x, Y = b.y + sway * 1.6 * Math.sin(w * 3.1 + q);
@@ -623,9 +794,10 @@ export class Beetles {
         const hang = turn(d.air, b.pitch * 0.7 + (d.belly ? b.belly : 0));
         const fx = hang.x + L.ox, fy = hang.y + L.oy;
         L.x = X + m * (fx + (d.home - fx) * reach); L.y = Y + fy + (STAND + 1 - fy) * reach;
+        if (hole) this.hold(b, L, i);
         L.tx = L.x; L.ty = L.y;
       }
-      const foot = this.above(L, hip, m * (L.x - rx), L.y - ry, rx, ry, m, air && b.mode !== 'land');
+      const foot = this.above(L, hip, m * (L.x - rx), L.y - ry, rx, ry, m, hole);
       this.bend(L, hip, foot.x, foot.y, put);
       const part = b.touch.parts[i + 1];
       part.x = L.x; part.y = L.y - 2;
@@ -642,16 +814,17 @@ export class Beetles {
       W.s.visible = W.s.alpha > 0.06;
       if (W.s.visible) put(W.r, root.x + (W.far ? 1 : 0), root.y, b.pitch + ang);
     }
+    if (b.mask) shade(this.pieces(b), b.door);
     b.touch.x = b.touch.parts[0].x = b.x; b.touch.y = b.touch.parts[0].y = b.y; b.touch.vx = b.vx; b.touch.vy = b.vy;
   }
 
-  /** El pie, sacado de la roca si ha caído dentro: se sube hasta que asoma (la pata se dobla más). Volando, solo de la del terreno */
-  private above(L: Leg, hip: { x: number; y: number }, fx: number, fy: number, rx: number, ry: number, m: number, bare: boolean) {
+  /** El pie, sacado de la roca si ha caído dentro: se sube hasta que asoma (la pata se dobla más). free = da igual (por un agujero) */
+  private above(L: Leg, hip: { x: number; y: number }, fx: number, fy: number, rx: number, ry: number, m: number, free: boolean) {
     const d = L.def, long = Math.hypot(d.b1.x, d.b1.y) + Math.hypot(d.b2.x, d.b2.y) - 0.1;
     for (let k = 0; ; k++) {
       // Donde acaba de verdad: si está más lejos de lo que da la pata, se queda corta
       const dx = fx - hip.x, dy = fy - k - hip.y, s = Math.min(1, long / (Math.hypot(dx, dy) || 1)), x = hip.x + dx * s, y = hip.y + dy * s;
-      if (k >= 30 || !(bare ? this.wall(rx + m * x, ry + y - 1.5) : this.solid(rx + m * x, ry + y - 1.5))) return { x, y };
+      if (free || k >= 30 || !this.solid(rx + m * x, ry + y - 1.5)) return { x, y };
     }
   }
 

@@ -29,6 +29,7 @@ import { Tank } from './tank';
 //
 // Tumbado (ragdoll) la caja no existe: manda el cuerpo. Al levantarse se busca el sitio libre más cercano a donde ha quedado.
 const SURGE = 0.16;                    // s que tarda una pierna pesada en dar un empujón
+const LOST = 3;                        // tumbado: s sin encontrar sitio donde ponerse antes de salir a gatas (de sobra para no estar cayendo)
 export class Player implements BodyState {
   /** Pies: centro abajo de la caja, en píxeles enteros. La caja ocupa las columnas x-7..x+6 y las filas y-height..y-1 */
   x: number;
@@ -608,7 +609,7 @@ export class Player implements BodyState {
     if (was > RAGDOLL_GETUP && this.knockT <= RAGDOLL_GETUP) {
       if (this.body && !this.body.calm && this.downT < RAGDOLL_MAX) { this.knockT = RAGDOLL_GETUP + 0.15; return; }   // aún rueda
       // Sin sitio donde ponerse (aún en el aire): sigue cayendo
-      if (this.body && !this.settle(this.body.x, this.body.y) && this.downT < RAGDOLL_MAX * 3) { this.knockT = RAGDOLL_GETUP + 0.15; return; }
+      if (this.body && !this.settle(this.body.x, this.body.y) && !(this.downT > LOST && this.crawlOut(this.body.x, this.body.y)) && this.downT < RAGDOLL_MAX * 1.5) { this.knockT = RAGDOLL_GETUP + 0.15; return; }
       this.body = null;
       this.onGround = true;
     }
@@ -622,13 +623,13 @@ export class Player implements BodyState {
   private rush(dt: number) {
     const b = this.body;
     if (b) {
-      let near = false;
-      for (let d = 0; d <= 24 && !near; d += 2) near = this.solid(b.x, b.y + d) || this.platform(b.x, b.y + d);
+      let near = b.calm;
+      for (let d = -4; d <= 24 && !near; d++) near = this.solid(b.x, b.y + d) || this.platform(b.x, b.y + d);
       if (!near) return false;
       this.scrWait -= dt;
     }
     if (!this.asks() || this.scrWait > 0) return false;
-    if (b && !this.settle(b.x, b.y)) return false;
+    if (b && !this.settle(b.x, b.y) && !this.crawlOut(b.x, b.y)) return false;
     if (b) { this.offX = b.x - this.x; this.offY = 0; while (this.height > PLAYER_CROUCH_FULL) this.height--; this.crouch = 1; this.vx = this.bvx; this.vy = 0; }
     this.body = null; this.onGround = true; this.knockT = 0; this.scrT = 1e-4; this.impact = this.airT = this.recover = this.reelT = 0; this.jumped = false;
     return true;
@@ -654,11 +655,42 @@ export class Player implements BodyState {
       }
     }
     if (best === Infinity) return false;
-    this.x = sx; this.y = sy; this.height = sh;
+    this.stand(sx, sy, sh);
+    return true;
+  }
+
+  /** Se pone ahí, tan estirado como quepa */
+  private stand(x: number, y: number, h: number) {
+    this.x = x; this.y = y; this.height = h;
     while (this.height < PLAYER_HEIGHT && !this.collides(this.x, this.y, this.height + 1)) this.height++;
     this.crouch = Math.min(1, (PLAYER_HEIGHT - this.height) / (PLAYER_HEIGHT - PLAYER_CROUCH_FULL));
     this.remX = this.remY = 0;
-    return true;
+  }
+
+
+  /**
+   * En un rincón desde el que no se ve ningún sitio bueno: el más cercano al que se llega sin atravesar nada, aunque haya que
+   * rodear una esquina o quedarse más encogido
+   */
+  private crawlOut(bx: number, by: number): boolean {
+    const S = 2, R = 60, W = R * 2 + 1, seen = new Uint8Array(W * W), q: number[] = [];
+    const add = (i: number, j: number) => {
+      if (i < 0 || j < 0 || i >= W || j >= W || seen[j * W + i]) return;
+      seen[j * W + i] = 1;
+      if (!this.solid(cx + (i - R) * S, cy + (j - R) * S)) q.push(i, j);
+    };
+    const cx = Math.round(bx), cy = Math.round(by);
+    for (let r = 0; r <= 6 && !q.length; r++) for (let i = -r; i <= r; i++) for (let j = -r; j <= r; j++) add(R + i, R + j);      // (la cadera puede estar algo hundida)
+    for (let n = 0; n < q.length; n += 2) {
+      const i = q[n], j = q[n + 1], x = cx + (i - R) * S, y0 = cy + (j - R) * S;
+      for (const h of [PLAYER_CROUCH_FULL, PLAYER_CROUCH_MIN]) for (let y = y0; y < y0 + S; y++) {
+        if (!this.collides(x, y + 1, h, 1) || this.overlapsFull(x, y, h) || this.collides(x, y, h)) continue;
+        this.stand(x, y, h);
+        return true;
+      }
+      add(i - 1, j); add(i + 1, j); add(i, j - 1); add(i, j + 1);
+    }
+    return false;
   }
 
   /** ¿Hay línea libre entre dos puntos? */

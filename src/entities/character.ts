@@ -314,7 +314,7 @@ export class Character implements PunchHooks {
 
   /** Ha aparecido en otro sitio: de pie ahí, sin arrastrar nada de antes (ni el ragdoll, ni un puñetazo a medias) */
   teleport(p: BodyState) {
-    this.down = false; this.stand = this.blend = 0;
+    this.down = false; this.stand = this.blend = 0; this.ground.feet = p.y;
     this.getup.stop(); this.scramble.stop(); this.under.stop(); this.lastPose.clear(); this.grid.reset(); this.steady.reset();
     this.arms.stop(); this.scrap.stop();
     this.flesh.reset(); this.shock.reset(); this.fleshPose = null;

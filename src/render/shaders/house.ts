@@ -1,11 +1,12 @@
 import { SPRITE_LIGHT_FRAGMENT } from './sprite';
+import { bake } from './fixed';
 import { HOUSE_HOLE_FLASH, HOUSE_HOLE_SUN, HOUSE_LIGHT_FLOOR, HOUSE_LIGHT_REACH, NEST_DENT, NEST_DENT_DEEP, NEST_DENT_WIDTH } from '../../config';
 import { HOLE } from '../../entities/house/shape';
 
 // La luz de los sprites, con el relieve de verdad de la casa en vez del que se adivina del dibujo. El azul del relieve dice qué es
 // cada píxel: 0.6-0.8 fachada (0.7 = a ras de suelo; más, por encima), HOLE un agujero de ella, 1 pared cortada, y menos de
 // 0.5 interior (cuánto sol le entra por los agujeros). La opacidad del dibujo es el fundido: no cambia la luz.
-export const HOUSE_FRAGMENT = SPRITE_LIGHT_FRAGMENT
+export const HOUSE_FRAGMENT = bake(bake(SPRITE_LIGHT_FRAGMENT, { uShell: 0, uBounce: 0, uSSS: 0, uHighlightOnly: 0, uDome: 0, uDomeR: 2, uContrast: 1, uFine: [1, 0, 0, 0], uEmissive: 0, uBury: 1 })
   .replace('uniform sampler2D uTexture;', 'uniform sampler2D uTexture;\nuniform sampler2D uRelieve;\nuniform float uRockDepth;\nuniform float uRockDeep;\nuniform float uRockTail;\nuniform float uRockStones;\nuniform float uStreet;   // 1 = las paredes ya tapan la luz: a la fachada se le da la de la calle\nuniform sampler2D uOccFlash;\nuniform sampler2D uDeep;\nuniform float uGround;   // lo que asoma el corte de lo que hay bajo tierra (opacidad del relieve < 1)\nfloat facadeRock;')
   .replace('void main() {', `const float SHELL = 24.0;   // hasta dónde se sabe lo lejos que está el borde de la casa (entities/house/shape.ts, verde del mapa de obstáculos)
 vec4 shutAt(vec2 p) { return uShut > 0.5 ? texture(uOccFlash, (p - uOccRect.xy) / uOccRect.zw) : occAt(p); }
@@ -19,7 +20,7 @@ float rockLight(float x, float high) {
 // La carne de los nidos cede: lo que se ha movido en p (entities/nests.ts). En las casas no hay nada que la mueva
 uniform vec4 uPokes[8];
 uniform float uPokeCount;
-uniform vec4 uLumps[16];
+uniform vec4 uLumps[20];
 uniform float uLumpCount;
 vec2 tilt = vec2(0.0);         // y lo que se inclina ahí la piel, por los bultos de dentro
 vec2 give(vec2 p) {
@@ -32,7 +33,7 @@ vec2 give(vec2 p) {
     u *= u;                    // (bajo el pie cede poco, para que no quede en el aire; a los lados abulta)
     o.y += ${NEST_DENT.toFixed(1)} * P.z * (1.5 * exp(-2.2 * u) - exp(-0.45 * u)) * (1.0 - smoothstep(0.0, ${NEST_DENT_DEEP.toFixed(1)}, y));
   }
-  for (int k = 0; k < 16; k++) {
+  for (int k = 0; k < 20; k++) {
     if (float(k) >= uLumpCount) break;
     vec4 P = uLumps[k];
     vec2 d = p - P.xy;
@@ -50,7 +51,7 @@ void main() {`)
   vec4 c = texelFetch(uTexture, at, 0);`)
   // Lo que tapa el terreno, en la fachada: la superficie (en el mapa de obstáculos ahí están las paredes de la casa)
   .replace('float rock = decodeField(oc.r);\n  if (rock >= 3.0 * unit || isSlab(decodeField(oc.g))) return false;', 'float rock = facadeRock;\n  if (rock >= 3.0 * unit) return false;')
-  .replace('if (covered(w)) {', `vec4 rel = texelFetch(uRelieve, at, 0);
+  .replace('int looks = 5;', `vec4 rel = texelFetch(uRelieve, at, 0);
   bool facade = abs(rel.z - 0.7) < 0.11, hole = abs(rel.z * 255.0 - ${HOLE.toFixed(1)}) < 1.0;
   facadeRock = rel.z * 255.0 - 178.0;
   float fade = c.a;
@@ -58,18 +59,19 @@ void main() {`)
   if (rel.a < 0.998) fade *= uGround;
   float deep = texelFetch(uDeep, at, 0).r * ${(170 / HOUSE_LIGHT_REACH).toFixed(2)};
   bool earth = facade && rel.z < 0.602 && dot(c.rgb, vec3(1.0)) == 0.0;   // la tierra de debajo de la casa, no la casa
-  if (earth && (uUnlit > 0.5 || !covered(w))) { fragColor = vec4(0.0); return; }
-  if (facade && uUnlit < 0.5 && covered(w)) {
+  int looks = facade ? uUnlit < 0.5 ? 1 : 5 : 0;`)
+  .replace('if (hid) {', `  if (earth && (uUnlit > 0.5 || !center)) { fragColor = vec4(0.0); return; }
+  if (facade && uUnlit < 0.5 && center) {
     // Tierra de debajo de la casa: ya va apagada según su propia superficie; aquí, lo que le falta
     float high = textureLod(uNormal, w / vec2(textureSize(uNormal, 0)), 0.0).b;
     fragColor = vec4(0.0, 0.0, 0.0, clamp(1.0 - rockLight(deep, high) / max(rockLight(max(-occ(w), 0.0), high), 0.02), 0.0, 1.0 - FLOOR) * fade);
     return;
   }
-  if (facade && covered(w)) {`)
+  if (facade && hid) {`)
   .replace('vec4 lm = lmAt(w);', `N = vec3(rel.xy * 2.0 - 1.0 + tilt, 0.0); N.xy *= min(1.0, 0.95 / max(length(N.xy), 0.01)); N.z = sqrt(max(1.0 - dot(N.xy, N.xy), 0.02));
   vec4 lm = lmAt(w);
   if (facade || hole) lm = vec4(mix(lm.rg, vec2(1.0), uStreet), lm.b, mix(lm.a, 0.0, uStreet));`)
-  .replace('vec3 light = spriteLight(N, false, w, lm, s0, s1, through);', `if (rel.z < 0.5) lm.r = max(lm.r, rel.z * ${HOUSE_HOLE_SUN.toFixed(2)});
+  .replace('lampAt(w, lm);\n  vec3 light = spriteLight(N, false, w, lm, s0, s1, through);', `if (rel.z < 0.5) lm.r = max(lm.r, rel.z * ${HOUSE_HOLE_SUN.toFixed(2)});
   bool wall = facade || rel.z < 0.5;            // paredes que se ven de frente: la fachada y la del fondo
   float lamp = lm.b, skin = 0.0;
   if (facade && uFlash.w > 0.5) {
@@ -86,6 +88,7 @@ void main() {`)
     lm.a *= d;
   }
   if (wall || hole) lm.b = 0.0;
+  lampAt(w, lm);
   vec3 light = spriteLight(hole ? vec3(0.0, 0.0, 1.0) : N, false, w, lm, s0, s1, through);
   if (facade || hole) light *= max(rockLight(deep, clamp(dot(c.rgb, vec3(0.299, 0.587, 0.114)) * 2.2, 0.0, 1.0)), FLOOR);
   if (facade) light += (flashHit(w, vec4(lm.rg, lamp, lm.a)) + lamp * flashSpill(w) * flashSoft(lm.g)) * flashFacing(N, w) * skin;
@@ -98,4 +101,4 @@ void main() {`)
     float lit_ = clamp(d * (1.0 + uRockStones) + (high - 1.0) * uRockStones, 0.0, 1.0);
     light *= mix(uRockDeep * (1.0 - smoothstep(uRockDepth * 0.5, uRockDepth * uRockTail, in_)), 1.0, lit_);
   }`)
-  .replace('fragColor = vec4(expose(lit), c.a);', 'fragColor = vec4(expose(lit), 1.0) * fade;');
+  .replace('fragColor = vec4(expose(lit), c.a);', 'fragColor = vec4(expose(lit), 1.0) * fade;'));

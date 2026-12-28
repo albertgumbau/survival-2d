@@ -77,6 +77,8 @@ export class GhoulBody extends Character {
   private wasTop = 0;
   /** Saltando: las piernas cuelgan detrás (0..1); al caer buscan el suelo (gait.ts) */
   leaping = 0;
+  /** Dejándose caer de un piso a otro: las rodillas recogidas, una más que otra, y no una pierna estirada atrás */
+  dropping = false;
   /** Colgado de un borde (0 o 1): cuánto lo han izado ya (0..1), el tirón de ahora y lo que se balancean las piernas (px) */
   hanging = 0; hauled = 0; tug = 0; dangle = 0;
   private hung = new Spring();
@@ -392,9 +394,9 @@ export class GhoulBody extends Character {
     // Saltando, una rodilla recogida delante y la otra pierna se queda atrás
     if (back > 0.01) for (const i of [0, 1]) {
       const l = this.rig.legs[i], hx = l.up.position.x, hy = l.up.position.y, F = l.foot.position;
-      const k = ikTurn(hx, hy, mix(F.x, body.x + side * (i === this.lead ? 8 : -13), back), mix(F.y, body.y + (i === this.lead ? 20 : 25), back), L_UP_LEG, L_LO_LEG, -side);
+      const k = ikTurn(hx, hy, mix(F.x, body.x + side * (i === this.lead ? this.dropping ? 9 : 8 : this.dropping ? -5 : -13), back), mix(F.y, body.y + (i === this.lead ? this.dropping ? 15 : 20 : this.dropping ? 21 : 25), back), L_UP_LEG, L_LO_LEG, -side);
       legTo(l.up, l.lo, hx, hy, k);
-      F.set(k.ex, k.ey - 1); l.foot.rotation = mix(l.foot.rotation, side * (i === this.lead ? 0.1 : 1), back);
+      F.set(k.ex, k.ey - 1); l.foot.rotation = mix(l.foot.rotation, side * (i === this.lead ? 0.1 : this.dropping ? 0.5 : 1), back);
     }
     // Colgado, las piernas son peso muerto; al tirar se encogen, y al final sube una rodilla al borde
     this.hung.step(dt, this.hanging, 0.05);

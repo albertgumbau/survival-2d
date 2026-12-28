@@ -9,7 +9,7 @@ import { FIELD_SIZE as K } from '../../world/gen/field';
 
 export const NEST_REACH = 330;             // lo que se mira a cada lado del centro (px)
 const ROCK = 110;                          // roca que tiene que haber debajo, sin huecos
-const MOUTH = 14;                          // px que puede bajar el suelo de su sitio
+const MOUTH = 22;                          // px que puede bajar el suelo de su sitio
 const TALL = 420;                          // lo que sube y baja como mucho el suelo de punta a punta
 
 /** El suelo bajo un nido: una línea que se recorre andando (s = px andados desde el centro, + hacia donde se construye) */
@@ -77,7 +77,7 @@ export function findNest(gen: WorldGenerator, seed: number, c: number, half: (se
     if (Math.abs(x) < NEST_START_CLEAR || gen.houses.near(x - 520, x + 520).length) continue;
     let ok = true;
     for (let q = -240; q <= 240 && ok; q += 20) if (gen.poolDipAt(x + q) > 0 || gen.ruins.over(x + q)) ok = false;
-    if (!ok) continue;
+    if (!ok || gen.mouthIn(x - NEST_REACH - 60, x + NEST_REACH + 60)) continue;
     const line: number[] = [], x0 = x - NEST_REACH;
     for (let i = 0; i <= NEST_REACH * 2 / STEP && ok; i++) {
       const X = x0 + i * STEP;

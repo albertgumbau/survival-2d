@@ -1,5 +1,6 @@
 import { Assets, Container, RenderTexture, Sprite, Texture, type Renderer } from 'pixi.js';
 import { GHOULS, GHOUL_ARM, GHOUL_HEADS, GHOUL_SPAWN } from '../config';
+import { enlargeNext, keep } from '../render/rotsprite';
 import { hashSeq } from '../util/random';
 import type { World } from '../world/world';
 import type { House, Houses } from './houses';
@@ -45,6 +46,7 @@ export class Ghouls {
   victim: Character | null = null;
   private dead = new Set<number>();          // las casas que ya no tienen
   private dens = new Map<House, Den>();
+  private settling = new Map<House, Generator<void, Den>>();      // las que se están preparando
 
   /** tex = sus piezas, en cada color de piel */
   private constructor(private world: World, private houses: Houses, private tex: Record<string, Texture>[]) {
@@ -60,6 +62,7 @@ export class Ghouls {
     ['upper_arm', 'lower_arm'].forEach((n, i) => { if (tex[n]) tex[n] = shorten(tex[n], GHOUL_ARM[i]); });
     const g = new Ghouls(world, houses, TONES.map((c) => dye(tex, c)));
     for (const [i, [n, t]] of Object.entries(tex).entries()) { const r = skinRelief(t, i * 2); for (const own of g.tex) g.skin.set(own[n], r); }
+    for (const t of [...g.tex.flatMap((own) => Object.values(own)), ...g.skin.values()]) keep(t);
     return g;
   }
 
@@ -91,8 +94,11 @@ export class Ghouls {
     return { den: { nav, ghouls: [g] }, box };
   }
 
-  private settle(h: House): Den {
-    const nav = new Nav(h.im), nooks = SMALL.includes(h.site.kind) ? [] : nav.nooks(this.world.shared.uniforms.uSunDir as Float32Array), R = (k: number) => hashSeq(h.site.seed, 7717, k);
+  /** Prepara una casa por partes, una por fotograma (de golpe se notaba el parón) */
+  private *settle(h: House): Generator<void, Den> {
+    const nav = new Nav(h.im); yield;
+    const nooks = SMALL.includes(h.site.kind) ? [] : nav.nooks(this.world.shared.uniforms.uSunDir as Float32Array); yield;
+    const R = (k: number) => hashSeq(h.site.seed, 7717, k);
     const lairs = nooks.map((s) => {
       // De cara a la pared que tenga más cerca, que es darte la espalda
       const wall = (d: number) => { for (let k = 0; k < 60; k++) for (const y of [24, 40, 50]) if (h.im.tiles[(s.y - y) * h.im.w + s.x + d * k] !== 1) return k; return 60; };
@@ -103,9 +109,10 @@ export class Ghouls {
       const g = new Ghoul(this.world, ...this.pieces(R(9), R(11), h.site.seed), this.skin, s, s.face, R(3) < 0.5);
       g.lairs = lairs;
       g.onDeath = () => this.dead.add(h.site.seed);
-      this.join(g);
       return g;
     });
+    while (enlargeNext()) yield;
+    for (const g of ghouls) this.join(g);
     return { nav, ghouls };
   }
 
@@ -142,12 +149,24 @@ export class Ghouls {
     g.onBleed = (x, y, dx, dy, power) => this.onBleed?.(x, y, dx, dy, power);
     g.onAsh = (x, y) => this.onAsh?.(x, y);
     g.onWaste = (calm) => { if (calm) this.crumbs.shed(g.rig.stacked, g.char.anchor.x, g.char.anchor.y); else this.crumbs.forget(); };
+    g.char.container.visible = g.rig.relief.visible = false;           // (hasta que update lo coloque: sus piezas nacen amontonadas en el (0, 0))
     this.container.addChildAt(g.char.container, 0); this.relief.addChildAt(g.rig.relief, 0);      // (los trozos, por delante)
   }
   private remove(g: Ghoul) { for (const r of g.rig.rots) r.dispose(); g.char.container.destroy({ children: true }); g.rig.relief.destroy({ children: true }); }
 
   /** Un muerto se consume (Ghoul.consume). false = ya no queda nada */
   private lasts(g: Ghoul) { if (g.left <= 0) { this.remove(g); this.crumbs.forget(); } return g.left > 0; }
+
+  private near(h: House, p: Player) { return p.x > h.X - ACTIVE && p.x < h.X + h.im.w + ACTIVE; }
+  /** Un paso más de una casa que se está preparando */
+  private prepare(h: House) {
+    let s = this.settling.get(h);
+    if (!s) this.settling.set(h, s = this.settle(h));
+    const r = s.next();
+    if (r.done) { this.dens.set(h, r.value); this.settling.delete(h); }
+  }
+  /** Al arrancar: las casas de al lado, enteras */
+  ready(p: Player) { if (GHOULS) for (const h of this.houses.placed) while (this.near(h, p) && !this.dens.has(h)) this.prepare(h); }
 
   update(dt: number, p: Player) {
     if (!GHOULS) return;
@@ -165,11 +184,10 @@ export class Ghouls {
     }
     const placed = new Set(this.houses.placed);
     for (const [h, d] of this.dens) if (!placed.has(h)) { for (const g of d.ghouls) this.remove(g); this.dens.delete(h); }
+    for (const h of this.settling.keys()) if (!placed.has(h)) this.settling.delete(h);
     for (const h of placed) {
-      const near = p.x > h.X - ACTIVE && p.x < h.X + h.im.w + ACTIVE;
-      let d = this.dens.get(h);
-      if (!near && !d) continue;
-      if (!d) this.dens.set(h, d = this.settle(h));
+      const near = this.near(h, p), d = this.dens.get(h);
+      if (!d) { if (near) this.prepare(h); continue; }
       for (const g of d.ghouls) {
         g.char.container.visible = g.rig.relief.visible = near;
         if (near) g.update(dt, p, this.victim, this.beam, h.inside, h, d.nav);

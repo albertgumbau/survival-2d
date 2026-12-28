@@ -37,19 +37,24 @@ float sprH(vec2 uv) {
   float l = dot(t.rgb, vec3(0.299, 0.587, 0.114)) / max(t.a, 1e-3);
   return t.a * (0.55 + 0.45 * min(l * uContrast, 1.0));
 }
+// La linterna en este píxel: haz y luz dispersa con su sombra del mapa de luz (pegado a la linterna siempre llega). Se calcula una vez (main)
+vec3 lampHere = vec3(0.0);
+void lampAt(vec2 w, vec4 lm) {
+  float L = length(w - uFlash.xy);
+  if (uFlash.w > 0.5 && L < uFlashCone.x) lampHere = flashHit(w, lm) + max(lm.b, step(L, 20.0)) * flashSpill(w) * flashSoft(lm.g) * 1.5;
+}
 // La luz que llega a un píxel de sprite con la normal N (isFlat = como de cara a la cámara, sin normal).
 // through = la luz que llega sin mirar la normal (la que atraviesa las plantas).
 vec3 spriteLight(vec3 N, bool isFlat, vec2 w, vec4 lm, vec4 s0, vec4 s1, out vec3 through) {
   through = uSunColor * lm.r;
   vec3 light = skyLight(N, lm, isFlat) + pointLights(N, w, s0, s1, isFlat ? 0.7 : 0.0, through);
-  // Linterna: haz y luz dispersa con su sombra del mapa de luz (pegado a la linterna siempre llega), según la normal
+  // Linterna, según la normal
   if (uFlash.w > 0.5) {
     vec2 d = w - uFlash.xy;
     float L = length(d);
     if (L < uFlashCone.x) {
-      vec3 fl = flashHit(w, lm) + max(lm.b, step(L, 20.0)) * flashSpill(w) * flashSoft(lm.g) * 1.5;
-      light += fl * (isFlat ? 1.0 : max(dot(N, normalize(vec3(-d, L * 0.3))), 0.0) * 1.4);
-      through += fl;
+      light += lampHere * (isFlat ? 1.0 : max(dot(N, normalize(vec3(-d, L * 0.3))), 0.0) * 1.4);
+      through += lampHere;
     }
   }
   return light;
@@ -64,8 +69,7 @@ float gloss(vec3 R, vec3 L) {
 vec3 shellLight(vec3 N, vec2 w, vec4 lm, vec4 s0, vec4 s1) {
   vec3 R = vec3(2.0 * N.z * N.xy, 2.0 * N.z * N.z - 1.0);
   vec3 l = uSunColor * lm.r * gloss(R, uSunDir) + (uAmbient * lm.g + uCaveLight * max(1.0 - lm.g, 0.0)) * 0.5 * max(-R.y, 0.0);
-  for (int i = 0; i < MAX_LIGHTS; i++) {
-    if (float(i) >= uLightCount) break;
+  for (int i = 0; i < int(uLightCount); i++) {
     vec4 P = uLights[i];
     vec2 d = P.xy - w;
     float dist = length(d);
@@ -76,7 +80,7 @@ vec3 shellLight(vec3 N, vec2 w, vec4 lm, vec4 s0, vec4 s1) {
   if (uFlash.w > 0.5) {
     vec2 d = w - uFlash.xy;
     float L = length(d);
-    if (L < uFlashCone.x) l += (flashHit(w, lm) + max(lm.b, step(L, 20.0)) * flashSpill(w) * flashSoft(lm.g) * 1.5) * gloss(R, normalize(vec3(-d, L * 0.3)));
+    if (L < uFlashCone.x) l += lampHere * gloss(R, normalize(vec3(-d, L * 0.3)));
   }
   // Tornasol: el color del reflejo cambia según lo inclinada que esté la placa (la capa fina del caparazón)
   vec3 film = 0.6 + 0.4 * cos(6.2832 * (N.z * 1.3 + vec3(0.0, 0.33, 0.62)));
@@ -87,8 +91,7 @@ vec3 shellLight(vec3 N, vec2 w, vec4 lm, vec4 s0, vec4 s1) {
 // La luz amarilla de setas y musgo que rebota en un bicho: le da de lado, por donde está, y saca un brillo de su color
 vec3 glowBounce(vec3 N, vec3 shellN, vec2 w, vec4 s0, vec4 s1) {
   vec3 R = vec3(2.0 * shellN.z * shellN.xy, 2.0 * shellN.z * shellN.z - 1.0), l = vec3(0.0);
-  for (int i = 0; i < MAX_LIGHTS; i++) {
-    if (float(i) >= uLightCount) break;
+  for (int i = 0; i < int(uLightCount); i++) {
     if (uLightColors[i].a < 0.5) continue;
     vec4 P = uLights[i];
     vec2 d = P.xy - w;
@@ -137,11 +140,14 @@ void main() {
   // Los sprites van detrás del terreno de delante: se esconden donde él pinta, con su mismo borde. Un píxel de sprite solo
   // se quita si el terreno lo cubre entero (se miran su centro y sus esquinas: según el tamaño de la ventana caben varios
   // píxeles de terreno en él); si no, quedaría un agujero por el que se ve el cielo
-  if (covered(w)) {
-    bool all = true;
-    for (int k = 0; k < 4 && all; k++) all = covered(w + (vec2(k & 1, k >> 1) - 0.5) * 0.8 * uZoom);
-    if (all) { fragColor = vec4(0.0); return; }
+  // (un solo bucle, el centro y luego las esquinas: covered es enorme y así la gráfica la compila una vez y no cinco)
+  int looks = 5;
+  bool center = false, hid = true;
+  for (int k = 0; k < looks && hid; k++) {
+    hid = covered(k == 0 ? w : w + (vec2((k - 1) & 1, (k - 1) >> 1) - 0.5) * 0.8 * uZoom);
+    if (k == 0) center = hid;
   }
+  if (hid) { fragColor = vec4(0.0); return; }
   if (uUnlit > 0.5) { fragColor = c; return; }
   // Normal simulada, como el mapa de normales del terreno: la altura sale de la forma del sprite (el borde baja, como un
   // bisel) y del brillo del dibujo (lo claro sobresale). Se mide en la imagen ya dibujada, así vale para todo:
@@ -178,6 +184,7 @@ void main() {
   lm.r *= wallShadow(w);   // a la sombra de la pared de fondo de los badlands
   vec4 s0 = lm2At(w), s1 = lm3At(w);
   vec3 through;
+  lampAt(w, lm);
   vec3 light = spriteLight(N, false, w, lm, s0, s1, through);
   // Personaje: las normales solo suman brillos (nada de sombras: así no parece de plástico)
   if (uHighlightOnly > 0.5) {

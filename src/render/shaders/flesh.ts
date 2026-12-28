@@ -1,9 +1,11 @@
 import { SPRITE_LIGHT_FRAGMENT } from './sprite';
+import { bake } from './fixed';
 import { SKIN_HIGH } from '../../entities/ghoul/skin';
 import { GHOUL_BLEED, GHOUL_BLOOD, GHOUL_BURN, GHOUL_FOLD, GHOUL_PALE, GHOUL_SHADE, GHOUL_SPOT, GHOUL_THIN, GHOUL_WET } from '../../config';
 
 // La luz de los sprites, con el relieve que trae cada pieza (entities/ghoul/skin.ts) en vez del que se adivina del dibujo
-export const FLESH_FRAGMENT = SPRITE_LIGHT_FRAGMENT
+// (y con lo del material que aquí no se usa ya quitado: MATERIALS.ghoul)
+export const FLESH_FRAGMENT = bake(SPRITE_LIGHT_FRAGMENT, { uShell: 0, uBounce: 0, uSSS: 0, uHighlightOnly: 0, uDome: 0, uDomeR: 2, uContrast: 1, uFine: [1, 0, 0, 0], uEmissive: 0, uBury: 0 })
   .replace('uniform sampler2D uTexture;', 'uniform sampler2D uTexture;\nuniform sampler2D uRelieve;')
   .replace('void main() {', `float skinH(ivec2 p) { return texelFetch(uRelieve, p, 0).r * ${SKIN_HIGH.toFixed(1)}; }
 void main() {`)

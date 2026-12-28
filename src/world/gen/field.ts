@@ -15,6 +15,18 @@ export const FIELD_RANGE = 64;
 /** Un valor del campo, guardado en un byte (128 = el borde) */
 export const fieldByte = (v: number) => clamp(Math.round(128 + v / FIELD_RANGE * 127), 0, 255);
 
+/** Los cuatro campos de un trozo en la imagen que lee la gráfica: rojo = borde, verde = bajo tierra, azul = arena, alfa = bioma de musgo */
+export function fieldBytes(d: { field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array }): Uint8Array {
+  const n = d.field.length, data = new Uint8Array(n * 4);
+  for (let k = 0; k < n; k++) {
+    data[k * 4] = fieldByte(d.field[k]);
+    data[k * 4 + 1] = fieldByte(d.under[k]);
+    data[k * 4 + 2] = Math.round(d.sand[k] * 255);
+    data[k * 4 + 3] = Math.round(d.moss[k] * 255);
+  }
+  return data;
+}
+
 // Muestras extra alrededor de cada chunk. Se genera el chunk + este margen,
 // se limpia todo junto y luego se recorta el centro. Así el suavizado y la limpieza
 // dan el mismo resultado a los dos lados de cada borde de chunk.
@@ -32,6 +44,13 @@ export function lerp2(a: Float32Array, Nc: number, i: number, j: number): number
   if (ox && !oy) return (a[k] + a[k + 1]) * 0.5;
   if (!ox && oy) return (a[k] + a[k + Nc]) * 0.5;
   return (a[k] + a[k + 1] + a[k + Nc] + a[k + Nc + 1]) * 0.25;
+}
+
+/** Un ruido que cambia despacio, en una rejilla de K x K muestras: se calcula una de cada dos y se interpola */
+export function coarse(K: number, at: (i: number, j: number) => number): (i: number, j: number) => number {
+  const Nc = (K >> 1) + 2, a = new Float32Array(Nc * Nc);
+  for (let i = 0; i < Nc; i++) for (let j = 0; j < Nc; j++) a[j * Nc + i] = at(i * 2, j * 2);
+  return (i, j) => lerp2(a, Nc, i, j);
 }
 
 /** Suavizado [1 2 1] en horizontal y vertical: redondea esquinas y cierra túneles muy finos */
@@ -52,6 +71,7 @@ export function blur(F: Float32Array, tmp: Float32Array, N: number) {
   }
 }
 
+const SLAB_HOLE = 60;    // entre las losas puede haber huecos, pero no agujeritos de menos de tantas muestras
 const BAD_SPECK = 12;   // trozos sueltos de menos de tantas muestras se quitan (píxeles flotantes)
 
 /** Quita de la formación de los badlands (BG > 0 = dentro) los trozos sueltos diminutos que no tocan el borde */
@@ -94,9 +114,10 @@ export function trimSlivers(F: Float32Array, N: number, where: (k: number) => bo
  * está cerrado del todo:
  *  - roca cerrada (rodeada de aire) = trozo flotante → se borra si es pequeño
  *  - aire cerrado (rodeado de roca) = hueco → se rellena si es pequeño
+ * slabs: ¿hay formaciones en esa columna? (entre sus losas sí puede haber huecos)
  * loose: ¿lo que hay en esa muestra, por encima de la superficie, puede ir suelto?
  */
-export function cleanup(F: Float32Array, N: number, hAll: Float32Array, y0: number, loose: (k: number) => boolean) {
+export function cleanup(F: Float32Array, N: number, hAll: Float32Array, y0: number, loose: (k: number) => boolean, slabs: (x: number) => boolean) {
   const visited = new Uint8Array(N * N);
   const stack: number[] = [];
   const group: number[] = [];
@@ -134,7 +155,7 @@ export function cleanup(F: Float32Array, N: number, hAll: Float32Array, y0: numb
     // (las losas de los badlands flotan sobre la superficie a propósito: esas no se quitan)
     if (rock && REMOVE_FLOATING_ROCK && !aboveSurface) for (const i of group) toAir.push(i);
     else if (rock && aboveSurface && group.length < BAD_SPECK) for (const i of group) toAir.push(i);   // migas sueltas de losa
-    else if (!rock && !aboveSurface && group.length < MAX_HOLE) for (const i of group) toRock.push(i);
+    else if (!rock && group.length < (aboveSurface && slabs(minX) ? SLAB_HOLE : MAX_HOLE)) for (const i of group) toRock.push(i);
   }
   // Se aplican al final para que unas decisiones no cambien las otras
   for (const i of toAir) F[i] = S;

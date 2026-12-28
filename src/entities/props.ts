@@ -1,14 +1,17 @@
+import { clamp01, mix } from '../util/math';
 import { Assets, Container, MeshPlane, Sprite, Texture } from 'pixi.js';
 import { World } from '../world/world';
 import { Tile, isSolid } from '../world/tiles';
 import {
   PROPS, PROP_SLOT, PROP_CHANCE, PROP_CLUMP_CHANCE, SLAB_PROP_CHANCE, PROP_JITTER, PROP_SPAWN_MARGIN, WIND_STRENGTH, WIND_GUST_SPEED,
-  CAVE_PROP_CELL, CAVE_PROP_CHANCE, CAVE_PROP_MIN_DEPTH, GRASS_AMOUNT, GRASS_TUFT_SPACING, GRASS_TUFT_COVER, BUILDING_GRASS,
+  CAVE_PROP_CELL, CAVE_PROP_CHANCE, CAVE_PROP_MIN_DEPTH, GRASS_AMOUNT, GRASS_TUFT_SPACING, GRASS_TUFT_COVER, MEADOW_TUFT_COVER, HILL_TUFT_COVER, HILL_TUFT_SLOPE, GRASS_LEAN, BUILDING_GRASS, GRASS_TONES, MOSS_TUFT_COVER, MOSS_TUFT_SHINE, BADLANDS_FORM_BELOW, BIRCH_CHANCE, BIRCH_GAP, BIRCH_LONE,
 } from '../config';
+import { Roots } from './roots';
 import type { Building } from '../world/gen/buildings';
 import type { BodyState } from './character/bodyState';
 import { Lighting, PointLight } from '../render/lighting';
-import { prepare, rotated } from '../render/rotsprite';
+import { keep, prepare, rotated } from '../render/rotsprite';
+import { grassTones, recolor } from '../render/recolor';
 import { hash01, gpuHash, gpuNoise } from '../util/random';
 
 // Props (árboles, arbustos, rocas, setas): decoración. Salen siempre en el mismo sitio para una semilla.
@@ -32,6 +35,8 @@ interface Item {
 }
 
 const GRASS_CELL = 72;
+/** Pasos de color entre una hierba y la siguiente (verde, seca, badlands) */
+const TONES = 3;
 const hash = hash01, shash = gpuHash, vnoise = gpuNoise;
 
 /** Punto de apoyo de la imagen: el centro de los píxeles opacos de las últimas filas, menos lo que se entierra */
@@ -39,7 +44,7 @@ function baseOf(tex: Texture, sink: number): { ax: number; ay: number } {
   const w = tex.width, h = tex.height;
   const cv = document.createElement('canvas');
   cv.width = w; cv.height = h;
-  const ctx = cv.getContext('2d')!;
+  const ctx = cv.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(tex.source.resource as CanvasImageSource, 0, 0);
   const d = ctx.getImageData(0, 0, w, h).data;
   let bottom = h - 1;
@@ -71,6 +76,8 @@ const range = function* (a: number, b: number) { for (let k = a; k <= b; k++) yi
 
 export class Props {
   /** Una capa por material (ver render/spriteLayers.ts); los que brillan, aparte */
+  /** Las raíces: en la capa matte, detrás de lo demás, y las tapa la fachada de las casas */
+  readonly hanging = new Container();
   readonly layers = { glow: new Container(), plant: new Container(), matte: new Container(), rock: new Container() };
   private tex = new Map<string, PropTex>();
   private slots = new Map<number, Item[] | null>();
@@ -81,23 +88,27 @@ export class Props {
   /** Hierba de dentro de los edificios (por edificio: la clave es su x0) */
   private builds = new Map<number, Item[]>();
   private time = 0;
+  private roots!: Roots;
 
   private constructor(private world: World, private seed: number, private lighting: Lighting) {}
 
   static async create(world: World, seed: number, lighting: Lighting): Promise<Props> {
     const p = new Props(world, seed, lighting);
-    for (const def of PROPS) {
-      const tex = await Assets.load<Texture>(`./assets/props/${def.name}.png`);
+    const all = await Promise.all(PROPS.map((d) => Assets.load<Texture>(`./assets/props/${d.image ?? d.name}.png`)));
+    for (const [i, def] of PROPS.entries()) {
+      const tex = all[i];
       tex.source.scaleMode = 'nearest';
       const { ax, ay } = baseOf(tex, def.sink);
-      p.tex.set(def.name, { name: def.name, tex, ax, ay });
-      prepare(`prop:${def.name}`, tex, ax, ay);
+      // La hierba, en todos sus colores (el dibujo es uno)
+      const looks = def.moss ? [[def.name, recolor(tex, GRASS_TONES.moss)] as const] : def.grass || def.wavy ? Array.from({ length: TONES * 2 + 1 }, (_, k) => [`${def.name}:${k}`, k ? recolor(tex, grassTones(k / TONES)) : tex] as const) : [[def.name, tex] as const];
+      for (const [name, tex] of looks) { p.tex.set(name, { name, tex, ax, ay }); keep(tex); prepare(`prop:${name}`, tex, ax, ay); }
     }
+    p.roots = await Roots.create(world, seed, p.hanging);
     return p;
   }
 
-  /** Los dibujos de todos los props */
-  get textures(): Texture[] { return [...this.tex.values()].map((t) => t.tex); }
+  /** Los dibujos de los props que cuentan para la paleta (el abedul y la raíz no: son de los mismos marrones, y la moverían) */
+  get textures(): Texture[] { return [...this.tex.values()].filter((t) => !/:\d|moss|birch/.test(t.name) || /^short_grass:[036]$/.test(t.name)).map((t) => t.tex); }
 
   /** Roca (la losa no: sus props van aparte, en spawnSlab) */
   private solid(x: number, y: number) { return isSolid(this.world.terrainTile(x + 0.5, y + 0.5)); }
@@ -113,8 +124,10 @@ export class Props {
 
   /** Pone un prop en (x, y), girado `angle` y reflejado si flip = -1 */
   private place(def: PropDef, x: number, y: number, angle: number, flip: number, phase: number): Item {
-    const t = this.tex.get(def.name)!;
-    const rt = rotated(`prop:${def.name}`, t.tex, t.ax, t.ay, angle);
+    // Hierba: del color de aquí; la que sale suelta es seca aunque haya agua cerca
+    const tone = Math.max(def.wavy ? TONES : 0, Math.round((this.world.grassTone(x) + (hash(this.seed * 31 + 5, x) - 0.5) * 0.4) * TONES));
+    const t = this.tex.get((def.grass || def.wavy) && !def.moss ? `${def.name}:${Math.min(tone, TONES * 2)}` : def.name)!;
+    const rt = rotated(`prop:${t.name}`, t.tex, t.ax, t.ay, angle);
     const N = rt.texture.width;
     const moves = def.sway > 0 || !!def.bend;
     let s: Sprite | MeshPlane, base: Float32Array | undefined;
@@ -142,7 +155,8 @@ export class Props {
     }
     s.scale.x = flip;
     s.position.set(x, y);
-    const layer = this.layers[def.glow ? 'glow' : def.material ?? 'rock'];
+    if (def.moss) s.tint = Math.round(MOSS_TUFT_SHINE * 255) * 0x010101;
+    const layer = this.layers[def.glow || def.moss ? 'glow' : def.material ?? 'rock'];
     if (def.far) layer.addChildAt(s, 0); else layer.addChild(s);
     const it: Item = {
       s, def, x, y, h: Math.max(4, t.tex.height * t.ay), hw: t.tex.width * 0.3, flip,
@@ -164,8 +178,9 @@ export class Props {
   /** Superficie: un prop por tramo (o ninguno) */
   private spawnSurface(slot: number): Item[] | null | undefined {
     const r = (k: number) => hash(this.seed * 7919 + k, slot);
-    if (r(1) > PROP_CHANCE) return null;
+    if (r(1) > PROP_CHANCE && r(6) > BIRCH_CHANCE) return null;
     const x = Math.round((slot + 0.5 + (r(2) - 0.5) * PROP_JITTER) * PROP_SLOT);
+    if (!this.world.knows(x)) return undefined;
     if (this.world.buildingAt(x, 24)) return null;                     // donde hay un edificio, no
     // Todo lo que se mira alrededor (el suelo puede estar a 80 px de aquí, y las matas de al lado a otros 80) tiene que estar generado; si no, se reintenta
     const sy = this.world.surfaceHeight(x);
@@ -177,13 +192,54 @@ export class Props {
     const slope = (gr - gl) / 10;
     // Elige entre los que aguantan esta pendiente, según su peso
     const grassy = this.grassy(x, g + 1);
-    const ok = PROPS.filter((d) => !d.cave && !d.grass && Math.abs(slope) <= d.maxSlope && !(d.wavy && grassy));   // (hierba seca, no sobre hierba)
+    const room = grassy ? this.birchRoom(slot) : false;
+    if (room === undefined) return undefined;
+    const birch = room ? this.birch(x, g, slope, r) : null;
+    if (birch) return [birch];
+    if (r(1) > PROP_CHANCE) return null;
+    const ok = PROPS.filter((d) => !d.cave && !d.grass && !d.hill && Math.abs(slope) <= d.maxSlope && !(d.wavy && grassy));   // (hierba seca, no sobre hierba)
     if (!ok.length) return null;
     const def = pickWeighted(ok, r(3));
     if (!def.bend && this.world.houseAt(x)) return null;                // delante de una casa, solo matojos
     const flip = r(4) < 0.5 ? -1 : 1;
     // Se inclina con el suelo (las rocas del todo, los árboles poco: crecen hacia arriba)
     return [this.place(def, x, g, Math.atan(slope) * def.tilt * flip, flip, r(5) * 6.283), ...this.clump(def, x, g, (k) => r(40 + k))];
+  }
+
+  /**
+   * Si en este tramo toca abedul y tiene sitio. Cada uno tiene un número al azar: el que tiene al lado otro con el número más alto (y que se
+   * queda) no sale. Así da igual por qué lado se llegue. undefined = aún no se sabe
+   */
+  private birchRoom(slot: number): boolean | undefined {
+    const hit = this.birches.get(slot);
+    if (hit !== undefined) return hit;
+    const h = (s: number, k: number) => hash(this.seed * 7919 + k, s), at = (s: number) => Math.round((s + 0.5 + (h(s, 2) - 0.5) * PROP_JITTER) * PROP_SLOT);
+    const wide = (s: number) => mix(BIRCH_GAP[0], BIRCH_GAP[1], h(s, 11)), x = at(slot);
+    if (!this.world.knows(x)) return undefined;
+    let ok = h(slot, 6) <= (vnoise(x * 0.004 + 71.3, 5.9) > 0.45 ? BIRCH_CHANCE : BIRCH_LONE) && this.world.grassTone(x) >= 1.6 && this.birchSoil(x);
+    for (let d = 1, n = Math.ceil(2 * BIRCH_GAP[1] / PROP_SLOT) + 1; d <= n && ok; d++) for (const s of [slot - d, slot + d]) {
+      if (!ok || h(s, 10) <= h(slot, 10) || Math.abs(at(s) - x) >= wide(s) + wide(slot)) continue;
+      const other = this.birchRoom(s);
+      if (other === undefined) return undefined;
+      if (other) ok = false;
+    }
+    this.birches.set(slot, ok);
+    return ok;
+  }
+  private birches = new Map<number, boolean>();
+  /** Si el suelo le vale, sin esperar a que esté generado: hierba, ni muy empinado ni al borde de un cortado */
+  private birchSoil(x: number): boolean {
+    const w = this.world, y = w.surfaceHeight(x);
+    return Math.abs(w.surfaceHeight(x + 5) - w.surfaceHeight(x - 5)) <= 10 && Math.max(w.surfaceHeight(x - 14), w.surfaceHeight(x + 14)) - y <= 14 && this.grassy(x, y + 1);
+  }
+
+  /** Un abedul en la hierba naranja: a corros, y alguno suelto. Derecho aunque haya cuesta, y más hundido cuanta más: que no asome la raíz del lado de abajo */
+  private birch(x: number, g: number, slope: number, r: (k: number) => number): Item | null {
+    const kinds = PROPS.filter((d) => d.hill), def = kinds[Math.floor(r(9) * kinds.length)], steep = Math.abs(slope);
+    if (steep > def.maxSlope || this.world.houseAt(x, 40)) return null;
+    for (const o of [-14, 14]) { const s = this.ground(x + o, g); if (s === null || s - g > 14) return null; }                // (ni al borde de un cortado: se le verían las raíces en el aire)
+    for (let h = 12; h <= 160; h += 12) for (const o of [-8, 8]) if (this.solid(x + o, g - h - steep * 10)) return null;     // (que no se meta en un saliente)
+    return this.place(def, x, g + Math.round(steep * 9 + r(7) * 3), 0, r(4) < 0.5 ? -1 : 1, r(5) * 6.283);
   }
 
   /**
@@ -215,6 +271,7 @@ export class Props {
     const r = (k: number) => hash(this.seed * 5309 + k, slot);
     if (r(1) > SLAB_PROP_CHANCE) return null;
     const x = Math.round((slot + 0.5 + (r(2) - 0.5) * PROP_JITTER) * PROP_SLOT);
+    if (!this.world.knows(x)) return undefined;
     const sy = this.world.surfaceHeight(x);
     if (!this.world.isLoaded(x, sy - 420) || !this.world.isLoaded(x, sy)) return undefined;
     // Caras de arriba de losa en esta columna (losa con aire encima)
@@ -252,24 +309,31 @@ export class Props {
   private spawnTufts(cell: number): Item[] | undefined {
     const def = PROPS.find((d) => d.grass);
     if (!def) return [];
+    if (!this.world.knows(cell * GRASS_CELL)) return undefined;
     const out: Item[] = [];
-    for (let k = 0; k * GRASS_TUFT_SPACING < GRASS_CELL; k++) {
-      const r = (j: number) => hash(this.seed * 4111 + j, cell * 64 + k);
-      const x = Math.round(cell * GRASS_CELL + (k + 0.5 + (r(1) - 0.5) * 0.8) * GRASS_TUFT_SPACING);
+    // (la segunda vuelta, entre mata y mata, solo donde es naranja y en cuesta: ahí hay más suelo por cada píxel de ancho)
+    const n = Math.ceil(GRASS_CELL / GRASS_TUFT_SPACING);
+    for (let q = 0; q < n * 2; q++) {
+      const k = q % n, extra = q >= n, r = (j: number) => hash(this.seed * 4111 + j + (extra ? 50 : 0), cell * 64 + k);
+      const x = Math.round(cell * GRASS_CELL + (k + (extra ? 1 : 0.5) + (r(1) - 0.5) * 0.8) * GRASS_TUFT_SPACING);
+      const tone = this.world.grassTone(x), hill = clamp01(tone - 1);  // (1 = la naranja de las montañas)
+      if (extra && !hill) continue;
       const sy = this.world.surfaceHeight(x);
       if (!this.world.isLoaded(x, sy - 80) || !this.world.isLoaded(x, sy + 80)) { for (const it of out) this.remove(it); return undefined; }
       if (this.world.poolDipAt(x) > 0.5 || this.world.buildingAt(x, 8)) continue;   // dentro del agua o de un edificio no
       // A matojos: un ruido suave decide dónde hay grupo y dónde claro (el borde, algo deshilachado)
-      if (vnoise(x * 0.045 + 7.3, 19.1) + (r(4) - 0.5) * 0.15 < 1 - GRASS_TUFT_COVER) continue;
+      const lush = vnoise(x * 0.045 + 7.3, 19.1) + (r(4) - 0.5) * 0.15 - (1 - mix(mix(MEADOW_TUFT_COVER, GRASS_TUFT_COVER, clamp01(tone)), HILL_TUFT_COVER, hill));
+      if (lush < 0 || r(7) < mix(0.2, 0.08, hill)) continue;                             // (y algún hueco suelto, para que no sea un seto)
       const g = this.ground(x, sy);
-      if (g === null || Math.abs(g - sy) > 6 || !this.grassy(x, g + 1)) continue;
+      if (g === null || Math.abs(g - sy) > mix(6, 16, hill) || !this.grassy(x, g + 1)) continue;
       const gl = this.ground(x - 3, g), gr = this.ground(x + 3, g);
       if (gl === null || gr === null) continue;
-      const slope = (gr - gl) / 6;
-      if (Math.abs(slope) > def.maxSlope) continue;
+      const slope = (gr - gl) / 6, steep = Math.abs(slope);
+      if (steep > mix(def.maxSlope, HILL_TUFT_SLOPE, hill) || extra && r(8) > Math.hypot(1, steep) - 1) continue;
       const flip = r(2) < 0.5 ? -1 : 1;
-      // Cada mata, hundida entre 0 y 5 píxeles al azar: así no salen todas igual de altas
-      out.push(this.place(def, x, g + Math.floor(r(5) * 6), Math.atan(slope) * def.tilt * flip, flip, r(3) * 6.283));
+      // Unas enteras y otras hundidas hasta 5 píxeles, mezcladas, y cada una inclinada a su manera
+      const lean = (r(6) - 0.5) * 2 * GRASS_LEAN, sunk = Math.max(Math.floor(r(5) * 6), Math.round(Math.abs(lean) * 7), Math.round(Math.max(0, steep - 0.8) * 4));   // (la inclinada, al menos un poco: si no, se le vería el cielo por debajo)
+      out.push(this.place(def, x, g + sunk, (Math.atan(slope) * def.tilt + lean) * flip, flip, r(3) * 6.283));
     }
     return out;
   }
@@ -294,6 +358,39 @@ export class Props {
         it.still = true;
         out.push(it);
       }
+    }
+    return out;
+  }
+
+  /** Matas del musgo de una celda: por todo su borde (suelo, paredes y techo), a grupos. undefined = aún no está generado */
+  private spawnMoss(cx: number, cy: number): Item[] | undefined {
+    const C = CAVE_PROP_CELL, x0 = cx * C, y0 = cy * C, def = PROPS.find((d) => d.moss)!;
+    for (const ox of [-8, C + 8]) for (const oy of [-8, C + 8]) if (!this.world.isLoaded(x0 + ox, y0 + oy)) return undefined;
+    const out: Item[] = [], S = 5;
+    if (![0, C / 2, C].some((a) => [0, C / 2, C].some((b) => this.world.mossAt(x0 + a, y0 + b) > 0.5))) return out;
+    for (let j = 0; j < C; j += S) for (let i = 0; i < C; i += S) {
+      const ax = x0 + i, ay = y0 + j, rock = this.solid(ax, ay);
+      // ¿Pasa el borde entre este punto y el de al lado o el de debajo?
+      const [dx, dy] = this.solid(ax, ay + S) !== rock ? [0, 1] : this.solid(ax + S, ay) !== rock ? [1, 0] : [0, 0];
+      if (!dx && !dy) continue;
+      const r = (k: number) => hash(this.seed * 8317 + k, ax * 7919 + ay);
+      if (r(1) < 0.2 || vnoise(ax * 0.05 + 11.7, ay * 0.05 + 4.1) + (r(2) - 0.5) * 0.2 < 1 - MOSS_TUFT_COVER) continue;
+      let k = 1;
+      while (this.solid(ax + dx * k, ay + dy * k) === rock) k++;
+      if (rock) k--;                                                      // (el primer píxel de roca)
+      const x = ax + dx * k, y = ay + dy * k;
+      if (this.world.mossAt(x, y) < 0.62 || y < this.world.surfaceHeight(x) + Math.max(CAVE_PROP_MIN_DEPTH, BADLANDS_FORM_BELOW) || this.world.sandAt(x, y) > 0.45) continue;
+      if (out.some((o) => Math.hypot(o.x - x, o.y - y) < S)) continue;
+      // Hacia dónde mira la roca
+      let nx = 0, ny = 0;
+      for (let oy = -4; oy <= 4; oy++) for (let ox = -4; ox <= 4; ox++) if (!this.solid(x + ox, y + oy)) { nx += ox; ny += oy; }
+      const l = Math.hypot(nx, ny);
+      if (l < 1) continue;
+      nx /= l; ny /= l;
+      const flip = r(3) < 0.5 ? -1 : 1, sunk = Math.floor(r(4) * 6), lean = (r(5) - 0.5) * 2 * GRASS_LEAN;
+      const it = this.place(def, Math.round(x - nx * sunk), Math.round(y - ny * sunk), (Math.atan2(nx, -ny) + lean) * flip, flip, r(6) * 6.283);
+      it.still = true;
+      out.push(it);
     }
     return out;
   }
@@ -358,6 +455,7 @@ export class Props {
     const m = PROP_SPAWN_MARGIN;
     const drop = (it: Item | null) => { if (it) this.remove(it); };
     const dropAll = (l: Item[] | null) => { if (l) for (const it of l) this.remove(it); };
+    this.roots.update(viewX, viewY, viewW, viewH, m);
     // Superficie y losas: por tramos
     const a = Math.floor((viewX - m) / PROP_SLOT), b = Math.ceil((viewX + viewW + m) / PROP_SLOT), keep = m * 2 / PROP_SLOT;
     const inSlots = (k: number) => k >= a - keep && k <= b + keep;
@@ -385,7 +483,13 @@ export class Props {
     refresh(this.cells, cellKeys(), (key) => {
       const cx = Math.round(key / 92821), cy = key - cx * 92821;
       return cx >= x0 - kc && cx <= x1 + kc && cy >= y0 - kc && cy <= y1 + kc;
-    }, (key) => { const cx = Math.round(key / 92821); return this.spawnCave(cx, key - cx * 92821); }, dropAll);
+    }, (key) => { const cx = Math.round(key / 92821); 
+      const moss = this.spawnMoss(cx, key - cx * 92821);
+      if (!moss) return undefined;
+      const props = this.spawnCave(cx, key - cx * 92821);
+      if (props === undefined) { for (const it of moss) this.remove(it); return undefined; }
+      return moss.length ? [...moss, ...props ?? []] : props;
+    }, dropAll);
   }
 
   /** Lo opaco que es lo que crece en la superficie de x0 a x1 (delante de una casa se va con la fachada) */
@@ -438,6 +542,7 @@ export class Props {
   animate(dt: number, p: BodyState, others: readonly Toucher[] = []) {
     dt = Math.min(dt, 1 / 30);
     this.time += dt;
+    this.roots.animate(dt, p, others);
     const t = this.time;
     const all: (Item | null)[] = [...this.slabSlots.values()];
     for (const l of [...this.slots.values(), ...this.cells.values()]) if (l) all.push(...l);

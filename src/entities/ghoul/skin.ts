@@ -14,7 +14,7 @@ export const TONES: [number, number, number][] = [[184, 166, 140], [160, 100, 78
 /** Las piezas de su dibujo con otro color de piel. Lo negro (ojos, nariz, boca) y los dientes se quedan como están */
 export function dye(tex: Record<string, Texture>, tone: [number, number, number]): Record<string, Texture> {
   const parts = Object.entries(tex).map(([name, t]) => {
-    const cv = document.createElement('canvas'), g = cv.getContext('2d')!;
+    const cv = document.createElement('canvas'), g = cv.getContext('2d', { willReadFrequently: true })!;
     cv.width = t.width; cv.height = t.height;
     g.drawImage(t.source.resource as CanvasImageSource, 0, 0);
     return { name, cv, g, img: g.getImageData(0, 0, cv.width, cv.height) };
@@ -56,7 +56,7 @@ function rash(full: (x: number, y: number) => boolean, w: number, h: number, see
 
 /** Rojo = altura. Azul, y verde hasta la mitad = dos repartos de ronchas; de la mitad para arriba, el verde es sangre (blood.ts) */
 export function skinRelief(t: Texture, seed: number): Texture {
-  const cv = document.createElement('canvas'), w = cv.width = t.width, h = cv.height = t.height, g = cv.getContext('2d')!;
+  const cv = document.createElement('canvas'), w = cv.width = t.width, h = cv.height = t.height, g = cv.getContext('2d', { willReadFrequently: true })!;
   g.drawImage(t.source.resource as CanvasImageSource, 0, 0);
   const img = g.getImageData(0, 0, w, h), px = img.data, n = w * h;
   const full = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && px[(y * w + x) * 4 + 3] > 127;

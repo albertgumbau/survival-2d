@@ -2,21 +2,17 @@ import { Container, Renderer, Texture, UniformGroup } from 'pixi.js';
 import { LightMaps } from '../render/lightMaps';
 import { Lighting, buildNormalMap, buildAtlas, tilePixels, type TilePixels } from '../render/lighting';
 import { Chunk } from './chunk';
-import { WorldGenerator, type ChunkData } from './gen/generator';
-import { FIELD_SIZE } from './gen/field';
+import { WorldGenerator, type ChunkData, type Job } from './gen/generator';
+import { Crew } from './gen/crew';
 import type { Building } from './gen/buildings';
 import type { HouseSite } from './gen/houses';
 import { Tile, blocksLight } from './tiles';
-import { rgb } from '../util/math';
 import {
-  WORLD_AHEAD, MOUNTAIN_CELL, RUIN_CELL, OCC_MARGIN, OCC_TEXEL, PRINT_MAX, PRINT_RECOVER, PRINT_WIDTH, PRINT_DEPTH, CHUNK_SIZE, GEN_STEP, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
-  ROCK_COLOR, CAVE_BACKGROUND_COLOR, SAND_GRIT, SAND_GRIT_CLUMP, SHADOW_SOFT, LIGHT_HAZE, CAVE_WALL_TEXTURE, CAVE_WALL_BRIGHTNESS,
-  FLASH_RANGE, FLASH_ANGLE, FLASH_SOFT, FLASH_FRINGE, FLASH_INTENSITY, FLASH_COLOR, FLASH_EDGE_COLOR, FLASH_RINGS, FLASH_STREAKS, FLASH_SPOT_BRIGHTNESS, FLASH_SPOT_ELONGATION, FLASH_BEAM_AIR, FLASH_SPILL, FLASH_SPILL_ANGLE, TERRAIN_PIXEL_SIZE, EDGE_ROUGHNESS, EDGE_ROUGHNESS_FREQUENCY, DIRT_ROUGHNESS, DIRT_GRAIN_CLUMP, MOSS_DEPTH, MOSS_GLOW, GRASS_DEPTH, GRASS_AMOUNT,
-  ROCK_LIGHT_DEPTH, ROCK_DEEP_LIGHT, ROCK_FADE_TAIL, ROCK_FADE_DITHER, ROCK_FADE_STONES, ROCK_FADE_NOTCH, EDGE_STONE_DEPTH, EDGE_STONE_CUT, CAVE_WALL_SHADOW, CAVE_WALL_SHADOW_WIDTH, EDGE_BEVEL, EDGE_BEVEL_STRENGTH, TEXTURE_NORMAL_STRENGTH, LIGHT_STEPS } from '../config';
+  WORLD_AHEAD, AHEAD_TIME, CHUNK_LEAD, CHUNK_BUDGET, OCC_MARGIN, OCC_TEXEL, PRINT_MAX, PRINT_RECOVER, PRINT_WIDTH, PRINT_DEPTH, CHUNK_SIZE, CHUNK_LOAD_MARGIN, CHUNKS_PER_FRAME,
+  LIGHT_HAZE, FLASH_INTENSITY, FLASH_RINGS, FLASH_STREAKS, FLASH_SPOT_ELONGATION, TERRAIN_PIXEL_SIZE,
+} from '../config';
 
 const key = (cx: number, cy: number) => cx * 0x200000 + cy;   // (un número: como texto, cada consulta crearía una cadena)
-
-const rad = (deg: number) => (deg * Math.PI) / 180;
 
 /** Un trozo del mundo con sus propios choques. tiles: 0 = lo que diga el terreno, 1 = aire, 2 = sólido, 3 = suelo fino (plataforma) */
 export interface TilePatch { x: number; y: number; w: number; h: number; tiles: Uint8Array }
@@ -30,48 +26,26 @@ export class World {
   private lastKey = NaN;
   private lastChunk: Chunk | undefined;
   private generator: WorldGenerator;
-  // Al moverse, los chunks se generan en otro hilo (gen/worker.ts): pedidos y ya generados, a falta de montar
-  private worker: Worker;
-  private pending = new Set<number>();
-  private ready: (ChunkData & { cx: number; cy: number })[] = [];
-  /** Valores que comparten todos los chunks en el shader */
+  /** Al moverse, el mundo se calcula en otros hilos */
+  readonly crew: Crew;
+  /** Valores que comparten todos los chunks en el shader (los que no cambian nunca van escritos en él: render/shaders/fixed.ts) */
   readonly shared = new UniformGroup({
-    uRock: { value: new Float32Array(rgb(ROCK_COLOR)), type: 'vec3<f32>' },
-    uCave: { value: new Float32Array(rgb(CAVE_BACKGROUND_COLOR)), type: 'vec3<f32>' },
-    uCaveTex: { value: CAVE_WALL_TEXTURE, type: 'f32' },
-    uCaveTexBright: { value: CAVE_WALL_BRIGHTNESS, type: 'f32' },
     uPPU: { value: 1, type: 'f32' },
     uUnlit: { value: 0, type: 'f32' },             // 1 = sin iluminación (tecla H): colores tal cual
     uPixel: { value: 1, type: 'f32' },
-    uRough: { value: EDGE_ROUGHNESS, type: 'f32' },
-    uRoughFreq: { value: EDGE_ROUGHNESS_FREQUENCY, type: 'f32' },
-    uDirtRough: { value: DIRT_ROUGHNESS, type: 'f32' },
-    uMossDepth: { value: MOSS_DEPTH, type: 'f32' },
-    uMossGlow: { value: MOSS_GLOW, type: 'f32' },
     uMudPools: { value: new Float32Array(32), type: 'vec4<f32>', size: 8 },
     uMudCount: { value: 0, type: 'f32' },
     uMudWidth: { value: 14, type: 'f32' },
-    uGrassDepth: { value: GRASS_DEPTH, type: 'f32' },
-    uGrassAmount: { value: GRASS_AMOUNT, type: 'f32' },
     uZoom: { value: 1, type: 'f32' },             // zoom del mapa (1 = normal): píxeles de mundo por píxel de la imagen de sprites
     // Pantano a lo largo de la vista (20 muestras, cada uSwampRect.y píxeles desde uSwampRect.x): hierba por todo
     uSwamp: { value: new Float32Array(20), type: 'vec4<f32>', size: 5 },
+    uGrassTone: { value: new Float32Array(20), type: 'vec4<f32>', size: 5 },   // su color en esas mismas muestras (ver grassTone)
     uPrints: { value: new Float32Array(64), type: 'vec4<f32>', size: 16 },   // huellas en la arena: x, y (suelo), fuerza (0..1), -
     uPrintCount: { value: 0, type: 'f32' },
     uSwampRect: { value: new Float32Array(2), type: 'vec2<f32>' },
-    uDirtClump: { value: DIRT_GRAIN_CLUMP, type: 'f32' },
-    uWorldPerUV: { value: FIELD_SIZE * GEN_STEP, type: 'f32' }, // la textura del campo cubre FIELD_SIZE muestras de GEN_STEP píxeles
-    uRockDepth: { value: ROCK_LIGHT_DEPTH, type: 'f32' },
-    uRockDeep: { value: ROCK_DEEP_LIGHT, type: 'f32' },
-    uRockTail: { value: ROCK_FADE_TAIL, type: 'f32' },
-    uRockDither: { value: ROCK_FADE_DITHER, type: 'f32' },
-    uRockStones: { value: ROCK_FADE_STONES, type: 'f32' },
-    uRockNotch: { value: ROCK_FADE_NOTCH, type: 'f32' },
-    uSandGrit: { value: SAND_GRIT, type: 'f32' },
     uShut: { value: 0, type: 'f32' },
     uOccRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uBad: { value: 0, type: 'f32' },
-    uShadowSoft: { value: SHADOW_SOFT, type: 'f32' },
     uLmRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uGiRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uGiPrevRect: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
@@ -79,20 +53,7 @@ export class World {
     uShRect: { value: new Float32Array([0, 0, 512, 512]), type: 'vec4<f32>' },
     uFlash: { value: new Float32Array([0, 0, 0, 0]), type: 'vec4<f32>' },
     uFlashTarget: { value: new Float32Array([0, 0, 0, FLASH_SPOT_ELONGATION]), type: 'vec4<f32>' },
-    uFlashSpot: { value: new Float32Array([FLASH_SPOT_BRIGHTNESS, FLASH_BEAM_AIR, FLASH_SPILL, rad(FLASH_SPILL_ANGLE)]), type: 'vec4<f32>' },
-    uFlashCone: { value: new Float32Array([FLASH_RANGE, rad(FLASH_ANGLE), rad(FLASH_SOFT), rad(FLASH_FRINGE)]), type: 'vec4<f32>' },
-    uFlashColor: { value: new Float32Array(rgb(FLASH_COLOR)), type: 'vec3<f32>' },
-    uFlashEdge: { value: new Float32Array(rgb(FLASH_EDGE_COLOR)), type: 'vec3<f32>' },
     uFlashFx: { value: new Float32Array([FLASH_INTENSITY, FLASH_RINGS, FLASH_STREAKS, LIGHT_HAZE]), type: 'vec4<f32>' },
-    uSandClump: { value: SAND_GRIT_CLUMP, type: 'f32' },
-    uChipDepth: { value: EDGE_STONE_DEPTH, type: 'f32' },
-    uChipCut: { value: EDGE_STONE_CUT, type: 'f32' },
-    uCaveShadow: { value: CAVE_WALL_SHADOW, type: 'f32' },
-    uCaveShadowWidth: { value: CAVE_WALL_SHADOW_WIDTH, type: 'f32' },
-    uBevel: { value: EDGE_BEVEL, type: 'f32' },
-    uBevelStrength: { value: EDGE_BEVEL_STRENGTH, type: 'f32' },
-    uTexNormal: { value: TEXTURE_NORMAL_STRENGTH, type: 'f32' },
-    uSteps: { value: LIGHT_STEPS, type: 'f32' },
     ...Lighting.uniforms(),
   });
   /** Los mapas de luz de la zona visible (obstáculos, luz, sombras, pared de fondo) */
@@ -108,13 +69,11 @@ export class World {
   /** La tierra y la arena, en píxeles: la roca que trepa por las casas es la misma */
   readonly ground: { rock: TilePixels; sand: TilePixels };
 
-  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, mossTexture: Texture, mudTexture: Texture, grassTexture: Texture, slabTexture: Texture, concreteTexture: Texture, metalTexture: Texture, slateTexture: Texture, cobbleTexture: Texture) {
+  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, mudTexture: Texture, grassTexture: Texture, slabTexture: Texture, concreteTexture: Texture, metalTexture: Texture, slateTexture: Texture, cobbleTexture: Texture) {
     this.generator = new WorldGenerator(seed);
-    this.worker = new Worker(new URL('./gen/worker.ts', import.meta.url), { type: 'module' });
-    this.worker.postMessage({ seed });
-    this.worker.onmessage = (e) => { if ('kind' in e.data) this.generator.give(e.data); else { this.pending.delete(key(e.data.cx, e.data.cy)); this.ready.push(e.data); } };
+    this.crew = new Crew(seed, this.generator, key);
     // Sin suavizado y repitiéndose. Con mipmaps, para que al alejar la vista se promedie.
-    for (const t of [rockTexture, sandTexture, mossTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture]) {
+    for (const t of [rockTexture, sandTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture]) {
       const src = t.source;
       src.autoGenerateMipmaps = true;
       src.style.addressMode = 'repeat';
@@ -130,7 +89,7 @@ export class World {
     this.slabNormal = buildNormalMap(slabTexture);
     // Materiales secundarios en dos tiras (color y relieve), por el límite de 16 texturas del shader. El orden es el de
     // los índices de matA/matN en shaders/terrain.ts
-    this.matA = buildAtlas([slabTexture, concreteTexture, metalTexture, mossTexture, mudTexture, grassTexture, slateTexture, cobbleTexture]);
+    this.matA = buildAtlas([slabTexture, concreteTexture, metalTexture, mudTexture, grassTexture, slateTexture, cobbleTexture]);
     this.matN = buildAtlas([this.slabNormal, buildNormalMap(concreteTexture), buildNormalMap(metalTexture), buildNormalMap(slateTexture), buildNormalMap(cobbleTexture)]);
   }
 
@@ -143,7 +102,7 @@ export class World {
     // ¿Hay formaciones en la zona? (su pared de fondo tapa la luz y deja haces por sus huecos)
     const r = this.shared.uniforms.uOccRect as Float32Array;
     let bad = 0;
-    for (let k = 0; k <= 16 && !bad; k++) if (this.generator.formAt(r[0] + r[2] * k / 16)) bad = 1;
+    for (let k = 0; k <= 16 && !bad; k++) { const x = r[0] + r[2] * k / 16; if (this.knows(x) && this.generator.formAt(x)) bad = 1; }
     this.shared.uniforms.uBad = bad;
   }
 
@@ -227,8 +186,15 @@ export class World {
 
   /** Hierba en la columna x (0..1): cerca del agua */
   grassAt(x: number) { return this.generator.grassAt(x); }
+  /** De qué color es la hierba en la columna x: 0 = verde (junto al agua), 1 = seca, 2 = la de las montañas (no entre las formaciones de los badlands) */
+  grassTone(x: number) {
+    const s = (v: number) => { const t = Math.max(0, Math.min(1, v)); return t * t * (3 - 2 * t); };
+    const dry = s((0.85 - this.generator.grassAt(x)) / 0.4);
+    return dry + (2 - dry) * s((this.generator.mountainAt(x) * (1 - Math.min(1, this.generator.badlandsAt(x) * 2)) - 0.2) / 0.6);
+  }
   /** Casas que tocan las columnas x0..x1, la del tramo c y la de la columna x (con margen) */
-  housesNear(x0: number, x1: number): HouseSite[] { return this.generator.houses.near(x0, x1); }
+  /** (Solo las que ya se sabe dónde van: de los tramos lejanos se encargan otros hilos y no se espera a que lo digan) */
+  housesNear(x0: number, x1: number): HouseSite[] { return this.generator.houses.near(x0, x1, true); }
   houseSite(c: number) { return this.generator.houses.site(c); }
   houseAt(x: number, margin = 0): HouseSite | null { return this.housesNear(x - margin, x + margin)[0] ?? null; }
   /** Edificios que tocan las columnas x0..x1, y el de la columna x (con margen) */
@@ -249,7 +215,8 @@ export class World {
     const step = 40 * Math.max(1, Math.ceil((viewW + 200) / 19 / 40)), x0 = Math.floor((viewX - 100) / step) * step;
     const s = this.shared.uniforms.uSwamp as Float32Array;
     // (lo que se manda es la hierba: cerca del agua)
-    for (let i = 0; i < 20; i++) s[i] = this.generator.grassAt(x0 + i * step);
+    const c = this.shared.uniforms.uGrassTone as Float32Array;
+    for (let i = 0; i < 20; i++) { const x = x0 + i * step, ok = this.knows(x); s[i] = ok ? this.generator.grassAt(x) : 0; c[i] = ok ? this.grassTone(x) : 0; }
     (this.shared.uniforms.uSwampRect as Float32Array).set([x0, step]);
   }
 
@@ -286,6 +253,9 @@ export class World {
     return 0;
   }
 
+  /** ¿Está ya puesto lo que se construye en la columna x? */
+  builtAt(x: number): boolean { return this.patches.some((p) => x >= p.x && x < p.x + p.w); }
+
   /** ¿Está este punto en una casa (en sus paredes o dentro)? */
   inHouse(x: number, y: number): boolean { return this.patchAt(x, y) > 0; }
 
@@ -312,54 +282,66 @@ export class World {
     u.uPixel = TERRAIN_PIXEL_SIZE > 0 ? TERRAIN_PIXEL_SIZE / zoom : ppu;
   }
 
-  /** Pide a tiempo lo que tarda en saberse de los tramos que vienen: si no, se calcularía aquí de golpe al llegar (un tirón) */
-  private asked = new Set<string>();
-  private lookAhead(x0: number, x1: number) {
-    for (const [kind, size] of [['mountain', MOUNTAIN_CELL], ['ruin', RUIN_CELL]] as const) {
-      for (let c = Math.floor((x0 - WORLD_AHEAD) / size); c <= Math.floor((x1 + WORLD_AHEAD) / size); c++) {
-        const k = kind + c;
-        if (!this.asked.has(k)) { this.asked.add(k); this.worker.postMessage({ kind, c }); }
-      }
-    }
+  /** Pide a tiempo lo que tarda en saberse de los tramos que vienen, primero lo más cercano y más allá por donde se va. ¿Está ya todo? */
+  private lookAhead(x0: number, x1: number, y0: number, y1: number, vx: number): boolean {
+    const far = WORLD_AHEAD + (x1 - x0), a = x0 - far - Math.max(0, -vx) * AHEAD_TIME, b = x1 + far + Math.max(0, vx) * AHEAD_TIME, mid = (x0 + x1) / 2;
+    const jobs: Job[] = this.generator.ground(a, b);
+    jobs.push(...this.generator.features(a, b));
+    jobs.push(...this.generator.cavesNear(a, b, y0 - 600, y1 + 600));
+    const off = (j: Job) => Math.abs(this.generator.middle(j) - mid);
+    let all = true;
+    for (const j of jobs.sort((p, q) => off(p) - off(q))) if (!this.crew.want(j, true)) all = false;
+    return all;
   }
 
-  /** Llamar cada frame con la zona visible (en píxeles de juego del mundo) */
+  private sure = new Set<number>();
+  /** ¿Se sabe ya cómo es el suelo alrededor de x? Si no, se encarga y hay que esperar: preguntar su altura lo calcularía aquí mismo, y es medio segundo */
+  knows(x: number): boolean {
+    const c = Math.floor(x / 512);
+    if (this.sure.has(c)) return true;
+    const jobs = this.generator.ground(c * 512 - 1000, c * 512 + 1512);
+    jobs.push(...this.generator.features(c * 512, c * 512 + 511));
+    const ok = jobs.map((j) => this.crew.want(j)).every(Boolean);
+    if (ok) this.sure.add(c);
+    return ok;
+  }
+
+  private last = { x: 0, y: 0, t: 0, vx: 0, vy: 0, ahead: 0, all: false };
+  /** Llamar cada frame con la zona visible (en píxeles de juego del mundo). maxNew = cuántos se montan como mucho */
   update(viewX: number, viewY: number, viewW: number, viewH: number, maxNew = CHUNKS_PER_FRAME) {
-    this.lookAhead(viewX, viewX + viewW);
-    const minCx = Math.floor(viewX / CHUNK_SIZE) - CHUNK_LOAD_MARGIN;
-    const maxCx = Math.floor((viewX + viewW) / CHUNK_SIZE) + CHUNK_LOAD_MARGIN;
-    const minCy = Math.floor(viewY / CHUNK_SIZE) - CHUNK_LOAD_MARGIN;
-    const maxCy = Math.floor((viewY + viewH) / CHUNK_SIZE) + CHUNK_LOAD_MARGIN;
+    const now = performance.now(), L = this.last, dt = Math.max(1e-3, (now - L.t) / 1000), x = viewX + viewW / 2, y = viewY + viewH / 2;
+    // A qué velocidad va la vista (px/s): se carga antes lo de por donde se va. (Un salto a otro sitio no cuenta)
+    const jump = dt > 0.5 || Math.abs(x - L.x) > viewW * 0.5 || Math.abs(y - L.y) > viewH * 0.5, k = 1 - Math.exp(-dt / 0.15);
+    L.vx = jump ? 0 : L.vx + ((x - L.x) / dt - L.vx) * k; L.vy = jump ? 0 : L.vy + ((y - L.y) / dt - L.vy) * k;
+    L.x = x; L.y = y; L.t = now;
+    const m = CHUNK_LOAD_MARGIN, lead = (v: number, size: number) => Math.max(-size / 2, Math.min(size / 2, v * CHUNK_LEAD));
+    const lx = lead(L.vx, viewW), ly = lead(L.vy, viewH);
+    const minCx = Math.floor((viewX + Math.min(0, lx)) / CHUNK_SIZE) - m, maxCx = Math.floor((viewX + viewW + Math.max(0, lx)) / CHUNK_SIZE) + m;
+    const minCy = Math.floor((viewY + Math.min(0, ly)) / CHUNK_SIZE) - m, maxCy = Math.floor((viewY + viewH + Math.max(0, ly)) / CHUNK_SIZE) + m;
 
-    // Cargar los que faltan, empezando por el centro, con límite por frame
-    const centerX = (minCx + maxCx) / 2;
-    const centerY = (minCy + maxCy) / 2;
-    const missing: [number, number][] = [];
-    for (let cy = minCy; cy <= maxCy; cy++) {
-      for (let cx = minCx; cx <= maxCx; cx++) {
-        if (!this.chunks.has(key(cx, cy))) missing.push([cx, cy]);
-      }
-    }
-    missing.sort((a, b) =>
-      Math.hypot(a[0] - centerX, a[1] - centerY) - Math.hypot(b[0] - centerX, b[1] - centerY));
-
-    const inView = (cx: number, cy: number) => cx >= minCx && cx <= maxCx && cy >= minCy && cy <= maxCy;
     if (maxNew === Infinity) {
       // Todo de golpe aquí mismo, para que no salga a trozos
-      for (const [cx, cy] of missing) this.addChunk(cx, cy, this.generator.generateChunk(cx, cy));
+      for (let cy = minCy; cy <= maxCy; cy++) for (let cx = minCx; cx <= maxCx; cx++) if (!this.chunks.has(key(cx, cy))) this.addChunk(cx, cy, this.generator.generateChunk(cx, cy));
     } else {
-      // Lo que ya llegó del otro hilo se monta (si aún hace falta), y se piden los que faltan, los más cercanos antes
-      for (const d of this.ready.splice(0)) if (inView(d.cx, d.cy) && !this.chunks.has(key(d.cx, d.cy))) this.addChunk(d.cx, d.cy, d);
-      let asked = this.pending.size;
-      for (const [cx, cy] of missing) {
-        if (asked >= maxNew + 2) break;
-        const k = key(cx, cy);
-        if (this.pending.has(k) || this.chunks.has(k)) continue;
-        this.pending.add(k);
-        this.worker.postMessage({ cx, cy });
-        asked++;
+      // Lo que ya llegó de los otros hilos se monta (si aún hace falta), sin pasarse de tiempo
+      for (let n = 0; n < maxNew && this.crew.arrived && performance.now() - now < CHUNK_BUDGET; ) {
+        const d = this.crew.take()!;
+        if (d.cx < minCx || d.cx > maxCx || d.cy < minCy || d.cy > maxCy || this.chunks.has(key(d.cx, d.cy))) continue;
+        this.addChunk(d.cx, d.cy, d); n++;
       }
+      // Y se piden los que faltan: primero lo que se ve, desde el centro, y luego los de alrededor
+      const missing: { cx: number; cy: number; d: number }[] = [], px = x + lx / 2, py = y + ly / 2;
+      for (let cy = minCy; cy <= maxCy; cy++) for (let cx = minCx; cx <= maxCx; cx++) {
+        const q = key(cx, cy);
+        if (this.chunks.has(q) || this.crew.isPending(q)) continue;
+        const X = cx * CHUNK_SIZE, Y = cy * CHUNK_SIZE, seen = X + CHUNK_SIZE > viewX && X < viewX + viewW && Y + CHUNK_SIZE > viewY && Y < viewY + viewH;
+        missing.push({ cx, cy, d: Math.hypot(X + CHUNK_SIZE / 2 - px, Y + CHUNK_SIZE / 2 - py) + (seen ? 0 : 1e5) });
+      }
+      missing.sort((a, b) => a.d - b.d);
+      for (let i = 0; i < missing.length && i < 80; i++) if (!this.crew.chunk(missing[i].cx, missing[i].cy)) break;
     }
+    // (mientras falte algo, en cada fotograma: así ningún hilo se queda esperando)
+    if (now - L.ahead > 100 || jump || !L.all) { L.ahead = now; L.all = this.lookAhead(viewX, viewX + viewW, viewY, viewY + viewH, L.vx); }
 
     // Descargar los que quedan lejos
     for (const [k, chunk] of this.chunks) {
@@ -379,13 +361,18 @@ export class World {
     }
   }
 
-  /** Al arrancar: genera lo que se verá primero, dejando respirar al navegador entre trozo y trozo */
-  async preload(viewX: number, viewY: number, viewW: number, viewH: number, breathe: () => Promise<void>) {
+  /** Al arrancar: lo que hace falta para saber la altura del suelo alrededor de x */
+  async prepare(x: number) { for (const want = this.generator.ground(x - 1500, x + 1500);;) { if (want.map((j) => this.crew.want(j)).every(Boolean)) return; await this.crew.next(); } }
+
+  /** Al arrancar: espera a lo que se verá primero */
+  async preload(viewX: number, viewY: number, viewW: number, viewH: number) {
     const at = (v: number) => Math.floor(v / CHUNK_SIZE), m = CHUNK_LOAD_MARGIN;
-    for (let cy = at(viewY) - m; cy <= at(viewY + viewH) + m; cy++) for (let cx = at(viewX) - m; cx <= at(viewX + viewW) + m; cx++) {
-      if (this.chunks.has(key(cx, cy))) continue;
-      this.addChunk(cx, cy, this.generator.generateChunk(cx, cy));
-      await breathe();
+    for (;;) {
+      let all = true;
+      for (let d; (d = this.crew.take());) if (!this.chunks.has(key(d.cx, d.cy))) this.addChunk(d.cx, d.cy, d);
+      for (let cy = at(viewY) - m; cy <= at(viewY + viewH) + m; cy++) for (let cx = at(viewX) - m; cx <= at(viewX + viewW) + m; cx++) if (!this.chunks.has(key(cx, cy))) { all = false; this.crew.chunk(cx, cy); }
+      if (all) return;
+      await this.crew.next();
     }
   }
 

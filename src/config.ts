@@ -9,6 +9,8 @@ export const TOUCH_MIN_WIDTH = 240;    // con el móvil de pie: lo menos que se 
 export const TOUCH_STICK = 52;         // joysticks del móvil: radio (px de la página)...
 export const TOUCH_RUN = 0.98;         // ...a partir de dónde se corre (1 = el borde)...
 export const TOUCH_AIM_HOLD = 0.35;    // ...y lo que sigue apuntando al soltar el de pegar (s)
+export const TOUCH_KEY = 32;           // botones con las letras de las teclas: lado (px de la página)
+export const LATER_REACH = 500;        // al cargar: con una casa o un nido a menos de tantos px de la vista se espera también a sus shaders
 export const PIXEL_SCALE = 0;          // 0 = automático según TARGET_GAME_HEIGHT; o un entero fijo (2, 3, 4...)
 // El terreno se dibuja aparte de los sprites, por eso puede tener un pixel más fino.
 export const TERRAIN_PIXEL_SIZE = 3;   // píxeles de pantalla por píxel de terreno: 1 = lo más fino; 0 = igual que los sprites; 2, 3...
@@ -19,7 +21,6 @@ export const SKY_TOP_COLOR = 0xffecb5;         // cielo, arriba de la pantalla
 export const SKY_BOTTOM_COLOR = 0xff2e00;      // cielo, abajo de la pantalla
 export const TERRAIN_TEXTURE = './assets/tiles/earthy_ground.png';   // textura de la roca (cada píxel de la imagen = un píxel de terreno)
 export const SAND_TEXTURE = './assets/tiles/sand.png';               // textura de los parches de arena
-export const MOSS_TEXTURE = './assets/tiles/yellow_moss.png';        // musgo del bioma de setas (capa sobre los suelos de las cuevas)
 export const ROCK_COLOR = 0x7f6369;            // roca sólida
 export const CAVE_BACKGROUND_COLOR = 0x2b2226; // hueco de cueva (aire bajo tierra)
 
@@ -40,7 +41,7 @@ export const ROCK_FADE_DITHER = 0.8;           // tramado de píxeles al pasar d
 export const ROCK_DEEP_LIGHT = 0.3;            // luz que queda en el interior de la roca, lejos de cualquier borde
 export const ROCK_FADE_STONES = 1.5;            // cuánto siguen las piedras de la textura el paso a negro: 0 = corte liso, más alto = más orgánico
 export const ROCK_FADE_NOTCH = 1;           // muescas en las piedras al fundirse en el negro (0 = bordes redondos, más alto = más mordidas)
-export const EDGE_STONE_DEPTH = 2;           // en el borde del terreno se borran las juntas entre piedras hasta esta profundidad (píxeles; 0 = borde liso)
+export const EDGE_STONE_DEPTH = 3;           // en el borde del terreno se borran las juntas entre piedras hasta esta profundidad (píxeles; 0 = borde liso)
 export const EDGE_STONE_CUT = 0.6;            // qué parte de la junta se borra: más alto = huecos más grandes entre piedras
 export const CAVE_WALL_SHADOW = 1;             // luz del fondo de la cueva pegado a las paredes (1 = sin sombra, más bajo = sombra de contacto)
 export const CAVE_WALL_SHADOW_WIDTH = 28;      // anchura de esa sombra (píxeles)
@@ -59,6 +60,7 @@ export const BACK_BASE = 0.6;                  // luz de base de todo el fondo (
 export const BACK_RELIEF = 0.5;                // relieve de las piedras del fondo (el terreno tiene más)
 export const ROCK_VARIATION = 0.14;            // manchas grandes más claras y más oscuras en el terreno (0 = todo igual)
 export const MAX_LIGHTS = 16;
+export const LIGHT_SWAP = 0.4;                 // con más luces que sitios, lo que tarda una en apagarse y otra en encenderse (s)
 // Sombras de las luces dinámicas: cada píxel lanza un rayo hacia cada luz por el campo del terreno, a saltos (sphere tracing)
 export const SHADOW_STEPS = 32;                // saltos máximos por rayo (más = sombras correctas más lejos, pero más caro)
 export const SHADOW_PENUMBRA = 5;              // borde de las sombras: más bajo = penumbra más ancha (se abre con la distancia al obstáculo)
@@ -116,7 +118,10 @@ export const NEW_SEED_KEY = 'KeyR';      // al pulsarla, se carga un mundo nuevo
 export const CHUNK_LOAD_MARGIN = 1;
 // Máximo de chunks generados por frame (para que no se trabe)
 export const WORLD_AHEAD = 4000;               // montañas y ruinas se buscan (en otro hilo) a tantos px de la vista
-export const CHUNKS_PER_FRAME = 1;
+export const AHEAD_TIME = 1.5;                 // ...y a lo que se recorre en tantos segundos por donde se va
+export const CHUNK_LEAD = 0.5;                 // los trozos, a lo que se recorre en tantos segundos
+export const CHUNK_BUDGET = 5;                 // ms por fotograma, como mucho, montando trozos
+export const CHUNKS_PER_FRAME = 2;
 
 // ── Generación: acabado del terreno ──────────────────────
 // El terreno es un campo continuo que se calcula cada GEN_STEP píxeles y se interpola,
@@ -132,29 +137,28 @@ export const SURFACE_BG_MARGIN = 6;           // píxeles bajo la superficie a p
 
 // ── Generación: superficie ───────────────────────────────
 export const SURFACE_LEVEL = 160;        // altura media de la superficie (y hacia abajo)
-export const SURFACE_AMPLITUDE = 144;    // cuánto sube y baja la superficie
-export const SURFACE_FREQUENCY = 0.0015; // más alto = colinas más cortas
+// El relieve (ver gen/relief.ts)
+export const RELIEF_MESAS = [0.00045, 0.3];    // zonas donde abundan las mesas: su tamaño (más bajo = más largas) y qué parte del mundo son
+export const RELIEF_TILE = 4096;          // se calcula por trozos de tantos px (múltiplo de 128)
+export const RELIEF_RISE = 1100;          // lo que cambia de altura el fondo de los valles, a lo grande (px)
+export const RELIEF_MASSIF = 8600;        // de valle a valle, de media (px). Entre los dos, un macizo: sierra, monte o mesa
+export const RELIEF_VALLEY = [800, 2000]; // medio ancho de los valles: la calma entre montaña y montaña
+export const RELIEF_PASS = [350, 700];    // y de los de dentro de una cordillera, más cortos
+export const RELIEF_EPIC = 7;             // cordilleras: una cada tantos valles, de media. Terreno muy alto, de dos o tres macizos seguidos
+export const RELIEF_EPIC_RISE = [2500, 3700];   // lo que suben sus montañas (px)
+export const RELIEF_EPIC_BASE = 950;     // y lo que suben sus valles
+export const RELIEF_SWELL = 0.3;          // falda de las montañas: la parte de su altura que ya sube el terreno al acercarse
+export const RELIEF_OVERHANG = 9;        // cuánto entran y salen las capas de sus paredes (px)
 
-// ── Generación: cuevas (gusanos que excavan, como los "carvers" de Minecraft) ───────────────
-// Cada "gusano" avanza paso a paso y va vaciando elipses de tamaño variable. Se ramifican y acaban en salas.
-export const REGION_WIDTH = 2400;             // el mundo se divide en celdas de este tamaño; cada celda tiene UNA sala
-export const REGION_HEIGHT = 900;             // (todas las salas se unen con sus vecinas, así que no hay cuevas aisladas)
-export const CAVERN_WIDTH_MIN = 160;          // semianchura de las salas (en píxeles): mínima y máxima
-export const CAVERN_WIDTH_MAX = 380;
-export const CAVERN_FLATNESS = 0.7;           // altura / anchura de las salas (0.4 = bastante bajas y anchas)
-export const DIAGONAL_LINK_CHANCE = 0.5;      // probabilidad de un 2º túnel diagonal (siempre hay al menos uno a la derecha y otro diagonal)
-export const CHAMBER_CHANCE = 0.8;            // probabilidad de que a mitad de cada túnel haya una sala intermedia (más blobs)
-export const CHAMBER_SIZE = 0.8;             // tamaño de esas salas respecto a las principales
-export const TUNNEL_RADIUS_MIN = 32;          // semialtura típica de un túnel (el túnel mide el doble de alto)
-export const TUNNEL_RADIUS_MAX = 44;
-export const TUNNEL_MIN_HEIGHT = 64;          // altura mínima libre de cualquier túnel, en píxeles (que quepa el jugador)
-export const TUNNEL_WOBBLE = 22;              // cuánto serpentean los túneles, en píxeles (0 = rectos)
-export const SHAFT_CHANCE = 0.55;             // probabilidad de que una sala tenga un pozo hacia la sala de abajo (visto desde abajo: una salida por el techo)
-export const SHAFT_SURFACE_CHANCE = 0.5;      // probabilidad de pozo hacia la superficie en las salas poco profundas
-export const SHAFT_WOBBLE = 70;               // cuánto serpentean los pozos, en píxeles (nunca rectos)
-export const SHAFT_RADIUS = 42;               // semianchura de los pozos (mínimo 32: tiene que caber el jugador)
-export const ENTRANCE_CHANCE = 0.6;           // probabilidad de que una sala poco profunda tenga entrada desde la superficie
-export const ENTRANCE_MAX_DEPTH = 700;        // profundidad máxima de una sala con entrada
+// ── Generación: cuevas (ver gen/caves.ts) ───────────────
+export const CAVES = true;
+export const CAVE_ROW = 2000;             // alto de cada piso de cuevas (px); de ancho, un macizo
+export const CAVE_ROOF = 40;              // roca que queda siempre entre una cueva y el suelo de encima (px)
+export const CAVE_TUNNEL = [41, 92];      // semialtura de una galería: de un ramal a una principal
+export const CAVE_ROOM_AREA = 1.9e6;      // una sala por cada tantos px² de roca
+export const CAVE_LOOPS = 3;              // caminos de más por sistema, para que haya vueltas y no solo callejones
+export const CAVE_MOUTH_GAP = 800;        // separación entre bocas
+export const CAVE_SINKHOLE = 0.85;         // cuánto gusta una sima frente a una boca de pared
 
 // Aspecto de las paredes
 export const CAVE_SMOOTH_PASSES = 5;         // suavizado extra solo de las cuevas: redondea las uniones entre túneles y salas (0 = cortes secos)
@@ -196,8 +200,9 @@ export const MAP_KEY = 'KeyJ';              // mapa alejado con cámara libre (W
 export const GOTO_KEY = 'KeyP';             // pide unas coordenadas y lleva allí al personaje
 export const TELEPORT_KEY = 'KeyT';         // en el mapa: aparecer en la marca del centro
 export const MAP_HOLD_TO_VIEW = false;      // false = pulsar para activar/desactivar, true = solo mientras la mantienes
-export const MAP_ZOOM = 2;                  // cuántas veces más lejos (2 o 4; 4 ya carga bastante)
-export const MAP_CHUNKS_PER_FRAME = 6;      // chunks que se generan por frame en el mapa (más = carga más rápido)
+export const MAP_ZOOMS = [1, 2, 3, 4, 6, 8, 12];   // cuántas veces más lejos (enteros; con la rueda se pasa de uno a otro)
+export const MAP_ZOOM = 2;                  // el de la primera vez que se abre
+export const MAP_CHUNKS_PER_FRAME = 40;     // chunks que se generan por frame en el mapa (más = carga más rápido)
 export const MAP_MARKER_COLOR = 0xffffff;   // color de la marca de "estás aquí"
 
 // ── Cámara de prueba ─────────────────────────────────────
@@ -379,20 +384,44 @@ export const CAVE_PROP_MIN_DEPTH = 40;        // solo por debajo de tantos píxe
 export const PROP_SPAWN_MARGIN = 220;         // se crean un poco antes de entrar en pantalla (píxeles)
 export const PROPS: {
   name: string; weight: number; maxSlope: number; tilt: number; sink: number; far?: boolean; sway: number; bend?: boolean;
-  crown?: number; cave?: boolean; material?: 'plant' | 'matte' | 'rock'; glow?: { color: number; radius: number; intensity: number };
-  grass?: boolean; small?: boolean; floor?: boolean; wavy?: boolean; clump?: number;
+  crown?: number; cave?: boolean; hill?: boolean; material?: 'plant' | 'matte' | 'rock'; glow?: { color: number; radius: number; intensity: number };
+  grass?: boolean; moss?: boolean; image?: string; small?: boolean; floor?: boolean; wavy?: boolean; clump?: number;
 }[] = [
   { name: 'dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, material: 'plant' },
   { name: 'crooked_dead_tree', weight: 0.6, maxSlope: 0.45, tilt: 0.2, sink: 9, far: true, sway: 3, crown: 0.4, material: 'plant' },
+  // Abedul: solo en la hierba naranja de las montañas, a corros (ver spawnSurface)
+  { name: 'birch_1', weight: 0, maxSlope: 1.1, tilt: 0, sink: 8, far: true, sway: 3, crown: 0.35, material: 'plant', hill: true },
+  { name: 'birch_2', weight: 0, maxSlope: 1.1, tilt: 0, sink: 8, far: true, sway: 3, crown: 0.35, material: 'plant', hill: true },
   { name: 'big_dead_bush', weight: 0.8, maxSlope: 0.6, tilt: 0.35, sink: 3, far: true, sway: 4, bend: true, crown: 0.1, material: 'plant' },
   { name: 'dead_bush', weight: 2.5, maxSlope: 0.9, tilt: 0.6, sink: 2, sway: 2, bend: true, material: 'plant', small: true },
   // Hierba: no sale por tramos como los demás, sino en matas densas por donde el terreno tiene hierba
   { name: 'short_grass', weight: 0, maxSlope: 0.8, tilt: 0.5, sink: 1, sway: 3, bend: true, material: 'plant', grass: true },
-  { name: 'dry_grass', weight: 2, maxSlope: 0.8, tilt: 1, sink: 2, sway: 3, bend: true, material: 'matte', small: true, floor: true, wavy: true, clump: 3 },
+  { name: 'dry_grass', image: 'short_grass', weight: 2, maxSlope: 0.8, tilt: 1, sink: 1, sway: 3, bend: true, material: 'matte', small: true, floor: true, wavy: true, clump: 3 },
+  // Matas del musgo de las cuevas: por suelos, paredes y techos (ver spawnMoss)
+  { name: 'moss_grass', image: 'short_grass', weight: 0, maxSlope: 99, tilt: 1, sink: 1, sway: 0, bend: true, grass: true, moss: true },
   { name: 'rock', weight: 2.5, maxSlope: 1.4, tilt: 1, sink: 3, sway: 0 },
   { name: 'tall_rock', weight: 1.5, maxSlope: 1.1, tilt: 1, sink: 3, sway: 0 },
   { name: 'glowing_mushrooms', weight: 1, maxSlope: 99, tilt: 1, sink: 2, sway: 0, bend: true, cave: true, glow: { color: 0xffd060, radius: 60, intensity: 1.15 } },
 ];
+
+export const BIRCH_CHANCE = 0.9;              // en cada tramo de PROP_SLOT px de hierba naranja, dentro de un corro de abedules
+export const BIRCH_GAP = [40, 62];            // el sitio que necesita cada uno a cada lado (px): entre dos, la suma. La copa mide unos 40 a cada lado
+export const BIRCH_LONE = 0.3;                // y fuera de los corros
+
+// ── Raíces de las cuevas ──
+// Cuelgan de cualquier techo de cueva con hueco debajo y se mueven como cuerdas (ver entities/roots.ts)
+export const ROOT_CELL = 48;                  // como mucho una por celda de tantos px
+export const ROOT_CHANCE = 0.8;               // probabilidad en cada celda con techo, donde más hay
+export const ROOT_NEAR = 0.75;                // y en las entradas de las cuevas: 1 = tantas como donde más, 0 = a grupos como en lo hondo
+export const ROOT_HOUSE = 0.14;               // en las casas, de las que cabrían, cuántas salen: unas pocas
+export const ROOT_KINDS = [                   // sus dibujos: columna por la que cuelga y lo menos que asoma (px)
+  { name: 'root_1', axis: 8, min: 34 },
+  { name: 'root_2', axis: 10, min: 22 },
+];
+export const ROOT_GRAVITY = 700;              // peso (px/s²): más = se balancea más deprisa
+export const ROOT_DRAG = 0.4;                 // lo pronto que se para (1/s)
+export const ROOT_SWEEP = 13;                 // cuánto la arrastra quien pasa
+export const ROOT_DRAFT = 16;                 // cuánto la mueve el aire de la cueva (px/s²)
 
 // ── Agua (charcos en la superficie) ──
 // El generador excava cubetas pequeñas en zonas planas de la superficie (siempre las mismas para una semilla) y se
@@ -415,10 +444,26 @@ export const SLAB_TEXTURE = './assets/tiles/coarse_ground.png';   // losas de lo
 export const CONCRETE_TEXTURE = './assets/tiles/concrete.png';  // paredes y suelos de los edificios
 export const METAL_TEXTURE = './assets/tiles/metal.png';        // escaleras de los edificios (plataformas, como las losas)
 export const GRASS_TEXTURE = './assets/tiles/grass.png';
+// Toda la hierba y el musgo son el mismo dibujo (este tile y la mata short_grass) con sus dos tonos, [oscuro, claro], cambiados. El verde es el del
+// dibujo: si se repinta con otros colores, hay que ponerlos aquí
+export const GRASS_TONES = {
+  green: [[82, 86, 63], [105, 114, 76]],      // junto al agua y en el pantano
+  dry: [[86, 78, 61], [115, 104, 73]],        // lejos del agua
+  badlands: [[128, 78, 44], [176, 122, 58]],  // y en las montañas
+  moss: [[204, 153, 51], [229, 210, 87]],     // el del bioma de setas
+} as const;
 export const GRASS_DEPTH = 6;                 // grosor del musgo de la superficie (píxeles de terreno)
-export const GRASS_TUFT_SPACING = 4;
+export const GRASS_TUFT_SPACING = 6;
+export const GRASS_LEAN = 0.22;               // cuánto se inclina cada mata a un lado u otro, al azar (radianes): así un solo dibujo no se ve repetido
+export const MEADOW = [25, 330];               // y antes, en los valles, una pradera verde de tantos píxeles a cada lado del agua: casi siempre corta, a veces larga
+export const MEADOW_TUFT_COVER = 0.62;        // parte de la pradera (lo verde) que lleva matas
 export const GRASS_TUFT_COVER = 0.45;         // parte del suelo con hierba que lleva matas (salen a grupos, con claros entre medias)          // hierba (prop): una mata cada tantos píxeles, por donde hay hierba
+export const HILL_TUFT_COVER = 0.85;          // la naranja de las montañas lleva más...
+export const HILL_TUFT_SLOPE = 1.8;           // ...y crece en cuestas de hasta esta pendiente
 export const GRASS_AMOUNT = 0;                // parte de la superficie con hierba lejos del agua (0 = nada, 1 = todo)
+export const MOUNTAIN_GRASS = 0.45;           // parte de la montaña con hierba, a manchas
+export const MOSS_TUFT_COVER = 0.5;           // parte del musgo de las cuevas que lleva matas (a grupos)
+export const MOSS_TUFT_SHINE = 0.88;          // lo encendidas que están (1 = como las setas; el musgo, MOSS_GLOW)
 export const GRASS_WATER_REACH = 70;          // la hierba crece hasta tantos píxeles de la orilla (más en los lagos grandes), cada vez más rala
 export const WATER_COLOR = 0x1d333a;          // color del agua cerca de la superficie
 export const WATER_DEEP_COLOR = 0x05090c;     // color en lo hondo (gradiente según la profundidad)
@@ -478,9 +523,8 @@ export const CRITTER_CAVE_DEPTH = 50;         // solo aparecen en cuevas: al men
 
 // ── Criaturas: coleópteros ──
 // Vuelan por la superficie, se posan en sitios llanos, andan a arreones y echan a volar otra vez (o si te acercas).
-export const BEETLE_CELL = 1000;               // la superficie se divide en tramos; como mucho un coleóptero por tramo
-export const BEETLE_CHANCE = 0.275;            // probabilidad de que un tramo tenga uno
-export const BEETLE_MAX = 4;                   // cuántos a la vez como mucho
+export const BEETLE_CELL = 1000;               // la superficie se divide en tramos; como mucho un coleóptero perdido por tramo
+export const BEETLE_CHANCE = 0.03;             // probabilidad de que un tramo tenga uno perdido, lejos de su nido (raro: lo normal es verlos cerca de uno)
 export const BEETLE_FLY_SPEED = 95;            // velocidad volando (px/s)
 export const BEETLE_ALTITUDE = [50, 135];      // a qué altura sobre el suelo vuela (px)
 export const BEETLE_FLY_TIME = [6, 15];        // cuánto vuela antes de buscar dónde posarse (s)
@@ -499,12 +543,29 @@ export const NEST_TRIES = 12;                  // sitios que se prueban en cada 
 export const NEST_START_CLEAR = 700;           // ninguno a menos de tantos px del inicio
 export const NEST_AHEAD = 4500;                // se dibujan (en otro hilo) a tantos px de la vista...
 export const NEST_KEEP = 1500;                 // ...y se ponen a tantos
-export const NEST_BEETLES = 3;                 // coleópteros que viven en cada uno (como mucho, uno más que agujeros abiertos)
-export const NEST_REST = [2, 9];               // s que pasan dentro antes de volver a salir
+export const NEST_BEETLES = 3;                 // coleópteros de cada nido, como mucho (contando los que andan por ahí)
+export const NEST_BABIES = [8, 10];            // crías de cada nido (brood.ts), de..a
+export const NEST_OUT = 4;                      // bichos a la vista en un nido a la vez, como mucho (crías y adultos juntos)...
+export const NEST_BABIES_OUT = 3;              // ...y crías. Las demás, dentro
+export const BABY_OUT = [24, 45];              // s que pasa fuera cada una
+export const BABY_SPEED = 46;                  // lo deprisa que corretean (px/s)...
+export const BABY_FLEE = 88;                   // ...y huyendo
+export const BABY_SCARE = 24;                  // a cuántos px del personaje se asustan
+export const BABY_FLY = [9, 18];                // s que vuela de un tirón
+export const BABY_WALK = [2, 6];                // y s que corretea entre vuelo y vuelo
+export const BABY_AIR = 58;                    // lo deprisa que vuela, como mucho (px/s)...
+export const BABY_LIFT = 150;                  // ...y lo que acelera (px/s²; bajo = pesada)
+export const BABY_AWAY = 60;                    // no vuelan a menos de tantos px del personaje
+export const BABY_ROAM = 40;                   // lo que se apartan del nido, como mucho (px)
+export const NEST_NEAR = 260;                  // los que se quedan rondando no se apartan más de tantos px
+export const NEST_FAR = 1300;                  // y los que exploran, tantos: si ves uno, hay un nido cerca
+export const NEST_REST = [4, 14];              // s que pasan dentro antes de volver a salir
 export const NEST_SHY = 75;                    // con el personaje a menos de tantos px, no salen, y el que asomaba se esconde
 export const NEST_DENT = 2.4;                 // lo que cede la carne del nido al pisarla (píxeles)
 export const NEST_DENT_WIDTH = 9;             // a cuánto del pie abulta más
 export const NEST_DENT_DEEP = 34;             // hasta dónde se nota hacia dentro
+export const NEST_FLY = 0.5;                   // de cada vez que un escarabajo entra o sale, cuántas lo hace volando (0..1); las demás, a patas
+export const NEST_LIP = 0.8;                   // lo que se abre el agujero al pasar el cuerpo por él (px)
 export const NEST_STIR = 0.13;                // lo que empuja la piel lo que se revuelve en los agujeros llenos (parte del radio)
 
 export const BEETLE_OUCH = 1;                  // lo exagerado que es el latigazo cuando le pegan (0 = solo retrocede)
@@ -578,7 +639,7 @@ export const PUNCH_KNOCK = 150;               // lo fuerte que salen despedidas 
 // run = lo que gasta por segundo corriendo; punch = cada golpe de la serie; scrap = los del suelo; back = la parte que devuelve si da.
 // rest / walk = lo que vuelve por segundo quieto y andando; wait = s sin gastar hasta que empieza a volver; gasp = ídem si se vacía;
 // again = con cuánto puede volver a correr; low = por debajo de esto pega peor: con weak de su fuerza y slow de su velocidad, vacío; jump = la fuerza con la que salta vacío
-export const STAMINA = { run: 0.06, punch: [0.09, 0.12, 0.18], scrap: 0.07, back: 0.35, rest: 0.3, walk: 0.2, wait: 0.8, gasp: 1.3, again: 0.4, tired: 0.5, low: 0.3, weak: 0.5, slow: 0.78, jump: 0.68 };
+export const STAMINA = { run: 1 / 60, punch: [0.09, 0.12, 0.18], scrap: 0.07, back: 0.35, rest: 0.3, walk: 0.2, wait: 0.8, gasp: 1.3, again: 0.4, tired: 0.5, low: 0.3, weak: 0.5, slow: 0.78, jump: 0.68 };
 
 // Las barras de vida y stamina, bajo los pies (fx/bars.ts): below = px por debajo; smooth = s que tarda en llegar al valor; linger = s que aguanta ya llena;
 // glow = resplandor (0 = nada); zap = s que dura el chispazo cuando algo baja de golpe, zapLight, lo blanca que se pone (0..1), y zapGlow, el resplandor de más; opacity = a plena luz y a oscuras;
@@ -654,11 +715,12 @@ export const CRASH_BLOOD = [320, 400];         // estamparse contra la roca más
 export const RAGDOLL_BOUNCE = 0.25;            // rebote al chocar con la roca
 export const RAGDOLL_FRICTION = 0.75;          // rozamiento con la roca (0 = hielo, 1 = se pega)
 
-// ── Badlands: zonas de formaciones rocosas sobre la superficie ──
+// ── Badlands: grupos de formaciones rocosas repartidos por el mundo, en cualquier terreno donde quepan ──
 // Detrás, formaciones de fondo (decorado) con arcos y agujeros; delante, losas de roca que se pueden pisar: encima de
 // las formaciones, repisas a media altura y montículos en la base
-export const BADLANDS_FREQUENCY = 0.00045;     // tamaño de las zonas (más bajo = zonas más largas)
-export const BADLANDS_AMOUNT = 0.3;            // parte del mundo que es badlands (0..1)
+export const BADLANDS_CELL = 1750;             // un grupo como mucho por cada tramo de tantos px...
+export const BADLANDS_CHANCE = 0.92;           // ...con esta probabilidad (si hay un sitio que valga)
+export const BADLANDS_HALF = [170, 620];       // lo que ocupa un grupo a cada lado (px): de un arco suelto a una fila larga
 export const BADLANDS_HEIGHT = 230;            // altura de las formaciones (px sobre la superficie)
 export const BADLANDS_FORM_BELOW = 20;         // la formación sigue tantos px bajo la superficie (se junta con el fondo de cueva)
 export const BADLANDS_DEPTH = 40;             // a cuántos px del aire (hacia el sol) la formación queda ya del todo oscura
@@ -680,7 +742,7 @@ export const BADLANDS_ARCH_SHADOW = 0.7;      // cuánto sol quitan los arcos y 
 // ─── Montañas ───
 // Macizos sueltos de pizarra: crestas erosionadas en estratos inclinados y cuevas propias que bajan hasta las del subsuelo.
 export const MOUNTAIN_CELL = 5600;            // como mucho una montaña por tramo de tantos px
-export const MOUNTAIN_CHANCE = 0.65;          // probabilidad de montaña en cada tramo
+export const MOUNTAIN_CHANCE = 0;             // probabilidad de montaña de las antiguas en cada tramo (0.65 = como estaban). Apagadas: las sierras las hace el relieve
 export const MOUNTAIN_HALF = [1000, 1550];    // media anchura (px; menos de 0.28 × MOUNTAIN_CELL: no se sale de su tramo)
 export const MOUNTAIN_HEIGHT = [750, 1350];   // altura del pico sobre el terreno (px)
 export const MOUNTAIN_OVERHANG = 24;          // cuánto entran y salen las paredes (px; 0 = sin salientes)
@@ -692,6 +754,7 @@ export const MOUNTAIN_TIP = 26;               // lo que puede asomar una punta e
 export const MOUNTAIN_FORMS = 3;              // zonas con formaciones (arcos y pilares) por montaña, como mucho (0 = ninguna)
 export const MOUNTAIN_FORM_HEIGHT = 0.72;     // lo altas que son, respecto a las de los badlands
 export const MOUNTAIN_CLEAR = 700;            // no hay montañas a menos de tantos px del inicio
+export const MOUNTAIN_FOOT = 700;            // al pie de una montaña hay parches de la tierra de los valles, cada vez menos hasta tantos px de altura
 export const MOUNTAIN_SLATE_BELOW = 130;      // la pizarra sigue tantos px bajo el terreno de alrededor
 export const SLATE_TEXTURE = './assets/tiles/slate.png';
 
@@ -719,12 +782,15 @@ export const RUIN_HEIGHT = [135, 185];        // altura de lo que queda en pie (
 export const RUIN_START_CLEAR = 120;          // ninguna a menos de tantos px del inicio
 export const RUIN_BRIGHTNESS = 1.8;            // lo clara que es su piedra (1 = como en su textura)
 export const RUIN_RELIEF = 0.6;               // cuánto se marcan sus piedras
+export const RUIN_FOOT = 85;                  // sobre una cueva, sus piedras siguen tantos px bajo el suelo, cada vez más sueltas
+export const RUIN_MARK = [36, 72];            // (interno, 0..255) rojo del material que marca su zona: de ninguna piedra a todas
 
 // ─── Casas ───
 // Ruinas de la superficie con su interior (entities/house/shape.ts). Salen en terreno suave, seco y sin cuevas debajo.
 export const HOUSES: boolean = true;
-export const HOUSE_CELL = 3000;               // como mucho una casa por tramo de tantos px
-export const HOUSE_CHANCE = 0.85;             // probabilidad de casa en cada tramo (si hay un sitio que valga)
+export const HOUSE_CELL = 6000;               // como mucho una casa por tramo de tantos px
+export const HOUSE_CHANCE = 1;             // probabilidad de casa en cada tramo (si hay un sitio que valga)
+export const HOUSE_GAP = 3000;                // de una casa a la siguiente, como poco (de centro a centro, px)
 export const HOUSE_START_CLEAR = 250;         // ninguna a menos de tantos px del inicio
 export const HOUSE_AHEAD = 5500;              // se dibujan (en otros hilos) a tantos px de la vista: tardan alrededor de un segundo
 export const HOUSE_BUILD_MARGIN = 1700;       // y se ponen en el mundo a tantos
