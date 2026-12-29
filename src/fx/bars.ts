@@ -1,7 +1,8 @@
 import { Container, Geometry, Mesh, Shader, UniformGroup } from 'pixi.js';
-import { BARS, BAR_COLORS } from '../config';
+import { BARS, BAR_COLORS, VHS } from '../config';
 import { Spring } from '../core/spring';
 import { clamp, mix } from '../util/math';
+import { VHS_GLSL, vhs } from './vhs';
 import type { Stamina } from '../entities/stamina';
 import { PATCH_VERTEX } from '../render/patch';
 
@@ -16,8 +17,8 @@ const M = 16;                                                      // hasta dón
 const rgb = (c: number[]) => `vec3(${c.map((v) => v.toFixed(3)).join(', ')})`;
 
 /**
- * Las barras, bajo los pies, como una pantalla de los 80. Son luz: se suman a lo que haya detrás; una línea sí y otra no va más oscura, una
- * franja muy tenue baja despacio y todo tiembla casi nada. Lo lleno brilla alrededor. Cuando algo baja de golpe, chispea como un neón (Zap).
+ * Las barras, bajo los pies, como una pantalla de los 80. Son luz: se suman a lo que haya detrás, y se ven a través de la
+ * pantalla de vídeo de fx/vhs.ts (líneas con huecos, banda de tracking). Lo lleno brilla alrededor. Cuando algo baja de golpe, chispea como un neón (Zap).
  */
 export const BARS_FRAGMENT = `#version 300 es
 precision highp float;
@@ -30,30 +31,33 @@ uniform vec4 uPlace;            // lo que ha bajado (píxeles de pantalla)
 uniform vec4 uZap;              // el chispazo (0..1)
 uniform vec4 uOff;              // y lo que se apaga entre chispa y chispa
 uniform float uSpent;           // sin aliento
-// (sin listas ni bucles a propósito: hay gráficas de móvil que no los llevan bien y se quedan sin barras)
-float x, row, live;
+uniform vec2 uScreen;
+${VHS_GLSL}// (sin listas ni bucles a propósito: hay gráficas de móvil que no los llevan bien y se quedan sin barras)
+float x, live, line, inside;    // inside = aquí hay barra (si no, resplandor)
 vec4 bars;
 vec3 glow;
 // Una barra. k = de la columna x, cuántas columnas encendibles tiene detrás (-1 = es un hueco); cells = las que tiene en total
 void bar(float k, float fill, float show, float place, float z, float cut, float tall, float cells, float halo, vec3 off, vec3 on) {
   if (show <= 0.0) return;
+  // (las de un píxel no llevan líneas: en un hueco desaparecerían)
+  float seen = show * (tall < 1.5 ? ${VHS.thin.toFixed(3)} : line);
   // (cada una con su cuadrícula: mientras se mueve puede estar entre dos píxeles de juego)
   float y = floor((vScreen.y - uBar.y - place) / uBar.z), n = fill * cells;
   vec3 full = mix(on, ${rgb(BAR_COLORS.zap)}, z * 0.85) * (1.0 + 0.4 * z - cut);
   if (x >= 0.0 && x < ${WIDE}.0 && y >= 0.0 && y < tall && k >= 0.0) {
     // (la columna del borde se enciende poco a poco: así sube y baja sin saltos, y sin partir píxeles)
-    float line = mod(y, 2.0) > 0.5 ? 0.79 : 1.0;
-    bars += vec4(mix(off, full, clamp(n - k, 0.0, 1.0)) * line * live, 1.0 - line * ${(1 - BARS.dim).toFixed(3)}) * show;
+    inside = 1.0;
+    bars += vec4(mix(off, full, clamp(n - k, 0.0, 1.0)) * live, ${BARS.dim.toFixed(3)}) * seen;
   }
   float d = length(max(max(-vec2(x, y), vec2(x, y) + 1.0 - vec2(fill * ${WIDE}.0, tall)), 0.0));
-  glow += full * live * show * halo * (${BARS.glow.toFixed(3)} + ${BARS.zapGlow.toFixed(3)} * z) * exp(-d * mix(0.42, 0.2, z)) * (1.0 - smoothstep(3.0, ${M}.0, d)) * min(fill * 12.0, 1.0);
+  glow += full * live * seen * halo * (${BARS.glow.toFixed(3)} + ${BARS.zapGlow.toFixed(3)} * z) * exp(-d * mix(0.42, 0.2, z)) * (1.0 - smoothstep(3.0, ${M}.0, d)) * min(fill * 12.0, 1.0);
 }
 void main() {
   float t = uBar.w;
-  x = floor((vScreen.x - uBar.x) / uBar.z); row = floor((vScreen.y - uBar.y) / uBar.z);
-  float roll = (row - mod(t * 5.0, 34.0) + 6.0) / 1.6;
-  live = 1.0 + 0.018 * sin(t * 39.0) + 0.014 * sin(t * 23.7 + 1.0) + 0.1 * exp(-roll * roll);
-  bars = vec4(0.0); glow = vec3(0.0);
+  float band = vhsBand(vScreen.y, uBar.z, t, uScreen.y);
+  x = floor((vScreen.x - vhsSlip(vScreen.y, uBar.z, t, band) - uBar.x) / uBar.z);
+  live = vhsLive(t, band); line = vhsLine(vScreen.y, uBar.z, t);
+  bars = vec4(0.0); inside = 0.0; glow = vec3(0.0);
   float life = abs(x - ${CUTS[0]}.0) < 0.5 || abs(x - ${CUTS[1]}.0) < 0.5 ? -1.0 : x;
   float blocks = mod(x, ${BLOCK + 1}.0) > ${BLOCK - 0.5} ? -1.0 : x - floor(x / ${BLOCK + 1}.0);
   float dots = mod(x, 2.0) > 0.5 ? -1.0 : x * 0.5;
@@ -61,7 +65,7 @@ void main() {
   bar(blocks, uFill.y, uShow.y, uPlace.y, uZap.y, uOff.y, ${TALL[1]}.0, ${7 * BLOCK}.0, 1.0, ${rgb(BAR_COLORS.staminaOff)}, mix(${rgb(BAR_COLORS.stamina)}, ${rgb(BAR_COLORS.spent)} * (0.88 + 0.12 * sin(t * 5.0)), uSpent));
   bar(x, uFill.z, uShow.z, uPlace.z, uZap.z, uOff.z, ${TALL[2]}.0, ${WIDE}.0, 0.45, ${rgb(BAR_COLORS.fuelOff)}, ${rgb(BAR_COLORS.fuel)});
   bar(dots, uFill.w, uShow.w, uPlace.w, uZap.w, uOff.w, ${TALL[3]}.0, ${WIDE / 2}.0, 0.35, ${rgb(BAR_COLORS.lightOff)}, ${rgb(BAR_COLORS.light)});
-  color = bars.a > 0.0 ? bars : vec4(glow, 0.0);
+  color = inside > 0.5 ? bars : vec4(glow, 0.0);
 }
 `;
 
@@ -116,7 +120,7 @@ export class Bars {
     uSpent: { value: 0, type: 'f32' as const },
   };
   private group = new UniformGroup(this.u);
-  private lifeT = 0; private t = 0; private spent = 0; private x = 0; private y = 0; private lag = 0; private shade = 0;
+  private lifeT = 0; private spent = 0; private x = 0; private y = 0; private lag = 0; private shade = 0;
 
   constructor() {
     this.view.visible = false;
@@ -131,7 +135,6 @@ export class Bars {
   update(dt: number, stamina: Stamina, fuel: number, light: number, x: number, y: number, dark: number) {
     const { list } = this;
     this.shade += (dark - this.shade) * (1 - Math.exp(-dt / 0.4));
-    this.t = (this.t + dt) % 1000;
     this.spent += ((stamina.spent ? 1 : 0) - this.spent) * (1 - Math.exp(-dt / 0.15));
     [this.life, stamina.value, fuel, light].forEach((v, i) => list[i].set(dt, v));
     // La vida, solo un rato al perderla
@@ -162,7 +165,7 @@ export class Bars {
     const x = Math.round((this.x - WIDE / 2 - camX) * ppu), y = Math.round((this.y + this.lag + BARS.below - camY) * ppu);
     u.uPatch.value.set([x - M * ppu, y - M * ppu, (WIDE + 2 * M) * ppu, (FULL + 2 * M) * ppu]);
     u.uScreen.value.set([w, h]);
-    u.uBar.value.set([x, y, ppu, this.t]);
+    u.uBar.value.set([x, y, ppu, vhs.t]);
     const o = mix(BARS.opacity[0], BARS.opacity[1], this.shade);
     list.forEach((b, i) => {
       u.uFill.value[i] = clamp(b.level.value, 0, 1); u.uShow.value[i] = b.alpha * o; u.uPlace.value[i] = Math.round(b.place.value * ppu);

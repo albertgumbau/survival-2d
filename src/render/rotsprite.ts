@@ -55,7 +55,7 @@ const kept = new WeakMap<Texture, Uint32Array>();
 export const keep = (texture: Texture) => { kept.set(texture, read(texture)); };
 
 /** La textura ampliada 8 veces, con el color ya multiplicado */
-function enlarge(texture: Texture, w: number, h: number): Uint32Array {
+export function enlarge(texture: Texture, w: number, h: number): Uint32Array {
   let big: Uint32Array = (kept.get(texture) ?? read(texture)).slice();
   let bw = w, bh = h;
   // El color, ya multiplicado por su opacidad: así se sube tal cual
@@ -171,7 +171,7 @@ export class RotSprite {
   stain(on: (x: number, y: number, i: number) => boolean, most: number) {
     const { twin, sprite: s } = this;
     const { w, h, px, py, steps } = this.set, a = (this.idx / steps) * Math.PI * 2, c = Math.cos(a), n = Math.sin(a), f = Math.sign(s.scale.x), hits: number[] = [];
-    if (this.own && this.own.count >= this.own.area * most) return;
+    if (this.own && this.own.count >= this.own.area * most || this.ash && !twin) return;           // (deshaciéndose, su dibujo ya no se mancha)
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       if (this.own?.mask[y * w + x] || !this.solid(x, y)) continue;
       const dx = x + 0.5 - px, dy = y + 0.5 - py;
@@ -220,8 +220,9 @@ export class RotSprite {
     const { sprite: s, twin } = this;
     if (!s.visible) return;
     const N = this.set.size, f = Math.sign(s.scale.x), X = s.x - s.anchor.x * N * f, Y = s.y - s.anchor.y * N, look = (q: Sprite) => new Uint32Array((q.texture.source.resource as Uint8Array).buffer), A = look(s), B = twin && look(twin.sprite), ta = s.tint, tb = twin?.sprite.tint ?? 0xffffff;
+    const thin = (c: number) => (s.alpha >= 1 ? c : ((c >>> 24) * s.alpha << 24 | (c >>> 16 & 255) * s.alpha << 16 | (c >>> 8 & 255) * s.alpha << 8 | (c & 255) * s.alpha) >>> 0);        // (las alas se transparentan)
     const dye = (c: number, t: number) => (t === 0xffffff ? c : ((c & 0xff000000) | (c >>> 16 & 255) * (t & 255) / 255 << 16 | (c >>> 8 & 255) * (t >> 8 & 255) / 255 << 8 | (c & 255) * (t >> 16) / 255) >>> 0);
-    for (let j = 0, k = 0; j < N; j++) for (let i = 0; i < N; i++, k++) if (A[k] >>> 24 > 127) on(Math.floor(X + (i + 0.5) * f), Math.floor(Y + j + 0.5), dye(A[k], ta), B ? dye(B[k], tb) : 0);
+    for (let j = 0, k = 0; j < N; j++) for (let i = 0; i < N; i++, k++) if (A[k] >>> 24 > 127) on(Math.floor(X + (i + 0.5) * f), Math.floor(Y + j + 0.5), thin(dye(A[k], ta)), B ? dye(B[k], tb) : 0);
   }
   /** Pierde de golpe los píxeles que caen en esos puntos del mundo */
   cut(gone: (x: number, y: number) => boolean) {

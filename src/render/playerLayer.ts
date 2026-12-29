@@ -1,7 +1,7 @@
 import { Container, RenderTexture, Renderer, Sprite, Texture, UniformGroup } from 'pixi.js';
-import { MATERIALS, SpriteLayers } from './spriteLayers';
+import { MATERIALS, Material, SpriteLayers } from './spriteLayers';
 
-const BOX = 176;                            // lado del trozo de mundo que se pinta (píxeles de juego): cabe tumbado y estirado
+const PLAYER_BOX = 176;                            // lado del trozo de mundo que se pinta (píxeles de juego): cabe tumbado y estirado
 
 /**
  * El personaje, en su propia imagen a la finura de la pantalla: cada píxel suyo sigue siendo un cuadrado de un píxel de juego,
@@ -12,9 +12,9 @@ export class PlayerLayer {
   /** Lo que se muestra, ya iluminado: va en la pantalla, encima de los demás sprites */
   readonly view: Sprite;
   /** La silueta (sin luz) y el trozo de mundo que ocupa: x, y, ancho, alto */
-  readonly raw = RenderTexture.create({ width: BOX, height: BOX, scaleMode: 'nearest', dynamic: true });
+  readonly raw = RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest', dynamic: true });
   readonly rect = new Float32Array([0, 0, 1, 1]);
-  private lit = RenderTexture.create({ width: BOX, height: BOX, scaleMode: 'nearest', dynamic: true });
+  private lit = RenderTexture.create({ width: 1, height: 1, scaleMode: 'nearest', dynamic: true });
   private holder = new Container();
   private src = new Sprite(this.raw);
   private uniforms: UniformGroup;
@@ -23,9 +23,10 @@ export class PlayerLayer {
   private eraser = new Container();
   cover: { textures: (Texture | null)[]; x: number; y: number } = { textures: [], x: 0, y: 0 };
 
-  constructor(layers: SpriteLayers, private content: Container) {
+  /** box = el lado del trozo que se pinta; material = de qué es (también lo usa lo que se lleva en la mano) */
+  constructor(layers: SpriteLayers, private content: Container, private box = PLAYER_BOX, material: Material = MATERIALS.player) {
     this.holder.addChild(content);
-    this.uniforms = layers.makeUniforms(MATERIALS.player);
+    this.uniforms = layers.makeUniforms(material);
     this.src.filters = [layers.makeFilter(this.uniforms)];
     this.view = new Sprite(this.lit);
     for (const s of this.front) s.blendMode = 'erase';
@@ -36,7 +37,7 @@ export class PlayerLayer {
   draw(renderer: Renderer, camX: number, camY: number, ppu: number, anchor: { x: number; y: number }, visible: boolean) {
     this.view.visible = visible;
     if (!visible) return;
-    const n = BOX * ppu;
+    const n = this.box * ppu;
     if (this.raw.width !== n) { this.raw.resize(n, n); this.lit.resize(n, n); }
     // La esquina, en un píxel de pantalla entero
     const sx = Math.round((anchor.x - camX) * ppu) - n / 2, sy = Math.round((anchor.y - camY) * ppu) - n / 2;
@@ -60,6 +61,6 @@ export class PlayerLayer {
     });
     if (this.front.some((s) => s.visible)) renderer.render({ container: this.eraser, target: this.lit, clear: false });
     this.view.position.set(sx, sy);
-    this.rect.set([x, y, BOX, BOX]);
+    this.rect.set([x, y, this.box, this.box]);
   }
 }

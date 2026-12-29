@@ -9,10 +9,11 @@ import type { BodyState } from './character/bodyState';
 import { Toucher } from './props';
 import type { Nest, Nests } from './nests';
 import { Brood } from './brood';
+import { Morgue, Wound, type Hinge } from './corpse';
 import { funnel, shade } from './nest/throat';
 import { Slime, dry, strand, type Strand } from './nest/slime';
 import type { NestHole } from './nest/shape';
-import { BEETLE_BLOOD,
+import { BUG_MEAT, BEETLE_BLOOD, BEETLE_LIFE,
   BEETLE_CELL, BEETLE_CHANCE, BEETLE_FLY_SPEED, BEETLE_FLY_TIME, BEETLE_GROUND_TIME, BEETLE_ALTITUDE, BEETLE_WALK_SPEED, BEETLE_WING_HZ,
   BEETLE_WING_SWING, BEETLE_WING_ALPHA, BEETLE_WING_BLUR, BEETLE_WOBBLE, BEETLE_SCARE, BEETLE_ACCEL, BEETLE_OUCH, NEST_BEETLES, NEST_FAR, NEST_FLY, NEST_LIP, NEST_NEAR, NEST_OUT, NEST_REST, NEST_SHY,
 } from '../config';
@@ -105,7 +106,8 @@ interface Beetle {
   bob: number; trio: number;
   pushX: number; pushY: number;           // lo que lo aparta un golpe (se va gastando)
   hurt: number;                           // s que le quedan doliéndose del golpe
-  nest: Nest | null; of: number;          // su nido, si está puesto, y el tramo del que es
+  nest: Nest | null; of: number; slot: number;                   // su nido, si está puesto, el tramo del que es, y cuál de los suyos
+  life: number; wound: Wound;
   far: boolean; spot: number; stops: number;                     // ¿explora?, a dónde va (x), y las veces que se posa antes de volver
   door: Door | null; k: number; kv: number;                      // el agujero, lo salido que va (px desde su centro) y a qué velocidad
   heaves: Heave[]; from: number; ht: number; hold: number; act2: Act; fled: boolean; airy: boolean;      // tirones que le quedan, de dónde sale el de ahora, s que lleva y s parado al acabar; airy = esta vez pasa volando
@@ -122,8 +124,16 @@ export class Beetles {
   /** Los coleópteros, tal como los notan los props */
   readonly touchers: Toucher[] = [];
   private list: Beetle[] = [];
-  /** Un golpe le ha hecho sangre: en (x, y), hacia (dx, dy) */
-  onBleed: ((x: number, y: number, dx: number, dy: number) => void) | null = null;
+  /** Un golpe le ha hecho sangre: en (x, y), hacia (dx, dy). power 0 = solo una gota que cae */
+  onBleed: ((x: number, y: number, dx: number, dy: number, power: number) => void) | null = null;
+  /** Uno lo ha matado, hacia (dx, dy) */
+  onKill: ((dx: number, dy: number) => void) | null = null;
+  /** Los muertos, también las crías */
+  readonly morgue: Morgue;
+  /** Los que ya has matado: su tramo y cuál era */
+  private dead = new Set<string>();
+  /** Las babas de los que han muerto, hasta que se secan */
+  private loose: Drool[] = [];
   private cells = new Set<number>();
   nests: Nests | null = null;
   private settled = new Set<Nest>();
@@ -136,7 +146,9 @@ export class Beetles {
 
   private constructor(private world: World, private seed: number, private tex: Record<string, Texture>, private brood: Brood) {
     brood.touchers = this.touchers;
-    this.container.addChild(brood.container);
+    this.morgue = brood.morgue = new Morgue(world, this.touchers, (x, y) => this.solid(x, y));
+    this.morgue.onBleed = (...a) => this.onBleed?.(...a);
+    this.container.addChild(this.morgue.container, brood.container);
   }
 
   static async create(world: World, seed: number): Promise<Beetles> {
@@ -214,7 +226,7 @@ export class Beetles {
     const h = (k: number) => hashSeq(this.seed ^ 0x3c0e, cell, k);
     if (h(1) > BEETLE_CHANCE) return;
     const x = Math.round((cell + 0.1 + h(2) * 0.8) * BEETLE_CELL), n = this.nests?.around(x);
-    if (!n || this.list.some((b) => b.of === n.cell)) return;             // (con el nido puesto, ya están los suyos)
+    if (!n || this.dead.has(`${n.cell}:0`) || this.list.some((b) => b.of === n.cell)) return;             // (con el nido puesto, ya están los suyos)
     // Nunca aparece a la vista (salvo al empezar la partida): se espera a que ese sitio quede fuera de la pantalla
     if (this.started && x > viewX - 60 && x < viewX + viewW + 60) { this.cells.delete(cell); return; }
     const y = this.aloft(x);
@@ -256,7 +268,7 @@ export class Beetles {
       x, y, vx: 0, vy: 0, m: h(4) < 0.5 ? 1 : -1, mode: 'fly', t: 0, time: h(5) * 100, seed: h(6) * 6.283,
       pitch: -0.3, pv: 0, belly: 0, bv: 0, nod: 0, nv: 0, gx: x, gy: y, think: 0, left: between(BEETLE_FLY_TIME) * h(7), hover: false,
       goV: 0, act: 0, buzz: 0, nextBuzz: 1, wing: 1, beat: h(8) * 6.283, stroke: 1, bob: 0, trio: 0, pushX: 0, pushY: 0, hurt: 0,
-      nest: null, of: NaN, far: false, spot: x, stops: 0, door: null, k: 0, kv: 0, heaves: [], from: 0, ht: 0, hold: 0, act2: 'crawl', airy: false, fled: false, grip: 0, strands: [], mask: null, offX: 0, offY: 0, legs, wings, thorax, abdomen, head,
+      nest: null, of: NaN, slot: 0, life: BEETLE_LIFE, wound: new Wound(), far: false, spot: x, stops: 0, door: null, k: 0, kv: 0, heaves: [], from: 0, ht: 0, hold: 0, act2: 'crawl', airy: false, fled: false, grip: 0, strands: [], mask: null, offX: 0, offY: 0, legs, wings, thorax, abdomen, head,
     };
     this.container.addChild(view, this.slime.view);          // (las babas, siempre por encima)
     this.list.push(b);
@@ -270,8 +282,9 @@ export class Beetles {
     if (stray) stray.nest = n;
     const many = n.holes.length ? Math.min(NEST_BEETLES, 2 + Math.floor(hashSeq(this.seed ^ 0x51e7, n.cell, 1) * (NEST_BEETLES - 1))) : 0;
     for (let i = stray ? 1 : 0; i < many; i++) {
+      if (this.dead.has(`${n.cell}:${i}`)) continue;
       const h = (k: number) => hashSeq(this.seed ^ 0x51e7, n.cell * 8 + i, k), b = this.build(NaN, n.x, n.im.y, h);
-      b.nest = n; b.of = n.cell; b.home = n.x; b.far = i === 0 || i === 2 && h(10) < 0.5;           // uno explora seguro, otro ronda seguro
+      b.nest = n; b.of = n.cell; b.slot = i; b.home = n.x; b.far = i === 0 || i === 2 && h(10) < 0.5;           // uno explora seguro, otro ronda seguro
       this.hide(b);
       b.left = 0.5 + i * 3 + h(9) * 3;
     }
@@ -310,23 +323,29 @@ export class Beetles {
       if (b.mode === 'den') this.rest(b, dt, p, Math.abs(b.home - cx) < viewW * 0.5 + 350, cx, viewW);
       else this.think(b, dt, p);
       // (el que acaba de esconderse no se coloca, y el que empieza a salir, sí: si no, se vería un instante donde estuvo antes)
-      if ((b.mode as Mode) !== 'den') this.pose(b);
+      if ((b.mode as Mode) === 'den') continue;
+      this.pose(b);
+      if (!b.mask && b.wound.leak(dt, 1 - b.life / BEETLE_LIFE)) this.onBleed?.(b.x - b.m * rnd(0, 16), b.y + 6, 0, 0, 0);
     }
+    this.morgue.update(dt, p, cx, cy, Math.max(viewW, viewH) * 0.5 + 500);
     this.brood.update(dt, this.nests?.placed ?? [], cx, viewW, p, (n) => this.about(n), (h) => this.list.some((b) => b.door?.hole === h));
     this.ooze(dt);
   }
 
   /** Un golpe en (x, y): si hay un coleóptero ahí, retrocede encogiéndose, sin caerse. true = le ha dado */
-  hitAt(x: number, y: number, dx: number, dy: number, force: number): boolean {
+  hitAt(x: number, y: number, dx: number, dy: number, force: number, power = 1): boolean {
     for (const b of this.list) {
       if (b.mode === 'den' || this.boring(b) && b.k < PEEK - 12) continue;
       if (Math.hypot(b.x - x, b.y - y) > 20 && Math.hypot(b.x + b.m * 14 - x, b.y - y) > 14) continue;
+      // (a medio salir de un agujero no muere: se mete dentro, malherido)
+      if ((b.life -= power) <= 0) { if (!b.mask || this.boring(b) && b.k > LIP - 6) { this.die(b, x, y, dx, dy, force); return true; } b.life = 0.1; }
+      b.wound.open(power);
       // Latigazo: el golpe entra por el tórax, que sale hacia atrás y gira; la cabeza, el abdomen y las patas se quedan donde
       // estaban y llegan tarde. Cada cosa vuelve con su muelle
       const air = b.mode !== 'ground' && b.mode !== 'launch', q = BEETLE_OUCH, back = dx * b.m;      // back < 0 = le han dado de frente
       b.hurt = HURT;
       const cut = bleed([b.thorax, b.abdomen, b.head, ...b.legs.flatMap((L) => [L.rUp, L.rLo])], x, y, dx, dy, 1);
-      this.onBleed?.(cut.x, cut.y, dx, dy);
+      this.onBleed?.(cut.x, cut.y, dx, dy, 0.8);
       b.pushX = dx * force * 2.6; b.pushY = air ? dy * force * 0.8 : 0;
       b.vx *= 0.3;
       if (air) b.vy = this.ground(b.x, b.y, 50) < b.y + 48 ? -30 * q : 55 * q; else { b.bob = -130 * q; b.goV = 0; b.act = HURT + 0.1; }
@@ -335,9 +354,31 @@ export class Beetles {
       if (this.boring(b)) { b.pushX = b.pushY = 0; if (b.mode === 'out' && b.k < 16) this.flee(b); else if (b.mode === 'out') b.heaves = []; }           // asomado, se mete corriendo
       return true;
     }
-    const cut = this.brood.hitAt(x, y, dx, dy, force);
-    if (cut) this.onBleed?.(cut.x, cut.y, dx, dy);
-    return !!cut;
+    const cut = this.brood.hitAt(x, y, dx, dy, force, power);
+    if (cut === 'dead') this.onKill?.(dx, dy); else if (cut) this.onBleed?.(cut.x, cut.y, dx, dy, 0.8);
+    return !!cut || this.morgue.hitAt(x, y, dx, dy, force);
+  }
+
+  /** Muere: cada pieza cuelga de la suya, y las patas se le van encogiendo (corpse.ts) */
+  private die(b: Beetle, x: number, y: number, dx: number, dy: number, force: number) {
+    this.dead.add(`${b.of}:${b.slot}`);
+    this.unmask(b); b.door = null;
+    for (const s of b.strands) s.on = false;
+    this.loose.push(...b.strands);
+    this.list.splice(this.list.indexOf(b), 1);
+    if (!b.nest) this.cells.delete(b.key);
+    const wings = b.wings.filter((w) => { w.s.visible = w.k === 0; w.s.alpha = BEETLE_WING_ALPHA; return w.k === 0; });
+    const limbs = [{ r: b.thorax, mass: 6 }, { r: b.abdomen, mass: 5 }, { r: b.head, mass: 3 }];
+    const hinges: Hinge[] = [{ a: 0, b: 1, ax: WAIST.x, ay: WAIST.y, bx: 0, by: 0, min: -0.4, max: 0.5, rest: 0 }, { a: 0, b: 2, ax: NECK.x, ay: NECK.y, bx: 0, by: 0, min: -0.55, max: 0.6, rest: 0.25 }];
+    const hang = (a: number, r: RotSprite, mass: number, ax: number, ay: number, min: number, max: number, rest: number) => { hinges.push({ a, b: limbs.length, ax, ay, bx: 0, by: 0, min, max, rest }); return limbs.push({ r, mass }) - 1; };
+    for (const L of b.legs) {
+      const d = L.def, front = d.home > 10, o = d.belly ? WAIST : { x: 0, y: 0 };
+      const up = hang(d.belly ? 1 : 0, L.rUp, 0.6, d.hip.x - o.x, d.hip.y - o.y, -1.5, 1.5, front ? 0.7 : 0.35);
+      hang(up, L.rLo, 0.5, d.b1.x, d.b1.y, front ? -0.4 : -2, front ? 2.1 : 0.5, front ? 1.5 : -1.4);
+    }
+    for (const w of wings) hang(0, w.r, 0.5, WING.x, WING.y, -0.25, 1.1, w.far ? 0.35 : 0.12);
+    this.morgue.take({ view: b.view, touch: b.touch, m: b.m, limbs, hinges, vx: b.vx * 0.3, vy: b.vy * 0.3, meat: BUG_MEAT.beetle }, x, y, dx, dy, force, 1.35);
+    this.onKill?.(dx, dy);
   }
 
   // ── Qué hace ──
@@ -675,7 +716,8 @@ export class Beetles {
       }
       if (!this.boring(b)) b.strands = b.strands.filter((s) => !dry(s));
     }
-    this.slime.update(dt, this.list.flatMap((b) => b.strands));
+    this.loose = this.loose.filter((s) => !dry(s));
+    this.slime.update(dt, [...this.list.flatMap((b) => b.strands), ...this.loose]);
   }
 
   /** En el suelo: arreones y paradas, aleteos quieto; y el salto para echar a volar */

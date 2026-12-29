@@ -8,8 +8,9 @@ import { hash3 } from '../util/random';
 import { clamp, smooth01 } from '../util/math';
 import type { BodyState } from './character/bodyState';
 import { Toucher } from './props';
+import { Morgue, Wound, type Hinge, type Trim } from './corpse';
 import { edge, march, type Spot } from './contour';
-import { CRITTER_BLOOD,
+import { BUG_MEAT, CRITTER_BLOOD, CRITTER_LIFE,
   CRITTER_CELL, CRITTER_CHANCE, CRITTER_SPEED, CRITTER_FLEE_SPEED, CRITTER_FLEE_DIST, CRITTER_GRAVITY, CRITTER_BOUNCE, CRITTER_ROLL_DRAG, CRITTER_HIT_LIFT,
   CRITTER_CEILING_DROP, CRITTER_MAX, CRITTER_CAVE_DEPTH, CRITTER_CEILING_SPAWN, CRITTER_PUSH, CRITTER_BALL_TIME, CRITTER_FEET_COLOR, CRITTER_PLATE_ARCH,
 } from '../config';
@@ -59,6 +60,7 @@ interface Critter {
   x: number; y: number; vx: number; vy: number;                     // centro (en bola, el del disco)
   ox: number; oy: number;                 // y el píxel en el que se dibuja
   turn: number; spin: number;             // giro de la bola y su velocidad (rad/s)
+  life: number; wound: Wound;
   curl: number; air: number; still: number; wait: number; from: number;          // lo enrollada que está (0..1), s que lleva en el aire, s que lleva quieta, s que espera, giro al abrirse
 }
 
@@ -93,12 +95,21 @@ export class Critters {
   /** Las criaturas, tal como las notan los props */
   readonly touchers: Toucher[] = [];
   private list: Critter[] = [];
-  /** Un golpe le ha hecho sangre: en (x, y), hacia (dx, dy) */
-  onBleed: ((x: number, y: number, dx: number, dy: number) => void) | null = null;
+  /** Un golpe le ha hecho sangre: en (x, y), hacia (dx, dy). power 0 = solo una gota que cae */
+  onBleed: ((x: number, y: number, dx: number, dy: number, power: number) => void) | null = null;
+  /** Uno la ha matado, hacia (dx, dy) */
+  onKill: ((dx: number, dy: number) => void) | null = null;
+  readonly morgue: Morgue;
+  /** Las celdas en las que ya la has matado */
+  private dead = new Set<string>();
   private cells = new Set<string>();
   private time = 0;
 
-  private constructor(private world: World, private seed: number, private tex: Texture[], readonly paletteTextures: Texture[]) {}
+  private constructor(private world: World, private seed: number, private tex: Texture[], readonly paletteTextures: Texture[]) {
+    this.morgue = new Morgue(world, this.touchers, (x, y) => this.solid(x, y));
+    this.morgue.onBleed = (...a) => this.onBleed?.(...a);
+    this.container.addChild(this.morgue.container);
+  }
 
   static async create(world: World, seed: number): Promise<Critters> {
     const load = (urls: string[]) => Promise.all(urls.map((u) => Assets.load<Texture>(`./assets/${u}.png`)));
@@ -114,7 +125,14 @@ export class Critters {
 
   // ── El contorno de la roca ──
 
-  private march(q: Spot, dir: number) { return this.world.isLoaded(q.x, q.y) ? march(q, dir, STEP, (x, y) => this.solid(x, y)) : null; }
+  private march(q: Spot, dir: number) { return this.world.isLoadedNear(q.x, q.y, STEP * 2) ? march(q, dir, STEP, (x, y) => this.solid(x, y)) : null; }
+
+  /** ¿Sigue habiendo roca a la que agarrarse? (Una casa puede quitarse de debajo) */
+  private held(q: Spot) {
+    if (this.solid(q.x - q.nx * 2, q.y - q.ny * 2)) return true;
+    for (let i = 0; i < 8; i++) if (this.solid(q.x + Math.cos(i * Math.PI / 4) * 3, q.y + Math.sin(i * Math.PI / 4) * 3)) return true;
+    return false;
+  }
 
   /** El camino de un cuerpo entero con el centro en q. null = no cabe */
   private lay(q: Spot, dir: number): Spot[] | null {
@@ -201,7 +219,7 @@ export class Critters {
   private arrived = 0;
   private spawn(cx: number, cy: number): Critter | null {
     const key = `${cx},${cy}`;
-    if (hash3(this.seed, cx, cy) > CRITTER_CHANCE) return null;
+    if (hash3(this.seed, cx, cy) > CRITTER_CHANCE || this.dead.has(key)) return null;
     // La mayoría en el techo; el resto en el suelo
     const ceiling = hash3(this.seed, cx * 11 + 3, cy * 17 + 5) < CRITTER_CEILING_SPAWN, step = ceiling ? -1 : 1;
     const dir = hash3(this.seed, cx + 5, cy) < 0.5 ? -1 : 1;
@@ -254,7 +272,7 @@ export class Critters {
     return {
       key, view, touch: { x: 0, y: 0, vx: 0, vy: 0, parts: PLATES.map(() => ({ x: 0, y: 0, r: 7 })) }, mode: 'crawl', t: 0, path, off: 0, dir,
       speed: 0, goal: CRITTER_SPEED, think: 1, flee: 0, walk: 0, plates, unders, feet, x: path[MID].x, y: path[MID].y, vx: 0, vy: 0, ox: 1e6, oy: 1e6, turn: 0, spin: 0,
-      curl: 0, air: 0, still: 0, wait: 0, from: 0,
+      life: CRITTER_LIFE, wound: new Wound(), curl: 0, air: 0, still: 0, wait: 0, from: 0,
     };
   }
 
@@ -269,16 +287,41 @@ export class Critters {
   // ── Hacerse bola ──
 
   /** Un golpe en (x, y): si hay una criatura ahí, se hace bola y sale despedida en la dirección (dx, dy). true = le ha dado */
-  hitAt(x: number, y: number, dx: number, dy: number, force: number): boolean {
+  hitAt(x: number, y: number, dx: number, dy: number, force: number, power = 1): boolean {
     for (const c of this.list) {
       const hit = c.mode === 'crawl' ? c.touch.parts.some((s) => Math.hypot(s.x - x, s.y - y) < s.r + 4) : Math.hypot(c.x - x, c.y - y) < R + 5;
       if (!hit) continue;
+      if ((c.life -= power) <= 0) { this.die(c, x, y, dx, dy, force); return true; }
+      c.wound.open(power);
       this.toBall(c, dx * force * 1.5, dy * force * 0.5 - CRITTER_HIT_LIFT);
       const q = bleed(c.plates.map((p) => p.rot), x, y, dx, dy, 1);
-      this.onBleed?.(q.x, q.y, dx, dy);
+      this.onBleed?.(q.x, q.y, dx, dy, 0.8);
       return true;
     }
-    return false;
+    return this.morgue.hitAt(x, y, dx, dy, force);
+  }
+
+  /** Muere: las placas se sueltan unas de otras lo que dan de sí, y se queda floja (corpse.ts) */
+  private die(c: Critter, x: number, y: number, dx: number, dy: number, force: number) {
+    this.dead.add(c.key);
+    this.list.splice(this.list.indexOf(c), 1);
+    // Van unidas por media altura: ahí la distancia entre ellas es la misma estirada que hecha una bola
+    const hinges = PLATES.slice(1).map((q, i): Hinge => { const p = PLATES[i], up = 4 - Math.min(p.h, q.h), half = (q.s - p.s) / 2; return { a: i, b: i + 1, ax: half, ay: up, bx: -half, by: up, min: -0.3, max: 0.95, end: 0.26, rest: 0.12 }; });
+    const trims: Trim[] = c.unders.flatMap((u, i): Trim[] => {
+      if (i === PLATES.length - 1) { u.sprite.visible = false; return []; }
+      u.sprite.visible = true;
+      return [{ r: u.rot, s: u.sprite, at: (l) => { const p = l(i), q = l(i + 1); return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, a: p.a + wrap(q.a - p.a) / 2 }; } }];
+    });
+    for (const f of c.feet) {
+      f.sprite.visible = true;
+      trims.push({ s: f.sprite, at: (l) => {
+        const p = l(f.plate), cs = Math.cos(p.a), sn = Math.sin(p.a), k = c.dir * (f.far ? 1.5 : -1), tall = Math.abs(cs) > Math.abs(sn);
+        f.sprite.scale.set(tall ? 1 : 2, tall ? 2 : 1);
+        return { x: p.x + cs * k - sn * 0.5 - (!tall && sn > 0 ? 1 : 0), y: p.y + sn * k + cs * 0.5 - (tall && cs < 0 ? 1 : 0), a: 0 };
+      } });
+    }
+    this.morgue.take({ view: c.view, touch: c.touch, m: c.dir, limbs: c.plates.map((p, i) => ({ r: p.rot, mass: PLATES[i].h / 10 })), hinges, trims, vx: c.vx * 0.3, vy: c.vy * 0.3, meat: BUG_MEAT.critter }, x, y, dx, dy, force);
+    this.onKill?.(dx, dy);
   }
 
   /** Se enrolla y sale con esa velocidad */
@@ -400,9 +443,10 @@ export class Critters {
       }
     }
 
+    this.morgue.update(dt, p, mx, my, Math.max(viewW, viewH) * 1.6);
     const pcx = p.x, pcy = p.y - 35;
     for (const c of this.list) {
-      if (!this.world.isLoaded(c.x, c.y)) continue;            // su trozo de mundo no está: se queda como está hasta que vuelva
+      if (!this.world.isLoadedNear(c.x, c.y, R + 6)) continue;            // su trozo de mundo no está: se queda como está hasta que vuelva
       let near = Infinity;
       for (const s of c.touch.parts) near = Math.min(near, Math.hypot(Math.max(0, Math.abs(s.x - pcx) - 7), Math.max(0, Math.abs(s.y - pcy) - 35)));
       // Solo corriendo se las patea; andando o agachado se pasa sin tocarlas (la bola sí se empuja andando)
@@ -419,11 +463,13 @@ export class Critters {
         c.mode = 'crawl'; c.t = 0; c.curl = 0; c.think = 0.4; c.goal = c.speed = 0;
       }
       this.pose(c);
+      if (c.wound.leak(dt, 1 - c.life / CRITTER_LIFE)) this.onBleed?.(c.x, c.y + 3, 0, 0, 0);
     }
   }
 
   private crawl(c: Critter, dt: number, near: number, pcx: number, pcy: number) {
     const m = c.path[MID];
+    if (!this.held(m)) { this.toBall(c, 0, 20); return; }
     if (near < CRITTER_FLEE_DIST) {
       if (c.flee <= 0) {
         // Hacia el lado de la superficie que le aleja del jugador

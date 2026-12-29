@@ -9,10 +9,11 @@ import type { BodyState } from './character/bodyState';
 import type { Toucher } from './props';
 import type { Nest } from './nests';
 import type { NestHole } from './nest/shape';
+import { Wound, type Hinge, type Morgue } from './corpse';
 import { funnel, shade, type Way } from './nest/throat';
 import { Slime, dry, strand, type Strand } from './nest/slime';
 import { edge, march, type Spot } from './contour';
-import { BABY_AWAY, BABY_AIR, BABY_FLEE, BABY_FLY, BABY_LIFT, BABY_OUT, BABY_ROAM, BABY_SCARE, BABY_SPEED, BABY_WALK, BEETLE_BLOOD, CRITTER_GRAVITY, NEST_BABIES, NEST_BABIES_OUT, NEST_LIP, NEST_OUT, NEST_SHY } from '../config';
+import { BUG_MEAT, BABY_AWAY, BABY_AIR, BABY_FLEE, BABY_FLY, BABY_LIFE, BABY_LIFT, BABY_OUT, BABY_ROAM, BABY_SCARE, BABY_SPEED, BABY_WALK, BEETLE_BLOOD, CRITTER_GRAVITY, NEST_BABIES, NEST_BABIES_OUT, NEST_LIP, NEST_OUT, NEST_SHY } from '../config';
 
 // Las crías de coleóptero, hechas mirando avispas. No exploran. Viven dentro; por turnos, unas pocas (NEST_BABIES_OUT) se
 // cuelan por un agujero, casi siempre de los pequeños: la cabeza primero, a apretones, con babas. Reptan por la piel del nido (cross) hasta
@@ -66,6 +67,7 @@ interface Foot { at: number; from: number; to: number; t: number }
 
 interface Piece { r: RotSprite; dx: number; dy: number }
 interface Baby {
+  life: number; wound: Wound;
   nest: Nest; view: Container; touch: Toucher; mode: Mode; t: number;                       // t = s en este modo
   left: number; stuck: number;                           // s que le quedan fuera, y las veces seguidas que no ha podido seguir
   route: Route | null; s: number; wait: number; back: boolean;                              // por dónde cruza, px que lleva, s asomada, y si se vuelve adentro
@@ -93,6 +95,11 @@ export class Brood {
   touchers: Toucher[] = [];
   /** Los agujeros que se abren a su paso (Nests.lips) */
   lips: number[][] = [];
+  /** Los muertos (los lleva Beetles) */
+  morgue!: Morgue;
+  /** Cuántas has matado ya de cada nido */
+  private dead = new Map<number, number>();
+  private loose: Baby['strands'] = [];
   private list: Baby[] = [];
   private settled = new Set<Nest>();
   private slime = new Slime((x, y) => this.solid(x, y));
@@ -108,7 +115,7 @@ export class Brood {
 
   /** Lo macizo para ellas. Las repisas (losas) son fondo: pasan por delante; si no, se quedaban encajadas entre una y el nido */
   private solid = (x: number, y: number) => isSolid(this.world.getTile(x, y)) || this.world.inHouse(x, y);
-  private march(q: Spot, dir: number) { return this.world.isLoaded(q.x, q.y) ? march(q, dir, STEP, this.solid) : null; }
+  private march(q: Spot, dir: number) { return this.world.isLoadedNear(q.x, q.y, STEP * 2) ? march(q, dir, STEP, this.solid) : null; }
 
   /** El camino de un cuerpo entero con el centro en q. null = no cabe */
   private lay(q: Spot, dir: number): Spot[] | null {
@@ -193,7 +200,7 @@ export class Brood {
     const { x0, x1, y, h } = n.im;
     for (const x of [x0 - 60, (x0 + x1) / 2, x1 + 60]) if (!this.world.isLoaded(x, y) || !this.world.isLoaded(x, y + h * 0.6)) return false;
     const r = (k: number) => hashSeq(this.seed ^ 0x2bab, n.cell, k), many = NEST_BABIES[0] + Math.floor(r(0) * (NEST_BABIES[1] - NEST_BABIES[0] + 1));
-    for (let i = 0; i < many; i++) {
+    for (let i = this.dead.get(n.cell) ?? 0; i < many; i++) {
       const b = this.build(n);
       // Al llegar ya hay un par fuera
       for (let t = 0; !seen && t < 8 && i < NEST_BABIES_OUT - 1 && b.mode === 'den'; t++) {
@@ -250,6 +257,7 @@ export class Brood {
     LEGS.forEach((l, i) => { if (!l.far) view.addChild(legs[i].r.sprite); });
     view.addChild(body.r.sprite, ...blur.map((w) => w.r.sprite), wing.r.sprite, head.r.sprite);
     const b: Baby = {
+      life: BABY_LIFE, wound: new Wound(),
       nest, view, touch: { x: 0, y: 0, vx: 0, vy: 0, parts: [{ x: 0, y: 0, r: RADIUS }] }, mode: 'den', t: 0, left: 0, stuck: 0, route: null, s: 0, wait: 0, back: false, mask: null, way: null, strands: [],
       act: 'look', actT: 0, flight: null, warm: 0, bout: rnd(2, 5), wx: 0, wy: 0, still: 0, tip: 0, wings: 0, beat: rnd(0, 6), path: [], off: 0, m: Math.random() < 0.5 ? 1 : -1,
       speed: 0, goal: 0, think: rnd(0, 2), flee: 0, shy: 0, walk: rnd(0, 20), time: rnd(0, 100), seed: rnd(0, 6.283),
@@ -297,6 +305,7 @@ export class Brood {
       }
       if ((b.mode as Mode) === 'den') continue;
       this.pose(b);
+      if (!b.mask && b.wound.leak(dt, 1 - b.life / BABY_LIFE)) this.morgue.onBleed?.(b.x, b.y + 3, 0, 0, 0);
     }
     for (const b of this.list) {
       if (b.mode !== 'den') for (const s of b.strands) {
@@ -310,7 +319,8 @@ export class Brood {
       }
       if (b.strands.length) b.strands = b.strands.filter((s) => !dry(s));
     }
-    this.slime.update(dt, this.list.flatMap((b) => b.strands));
+    this.loose = this.loose.filter((s) => !dry(s));
+    this.slime.update(dt, [...this.list.flatMap((b) => b.strands), ...this.loose]);
   }
 
   // ── Los agujeros y la piel ──
@@ -647,12 +657,14 @@ export class Brood {
   }
 
   // ── Por los aires ──
-  /** Un golpe en (x, y): si hay una cría ahí, sale despedida (por la piel del nido, solo echa a correr). Devuelve de dónde sangra */
-  hitAt(x: number, y: number, dx: number, dy: number, force: number): { x: number; y: number } | null {
+  /** Un golpe en (x, y): si hay una cría ahí, sale despedida (por la piel del nido, solo echa a correr). Devuelve de dónde sangra, o si la ha matado */
+  hitAt(x: number, y: number, dx: number, dy: number, force: number, power: number): { x: number; y: number } | 'dead' | null {
     for (const b of this.list) {
       if (!b.view.visible || Math.hypot(b.x - x, b.y - y) > 14) continue;
       const R = b.route;
       if (R && Math.min(R.a ? b.s : 99, R.b ? R.l - b.s : 99) < 8) continue;
+      if ((b.life -= power) <= 0) { if (!b.mask) { this.die(b, x, y, dx, dy, force); return 'dead'; } b.life = 0.1; }           // (a medio salir de un agujero, no)
+      b.wound.open(power);
       if (R) { b.flee = 1.5; b.bv -= dx * b.m * 9; }
       else {
         this.go(b, 'air'); b.flight = null; b.fly = 0; b.speed = b.goal = 0;
@@ -662,6 +674,22 @@ export class Brood {
       return bleed(this.pieces(b), x, y, dx, dy, 0.5);
     }
     return null;
+  }
+
+  /** Muere: como sus padres, floja y encogiéndose (corpse.ts) */
+  private die(b: Baby, x: number, y: number, dx: number, dy: number, force: number) {
+    this.dead.set(b.nest.cell, (this.dead.get(b.nest.cell) ?? 0) + 1);
+    this.cover(b, null); b.route = null;
+    for (const s of b.strands) s.on = false;
+    this.loose.push(...b.strands);
+    this.list.splice(this.list.indexOf(b), 1);
+    for (const w of b.blur) w.r.sprite.visible = false;
+    b.wing.r.sprite.alpha = 1;
+    const limbs = [b.body, ...b.rings, b.head, b.wing, ...b.legs].map((p, i) => ({ r: p.r, mass: [2, 1.6, 1.4, 1, 1.4, 0.4][i] ?? 0.3 }));
+    const to = (a: number, i: number, ax: number, ay: number, min: number, max: number, rest: number): Hinge => ({ a, b: i, ax, ay, bx: 0, by: 0, min, max, rest });
+    const hinges = [to(0, 1, WAIST.x, WAIST.y, -0.7, 0.6, -0.3), to(1, 2, RING.x, RING.y, -0.5, 0.4, -0.35), to(2, 3, -1.5, 0.5, -0.4, 0.4, -0.3), to(0, 4, NECK.x, NECK.y, -0.5, 0.8, 0.45), to(0, 5, HINGE.x, HINGE.y, -0.3, 1, 0.1),
+      ...LEGS.map((l, i) => to(0, 6 + i, l.x, l.y, -1.3, 1.3, l.part === 'front' ? 0.9 : -0.8))];
+    this.morgue.take({ view: b.view, touch: b.touch, m: b.m, limbs, hinges, vx: b.vx * 0.3, vy: b.vy * 0.3, meat: BUG_MEAT.baby }, x, y, dx, dy, force, 0.95);
   }
 
   private fall(b: Baby, dt: number) {

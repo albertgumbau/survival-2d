@@ -4,7 +4,8 @@ import {
   BACKGROUND_COLOR, SKY_TOP_COLOR, SKY_BOTTOM_COLOR, TERRAIN_TEXTURE, SAND_TEXTURE, MUD_TEXTURE, GRASS_TEXTURE, GRASS_TONES, SLAB_TEXTURE, CONCRETE_TEXTURE, METAL_TEXTURE, SLATE_TEXTURE, COBBLE_TEXTURE, NEW_SEED_KEY,
   TERRAIN_PIXEL_SIZE, CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
   CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, GOTO_KEY, PLAYER_HEIGHT, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_ZOOMS, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
-  FLASH_BATTERY, FLASH_WEAK, LATER_REACH, PALETTE_COLORS, PUNCH_COMBO, PUNCH_STEP, PUNCH_KNOCK, PUNCH_RECOIL, STAMINA, HIT_CAMERA, PUNCH_CAMERA, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, GHOUL_SMOKE, DUST_INDOOR_MORE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
+  FLASH_BATTERY, FLASH_WEAK, LATER_REACH, PALETTE_COLORS, PUNCH_COMBO, PUNCH_STEP, PUNCH_KNOCK, PUNCH_RECOIL, STAMINA, HIT_CAMERA, PUNCH_CAMERA, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, GHOUL_SMOKE, KILL_BLOW, DUST_INDOOR_MORE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
+  START_ITEMS, GIVE_KEY,
 } from './config';
 import { World } from './world/world';
 import { isGround } from './world/tiles';
@@ -35,6 +36,12 @@ import { Nests } from './entities/nests';
 import { Ghouls } from './entities/ghouls';
 import { SmokeView } from './fx/smokeView';
 import { Bars } from './fx/bars';
+import { Cursor } from './fx/cursor';
+import { Outline } from './fx/outline';
+import { Items } from './entities/items';
+import { Inventory } from './entities/inventory';
+import { Wield } from './entities/wield';
+import { vhs } from './fx/vhs';
 import { breathe, warmShaders } from './render/warmup';
 
 // Todo pixelado, sin suavizado
@@ -170,6 +177,12 @@ async function start() {
   app.stage.addChildAt(heat.patch.view, app.stage.getChildIndex(scene) + 2);
   const bars = new Bars();
   app.stage.addChildAt(bars.view, app.stage.getChildIndex(heat.patch.view) + 1);
+  const cursor = await Cursor.create();
+  const outline = new Outline();
+  const inventory = await Inventory.create(terrainRT);
+  for (const k of START_ITEMS) inventory.stock(k);
+  app.stage.addChild(outline.view, inventory.view, cursor.view);                            // (encima de todo)
+  let dark = 0;                                               // lo oscuro que está donde el personaje (bajo tierra, en una casa o de noche)
   let jetPow = 0, jetSmokeT = 0, allReady = false;     // allReady: ya están también los shaders de humo y barras
 
   // ── Capas de sprites, de atrás adelante ──
@@ -197,7 +210,14 @@ async function start() {
   const gore = new Gore(world, (x, y) => water.covers(x, y));
   layers.add(gore.stains, MATERIALS.stain, { prerender: true, hideOnMap: true, behind: true });
   layers.add(critters.container, MATERIALS.critter, { prerender: true, hideOnMap: true, behind: true });
-  layers.add(beetles.container, MATERIALS.beetle, { prerender: true, hideOnMap: true, behind: true });
+  // Los items, con el brillo de los coleópteros (y en su misma capa: otra sería otra pasada). El que se lleva en la mano, aparte y delante
+  const items = await Items.create(world), wield = new Wield(character.container, items.tex), handLayer = new PlayerLayer(layers, items.hand, 64, MATERIALS.beetle), bugs = new Container();
+  land.addChild(handLayer.view);
+  items.wet = (x, y) => water.covers(x, y);
+  items.indoors = () => houses.indoors;
+  items.onThud = (x, y, v) => dust.land(x, y, Math.min(1, (v - 200) / 500) * 0.35, 0.25, 4);
+  bugs.addChild(beetles.container, items.container);
+  layers.add(bugs, MATERIALS.beetle, { prerender: true, hideOnMap: true, behind: true });
   const ghouls = await Ghouls.create(world, houses);
   layers.add(ghouls.container, MATERIALS.ghoul, { prerender: true, hideOnMap: true, behind: true, relief: ghouls.relief });
   layers.add(gore.drops, MATERIALS.drop, { prerender: true, hideOnMap: true, behind: true });
@@ -232,6 +252,7 @@ async function start() {
     if (e.code === UNLIT_KEY && !e.repeat) world.shared.uniforms.uUnlit = world.shared.uniforms.uUnlit > 0.5 ? 0 : 1;
     if (e.code === TELEPORT_KEY && !e.repeat && mapMode) teleporting = true;
     if (e.code === GOTO_KEY && !e.repeat) askWhere();
+    if (e.key.toLowerCase() === GIVE_KEY && !e.repeat && !mapMode) inventory.stock('bug_meat', true);
     if (e.code !== MAP_KEY || e.repeat) return;
     setMap(MAP_HOLD_TO_VIEW ? true : !mapMode);
   });
@@ -259,12 +280,14 @@ async function start() {
   window.addEventListener('mousedown', (e) => {
     e.preventDefault();
     { const dpr = window.devicePixelRatio || 1; mouse.x = e.clientX * dpr; mouse.y = e.clientY * dpr; mouse.moved = true; }
-    if (e.button === 0 && !mapMode) punch();         // clic izquierdo: puñetazo
+    if (e.button === 0 && !mapMode && !inventory.press() && !items.grab()) punch();         // clic izquierdo: el inventario, coger el item que haya ahí o, si no, puñetazo
   });
-  // La rueda, en el mapa: se aleja y se acerca, hacia donde apunta el ratón
+  window.addEventListener('mouseup', (e) => { if (e.button === 0) { inventory.release(); items.release(); } });
+  window.addEventListener('blur', () => { inventory.cancel(); items.release(); });
+  // La rueda: el inventario y, en el mapa, se aleja y se acerca hacia donde apunta el ratón
   window.addEventListener('wheel', (e) => {
     e.preventDefault();
-    if (!mapMode) return;
+    if (!mapMode) { inventory.roll(e.deltaMode === 0 ? e.deltaY : e.deltaY * 33); return; }
     wheel += e.deltaMode === 0 ? e.deltaY : e.deltaY * 33;
     if (Math.abs(wheel) < 50) return;                         // (los paneles táctiles mandan muchos pasos pequeños)
     const next = MAP_ZOOMS[Math.max(0, Math.min(MAP_ZOOMS.length - 1, MAP_ZOOMS.indexOf(mapZoom) + Math.sign(wheel)))];
@@ -282,13 +305,16 @@ async function start() {
   document.body.appendChild(hud);
   let hudT = 0;
   app.ticker.add(() => {
+    hud.style.clipPath = `inset(-2px -2px -2px ${Math.max(-2, inventory.right / (window.devicePixelRatio || 1) - 8)}px)`;      // (el monitor le pasa por delante)
     if ((hudT += app.ticker.deltaMS) < 150) return;
     hudT = 0;
     hud.textContent = `seed ${seed}   x ${Math.round(player.x)}   y ${Math.round(player.y)}`;
   });
 
   // ── Ratón ──
-  const lastView = { x: 0, y: 0, ppu: 1 };
+  const lastView = { x: 0, y: 0, ppu: 1, left: 0, top: 0 };          // left, top = la esquina exacta, con su fracción de píxel
+  /** Dónde apunta el ratón, para coger cosas (null = no hay ratón, o se está en el mapa) */
+  const handAt = () => (cursor.on && mouse.moved && !mapMode ? { x: lastView.left + mouse.x / lastView.ppu, y: lastView.top + mouse.y / lastView.ppu } : null);
   const mouse = { x: 0, y: 0, moved: false };
   window.addEventListener('mousemove', (e) => {
     const dpr = window.devicePixelRatio || 1;
@@ -332,7 +358,7 @@ async function start() {
     if (vain && player.knocked) return false;
     power *= player.stamina.power;
     const force = PUNCH_KNOCK * (power > 1.6 ? 1.5 : 1) * (1 + Math.min(0.6, Math.max(0, Math.abs(player.vx) - 80) / 150));     // (con carrera, más)
-    return ghouls.hitAt(x, y, dx, dy, power) || critters.hitAt(x, y, dx, dy, force) || beetles.hitAt(x, y, dx, dy, force);
+    return ghouls.hitAt(x, y, dx, dy, power) || critters.hitAt(x, y, dx, dy, force, power) || beetles.hitAt(x, y, dx, dy, force, power);
   };
   // En el suelo sin aliento tampoco le sale; con alguien encima sí, flojo: si no, no se lo quitaría nunca
   let vain = false;
@@ -352,8 +378,15 @@ async function start() {
   // Sangre: con cada golpe salta; sin golpe, gotea
   ghouls.onBleed = (x, y, dx, dy, power) => (power > 0 ? gore.burst(x, y, dx, dy, power) : gore.drop(x, y, 0, 0, OF.ghoul, Math.random() < 0.35));
   character.onBleed = (x, y, dx, dy, power) => gore.burst(x, y, dx, dy, power, OF.player);
-  critters.onBleed = (x, y, dx, dy) => gore.burst(x, y, dx, dy, 0.8, OF.critter);
-  beetles.onBleed = (x, y, dx, dy) => gore.burst(x, y, dx, dy, 0.8, OF.beetle);
+  for (const [who, of] of [[critters, OF.critter], [beetles, OF.beetle]] as const) {
+    who.onBleed = (x, y, dx, dy, power) => (power > 0 ? gore.burst(x, y, dx, dy, power, of) : gore.drop(x, y, dx, dy, of, Math.random() < 0.35));
+    // El golpe que los mata se nota más: la cámara se va con él, y el cuerpo levanta polvo donde se estampa
+    who.onKill = (dx, dy) => { jolt.x.hit(dx * KILL_BLOW.camera); jolt.y.hit(dy * KILL_BLOW.camera * 0.7); };
+    who.morgue.onThud = (x, y, v) => dust.land(x, y, Math.min(1, (v - 120) / 400) * 0.5, 0.4, 6);
+    who.morgue.onAsh = (x, y) => dust.wisp(x, y, GHOUL_SMOKE * 0.8 * (houses.indoors ? DUST_INDOOR_MORE : 1));
+    who.morgue.onMeat = (x, y, vx, vy) => items.add('bug_meat', x, y, vx, vy, vx * 0.04);
+    who.morgue.wet = (x, y) => water.covers(x, y);
+  }
   // Cada paso levanta polvo
   ghouls.victim = character;
   character.onStep = ghouls.onStep = (x, y, vx) => dust.step(x, y, vx, DUST_STEP);
@@ -404,7 +437,8 @@ async function start() {
     const lamp = flashOn && !mapMode, walls = lamp && houses.blockFlash(viewX, viewW), bags = lamp && nests.blockFlash(viewX, viewW);
     world.maps.renderFlashOcclusion(app.renderer, walls || bags);
     water.update(frameDt, viewX, viewY, viewW, viewH, viewX + offX / ppu, viewY + offY / ppu, ppu, player.view());
-    lastView.x = viewX; lastView.y = viewY; lastView.ppu = ppu;
+    lastView.x = viewX; lastView.y = viewY; lastView.ppu = ppu; lastView.left = viewX + offX / ppu; lastView.top = viewY + offY / ppu;
+    items.draw(viewX, viewY, viewW, viewH, handAt());
     // Linterna: va en la frente del personaje, dibujado como esté (de pie, encogido, dando tumbos). Apunta al ratón, y
     // mientras está tumbado o levantándose, hacia donde mire la cabeza
     if (flashOn && !mapMode) {
@@ -481,9 +515,16 @@ async function start() {
     // Onda de calor: la vista (anclada a los píxeles del mundo) y la silueta del personaje (que no se deforma)
     playerLayer.cover = { textures: [front, ghouls.drawGrip(app.renderer, viewX, viewY, lowRes.width, lowRes.height)], x: viewX, y: viewY };
     playerLayer.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, character.anchor, !mapMode);
+    handLayer.cover = { textures: [front], x: viewX, y: viewY };
+    handLayer.draw(app.renderer, lastView.left, lastView.top, ppu, items.front?.art.sprite ?? player, !mapMode && !!items.front?.art.sprite.visible);
     smoke.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu, !mapMode && allReady, houses.opened);
     heat.draw(app.renderer, viewX + offX / ppu, viewY + offY / ppu, ppu);
     bars.draw(viewX + offX / ppu, viewY + offY / ppu, ppu, app.renderer.width, app.renderer.height, !mapMode && allReady);
+    inventory.draw(!mapMode, app.renderer.width, app.renderer.height, lighting, dark, vhs.t);
+    cursor.hidden = inventory.inside && !!inventory.carrying;      // (en su sitio va el icono)
+    cursor.look = items.held ? 'closed' : items.over && !mapMode ? 'open' : 'cross';
+    outline.draw(frameDt, mapMode ? null : items.over, items.ghost.k > 0 ? items.ghost : null, lastView.left, lastView.top, ppu, app.renderer.width, app.renderer.height, cursor.show, cursor.warp);
+    cursor.draw(frameDt, size.scale, app.renderer.width, app.renderer.height, mapMode ? 0 : dark);
   }
 
   // Todo lo que se ve se carga antes de empezar, para que no salga a trozos. El humo y el chorro del jetpack se pintan un
@@ -500,6 +541,7 @@ async function start() {
   app.render();
   document.getElementById('loading')?.remove();
   document.body.appendChild(app.canvas);
+  cursor.hide();
   shaders.later().then(() => { allReady = true; });
 
   const camX = new Spring(camera.x), camY = new Spring(camera.y);          // dónde está la cámara siguiendo al personaje (sin el ratón)
@@ -517,6 +559,7 @@ async function start() {
   }
   function tick(dt: number) {
     frameDt = dt;
+    vhs.step(dt);
     if (window.innerWidth !== size.cssW || window.innerHeight !== size.cssH) applySize();      // (al girar el móvil, el aviso llega antes que la medida buena)
     if (teleporting) teleport();
     battery.update(dt, flashOn && !mapMode);
@@ -534,8 +577,9 @@ async function start() {
     if (character.standFace !== null) player.facing = character.standFace;
     player.waitBody(character.getupLeft);
     {
-      const v = player.view(), deep = (v.y - 40 - world.surfaceHeight(v.x)) / 60;      // (bajo tierra, en una casa o de noche)
-      bars.update(dt, player.stamina, player.fuel.value, battery.value, v.x, v.y, Math.max(houses.indoors ? 1 : 0, 1 - lighting.day, Math.min(1, deep)));
+      const v = player.view(), deep = (v.y - 40 - world.surfaceHeight(v.x)) / 60;
+      dark = Math.max(houses.indoors ? 1 : 0, 1 - lighting.day, Math.min(1, deep));
+      bars.update(dt, player.stamina, player.fuel.value, battery.value, v.x, v.y, dark);
     }
     // Jetpack: el chorro (cono de calor) va de la boquilla hasta el suelo; donde lo toca, levanta humo a los lados
     {
@@ -560,10 +604,18 @@ async function start() {
     }
     { const w = size.gameW * (mapMode ? mapZoom : 1); houses.update(dt, player, camera.x - w / 2, w); nests.update(player, camera.x - w / 2, w); }
     ghouls.update(dt, player);
+    // Al llevar un item al monitor pasa a ser su icono, y al sacarlo vuelve al mundo, en la mano
+    inventory.update(dt, cursor.on && mouse.moved && !mapMode && allReady ? mouse : null, size.scale, size.canvasH);
+    if (mapMode) inventory.cancel();
+    const at = handAt();
+    if (inventory.inside && items.held) { inventory.take(items.held.kind); items.remove(items.held); }
+    else if (!inventory.inside && inventory.carrying && at) items.grab(items.add(inventory.give()!, at.x, at.y), at);
+    wield.set(inventory.selected); wield.update(dt, character.mainHand, character.anchor);
+    items.update(dt, inventory.inside ? null : at);
     gore.update(dt, { x: camera.x - size.gameW / 2 - 16, y: camera.y - size.gameH / 2 - 16, w: size.gameW + 32, h: size.gameH + 32 });
     dust.update(dt, [...critters.touchers, ...beetles.touchers], player.view());
     { const feet = character.feet(player.onGround && !player.knocked); world.updateFootprints(dt, feet); nests.animate(dt, feet); }
-    props.animate(dt, player.view(), [...critters.touchers, ...beetles.touchers]);
+    props.animate(dt, player.view(), [...critters.touchers, ...beetles.touchers, ...items.touchers]);
     // La cámara persigue al personaje a su aire (muelle sin rebote, más firme cuanto más lejos). Si aparece en otro sitio, salta con él
     {
       const tx = player.view().x, ty = player.camY - 36;
@@ -600,7 +652,7 @@ async function start() {
 
   // Solo en desarrollo: acceso desde la consola para depurar (no va en el juego final)
   if (import.meta.env.DEV) {
-    const g = { app, world, player, character, tick, water, props, critters, beetles, ghouls, gore, camera, draw, lowRes, dust, trail, houses, nests, lighting, ppu: () => lastView.ppu };
+    const g = { app, world, player, character, tick, water, props, critters, beetles, ghouls, items, inventory, gore, camera, draw, lowRes, dust, trail, houses, nests, lighting, ppu: () => lastView.ppu };
     (window as any).__game = g;
     import('./dev/animProbe').then((m) => m.installAnimProbe(g));
     import('./dev/lightProbe').then((m) => m.installLightProbe(g));

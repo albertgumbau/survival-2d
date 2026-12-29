@@ -25,7 +25,7 @@ import { BEAT, Ragdoll, type Load } from './character/ragdoll';
 import type { Rig } from './character/rig';
 import { warm } from '../render/rotsprite';
 import { Glide } from './character/glide';
-import { COM_H, FOOT_H, HEAD_DY, HIP_DY, HIP_SIDE, LEG_REACH, L_LO_LEG, L_UP_LEG, TORSO_DY, ikTurn, legTo, type Frame, type Vec } from './character/skeleton';
+import { COM_H, FOOT_H, HEAD_DY, HIP_DY, HIP_SIDE, LEG_REACH, L_LO_ARM, L_LO_LEG, L_UP_LEG, TORSO_DY, ikTurn, legTo, type Frame, type Vec } from './character/skeleton';
 
 const BODY_SOFT = 0.03;                      // lo suave que cambia de altura el cuerpo (s)
 const SQUASH_BOOST = 1.9;
@@ -185,6 +185,11 @@ export class Character implements PunchHooks {
   }
 
   /** Dónde está dibujada la cabeza, y el pecho */
+  /** El puño del lado cercano, tal como está dibujado: dónde, su giro y su antebrazo */
+  get mainHand() {
+    const arm = this.rig.armLo[1], angle = this.rig.rots.find((r) => r.sprite === arm)!.angle, l = L_LO_ARM - 1;
+    return { x: arm.position.x - Math.sin(angle) * l, y: arm.position.y + Math.cos(angle) * l, angle, arm };
+  }
   get headAt(): Vec { return this.rig.head.position; }
   get chestAt(): Vec { return this.rig.upperBody.position; }
   /** Tumbado: hacia qué lado tiene la cabeza */

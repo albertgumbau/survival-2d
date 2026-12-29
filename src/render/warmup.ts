@@ -4,6 +4,8 @@ import { HEAT_FRAGMENT } from '../fx/heat';
 import { PALETTE_FRAGMENT } from '../fx/palette';
 import { SMOKE_FRAGMENT } from '../fx/smokeView';
 import { BARS_FRAGMENT } from '../fx/bars';
+import { MONITOR_FRAGMENT } from '../fx/monitor';
+import { ART_FRAGMENT } from '../fx/vhsArt';
 import { waterFragment } from '../fx/water';
 import { PATCH_VERTEX } from './patch';
 import { COPY_FRAGMENT, DIRECT_FRAGMENT, FORMATION_FRAGMENT, GATHER_FRAGMENT, LIGHTMAP_FRAGMENT, POINT_SHADOW_FRAGMENT, SHAFT_MAP_FRAGMENT } from './shaders/lightmaps';
@@ -22,10 +24,10 @@ import { OCC_FRAGMENT, TERRAIN_FRAGMENT, TERRAIN_VERTEX } from './shaders/terrai
 const PROGRAMS: [string, string[]][] = [
   [TERRAIN_VERTEX, [TERRAIN_FRAGMENT, OCC_FRAGMENT, DIRECT_FRAGMENT, GATHER_FRAGMENT, LIGHTMAP_FRAGMENT, COPY_FRAGMENT, POINT_SHADOW_FRAGMENT, FORMATION_FRAGMENT, SHAFT_MAP_FRAGMENT]],
   [defaultFilterVert, [SPRITE_LIGHT_FRAGMENT, SHAFT_FRAGMENT, waterFragment(PALETTE_COLORS > 0), ...(PALETTE_COLORS > 0 ? [PALETTE_FRAGMENT] : [])]],
-  [PATCH_VERTEX, [SMOKE_FRAGMENT, HEAT_FRAGMENT]],
+  [PATCH_VERTEX, [ART_FRAGMENT, SMOKE_FRAGMENT, HEAT_FRAGMENT]],
 ];
 /** Barras, humo, casas y nidos, y ghouls: al empezar no hacen falta (salvo con una casa o un nido cerca: main.ts) */
-const LATER: [string, string[]][] = [[PATCH_VERTEX, [BARS_FRAGMENT]], [defaultFilterVert, [SMOKE_LIGHT_FRAGMENT, HOUSE_FRAGMENT, FLESH_FRAGMENT]]];
+const LATER: [string, string[]][] = [[PATCH_VERTEX, [BARS_FRAGMENT, MONITOR_FRAGMENT]], [defaultFilterVert, [SMOKE_LIGHT_FRAGMENT, HOUSE_FRAGMENT, FLESH_FRAGMENT]]];
 
 /** Deja respirar al navegador. (Un mensaje y no un setTimeout: esos, con la pestaña detrás, van a uno por segundo) */
 export const breathe = () => new Promise<void>((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });

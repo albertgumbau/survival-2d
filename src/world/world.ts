@@ -147,6 +147,10 @@ export class World {
     return this.chunks.has(key(Math.floor(x / CHUNK_SIZE), Math.floor(y / CHUNK_SIZE)));
   }
 
+  /** ¿Y también lo que hay a m px a la redonda? Lo que no está cargado cuenta como roca: sin mirar esto, los bichos andan por el borde de un trozo
+   *  que aún no existe, o las cosas se posan en él, y al cargarse se quedan flotando */
+  isLoadedNear(x: number, y: number, m: number) { return this.isLoaded(x - m, y - m) && this.isLoaded(x + m, y - m) && this.isLoaded(x - m, y + m) && this.isLoaded(x + m, y + m); }
+
   /** Cubeta de agua del tramo c de la superficie (o null) */
   poolSite(c: number) { return this.generator.poolSite(c); }
 

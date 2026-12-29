@@ -498,6 +498,12 @@ export const HEAD_LOOK_SPEED = 6;             // lo rápido que sigue al ratón 
 
 // ── Criaturas: cochinillas ──
 // Andan pegadas a la roca (suelos, paredes y techos), vagan sin rumbo y se apartan si el jugador se acerca muchísimo.
+export const CRITTER_LIFE = 4;                // lo que aguanta: un puñetazo quita de 1 a 2, según el golpe de la serie
+export const BEETLE_LIFE = 7;                 // ídem un coleóptero
+export const BABY_LIFE = 1.5;                 // ...y una cría
+// El golpe que mata: speed = lo deprisa que sale (veces la fuerza del golpe), lift = lo que se levanta (px/s), blood = la sangre (1 = un golpe normal) y camera = lo que se va la cámara (px)
+export const KILL_BLOW = { speed: 2.3, lift: 120, blood: 2.6, camera: 5 };
+export const CREATURE_CORPSE = [3.5, 9];      // muertos: s hasta que empiezan a consumirse, y lo que tardan en no quedar nada
 export const CRITTER_CELL = 260;              // el mundo se divide en celdas; como mucho una cochinilla por celda
 export const CRITTER_CHANCE = 0.35;           // probabilidad de que una celda tenga cochinilla
 export const CRITTER_MAX = 14;                // cuántas a la vez como mucho
@@ -644,10 +650,53 @@ export const STAMINA = { run: 1 / 60, punch: [0.09, 0.12, 0.18], scrap: 0.07, ba
 // Las barras de vida y stamina, bajo los pies (fx/bars.ts): below = px por debajo; smooth = s que tarda en llegar al valor; linger = s que aguanta ya llena;
 // glow = resplandor (0 = nada); zap = s que dura el chispazo cuando algo baja de golpe, zapLight, lo blanca que se pone (0..1), y zapGlow, el resplandor de más; opacity = a plena luz y a oscuras;
 // lifeStay = s que se queda la de vida al perderla; slide = s que tarda la otra en hacerle sitio (la mitad del camino);
-// dim = lo que oscurece el fondo para leerse contra el cielo
-export const BARS = { below: 7, smooth: 0.09, linger: 0.35, glow: 0.15, dim: 0.42, zap: 0.4, zapLight: 0.4, zapGlow: 0.3, opacity: [0.8, 0.42], lifeStay: 2.5, slide: 0.045 };
+// dim = lo que tapa lo de detrás (0 = solo suman su luz, como el ratón)
+export const BARS = { below: 7, smooth: 0.09, linger: 0.35, glow: 0.15, dim: 0, zap: 0.4, zapLight: 0.4, zapGlow: 0.3, opacity: [1, 0.75], lifeStay: 2.5, slide: 0.045 };
 // Sus colores (0..1), que se suman al fondo: lleno, vacío (Off), la stamina sin aliento, y el chispazo
-export const BAR_COLORS = { life: [0.68, 0.1, 0.08], lifeOff: [0.25, 0.02, 0.03], stamina: [0.74, 0.32, 0.07], staminaOff: [0.23, 0.045, 0.02], fuel: [0.56, 0.4, 0.04], fuelOff: [0.15, 0.09, 0.02], light: [0.5, 0.49, 0.6], lightOff: [0.12, 0.12, 0.15], spent: [0.6, 0.13, 0.05], zap: [1, 0.86, 0.7] };
+export const BAR_COLORS = { life: [0.88, 0.14, 0.1], lifeOff: [0.25, 0.02, 0.03], stamina: [0.95, 0.38, 0.06], staminaOff: [0.23, 0.045, 0.02], fuel: [0.72, 0.5, 0.05], fuelOff: [0.15, 0.09, 0.02], light: [0.62, 0.61, 0.74], lightOff: [0.12, 0.12, 0.15], spent: [0.6, 0.13, 0.05], zap: [1, 0.86, 0.7] };
+
+// ── Pantalla de vídeo por la que se ve la interfaz (fx/vhs.ts) ──
+// gap = lo que queda de la interfaz en los huecos entre línea y línea (0 = solo se ve el juego); thin = lo que se ve de las barras de 1 px, que no llevan líneas; drift = lo que bajan las líneas (px de pantalla por segundo);
+// la banda de tracking: cada cuánto sale y lo que tarda en cruzar (s), lo ancha que es y lo que se va de lado (px de juego)
+export const VHS = { gap: 0.7, thin: 0.85, drift: 2, every: 11, cross: 5, band: 12, slip: 1 };
+
+// ── Items (entities/items.ts) ──
+// art = su dibujo, y icon, el del inventario; mass = lo que pesa (1 = normal: más, y le cuesta más seguir a la mano); bounce = lo que rebota; soft = lo blando que es (0 = rígido)
+export const ITEM_DEFS = {
+  bug_meat: { art: './assets/items/bug_meat.png', icon: './assets/ui/icon_bug_meat.png', mass: 1, bounce: 0.18, soft: 0.45 },
+};
+export type ItemKind = keyof typeof ITEM_DEFS;
+// pull = lo que tarda en llegar a la mano (s); turn = lo que gira al llevarlo de un lado a otro; throwMax = lo más deprisa que sale lanzado (px/s);
+// wobble = lo deprisa que tiembla lo blando (rad/s) y calm = lo pronto que se le pasa (0..1); reach = px alrededor en los que también se coge; slip = px que se tiene que quedar atrás, atascado, para que su borde siga sin él;
+// thud = golpe que levanta polvo (px/s); most = cuántos puede haber (si hay más, desaparece el más viejo)
+export const ITEMS = { pull: 0.014, turn: 0.0034, throwMax: 1000, wobble: 30, calm: 0.13, reach: 2, slip: 9, thud: 220, most: 80 };
+// Para probar: esta tecla (la letra, no su sitio) añade una carne de bicho al inventario
+export const GIVE_KEY = 'ñ';
+// Con lo que se empieza, ya en el inventario
+export const START_ITEMS: ItemKind[] = ['bug_meat', 'bug_meat', 'bug_meat'];
+// La carne que suelta cada insecto al morir
+export const BUG_MEAT = { critter: 1, beetle: 2, baby: 1 };
+// Las dos manos del ratón: su hoja y dónde está cada una (x, y, ancho, alto): abierta sobre un item, cerrada al cogerlo
+export const HANDS_ART = './assets/ui/cursors.png';
+export const HANDS = { open: [17, 6, 7, 8], closed: [31, 6, 7, 8] };
+// El borde del item bajo el ratón (0..255), y lo que tarda en salir (s)
+export const ITEM_OUTLINE = { color: [255, 67, 0], fade: 0.05 };
+
+// ── Inventario (entities/inventory.ts, fx/monitor.ts) ──
+// Medidas en px de juego: wide = ancho del monitor, y glass, lo que es cristal; top, bottom = el marco de arriba y de abajo; bar = a qué altura va la barra del peso;
+// slot = lado de una casilla y pitch = de una a la siguiente; reach = a cuánto del borde izquierdo sale, y leave, lo que hay que alejarse de él para que se esconda;
+// peek = s que se asoma al elegir con la rueda; glitch, calm = la distorsión al entrar algo (px) y lo que dura (s); gap = el hueco entre líneas (el de VHS)
+export const MONITOR = {
+  wide: 32, glass: 28, top: 23, bottom: 5, bar: 20, slot: 22, pitch: 23, reach: 14, leave: 10, peek: 1.2, glitch: 3, calm: 0.12, gap: VHS.gap,
+  glassColor: [0.05, 0.028, 0.014],
+  lit: [1, 0.18, 0], dim: [0.427, 0.078, 0], chosen: [1, 0.831, 0],
+};
+
+// ── Ratón (fx/cursor.ts) ──
+export const CURSOR_ART = './assets/ui/cursor_cross.png';
+// power = lo que brilla; cover = lo que tapa lo de detrás (0 = solo suma su luz); opacity = a la luz y a oscuras; press = lo que queda con el botón apretado;
+// al clicar se distorsiona, cada línea hacia un lado: warp = cuánto (px de juego), calm = lo que tarda en calmarse (s), shake = lo deprisa que va y viene (rad/s)
+export const CURSOR = { power: 1, cover: 0, opacity: [1, 0.75], press: 0.55, warp: 1.2, calm: 0.08, shake: 34 };
 
 // ── Onda de calor del jetpack ──
 export const JET_NOZZLE_BACK = 5;             // la boquilla, detrás del torso (píxeles)
