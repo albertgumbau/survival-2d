@@ -672,8 +672,6 @@ export type ItemKind = keyof typeof ITEM_DEFS;
 export const ITEMS = { pull: 0.014, turn: 0.0034, throwMax: 1000, wobble: 30, calm: 0.13, reach: 2, slip: 9, thud: 220, most: 80 };
 // Para probar: esta tecla (la letra, no su sitio) añade una carne de bicho al inventario
 export const GIVE_KEY = 'ñ';
-// Con lo que se empieza, ya en el inventario
-export const START_ITEMS: ItemKind[] = ['bug_meat', 'bug_meat', 'bug_meat'];
 // La carne que suelta cada insecto al morir
 export const BUG_MEAT = { critter: 1, beetle: 2, baby: 1 };
 // Las dos manos del ratón: su hoja y dónde está cada una (x, y, ancho, alto): abierta sobre un item, cerrada al cogerlo

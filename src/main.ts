@@ -5,7 +5,7 @@ import {
   TERRAIN_PIXEL_SIZE, CHUNKS_PER_FRAME, UNLIT_KEY, FLASHLIGHT_KEY, FLASH_RANGE, FLASH_COLOR, FLASH_BOUNCE_LIGHT, FLASH_BOUNCE_RADIUS,
   CAMERA_FOLLOW_X, CAMERA_FOLLOW_Y, CAMERA_REACH, CAMERA_LOOK, CAMERA_LOOK_SMOOTH, CAMERA_LOOK_DEADZONE, MAP_KEY, TELEPORT_KEY, GOTO_KEY, PLAYER_HEIGHT, MAP_HOLD_TO_VIEW, MAP_ZOOM, MAP_ZOOMS, MAP_CHUNKS_PER_FRAME, MAP_MARKER_COLOR,
   FLASH_BATTERY, FLASH_WEAK, LATER_REACH, PALETTE_COLORS, PUNCH_COMBO, PUNCH_STEP, PUNCH_KNOCK, PUNCH_RECOIL, STAMINA, HIT_CAMERA, PUNCH_CAMERA, JET_HEAT_REACH, JET_HEAT_ANGLE, JET_SMOKE_RATE, GHOUL_SMOKE, KILL_BLOW, DUST_INDOOR_MORE, DUST_STEP, RAGDOLL_THUD, HARD_LAND_VY, HARD_LAND_RANGE,
-  START_ITEMS, GIVE_KEY,
+  GIVE_KEY,
 } from './config';
 import { World } from './world/world';
 import { isGround } from './world/tiles';
@@ -180,7 +180,6 @@ async function start() {
   const cursor = await Cursor.create();
   const outline = new Outline();
   const inventory = await Inventory.create(terrainRT);
-  for (const k of START_ITEMS) inventory.stock(k);
   app.stage.addChild(outline.view, inventory.view, cursor.view);                            // (encima de todo)
   let dark = 0;                                               // lo oscuro que está donde el personaje (bajo tierra, en una casa o de noche)
   let jetPow = 0, jetSmokeT = 0, allReady = false;     // allReady: ya están también los shaders de humo y barras
