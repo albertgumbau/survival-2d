@@ -14,6 +14,7 @@ import type { BodyState } from './character/bodyState';
 import { Balance } from './balance';
 import { Stamina } from './stamina';
 import { Tank } from './tank';
+import { Health } from './health';
 
 // El cuerpo físico: una caja que anda y salta por el terreno. No sabe nada del dibujo (eso es character.ts).
 //
@@ -82,6 +83,8 @@ export class Player implements BodyState {
   pass(s: number) { this.dropT = Math.max(this.dropT, s); }
   /** Lo que le queda para correr y pegar (solo el jugador; un ghoul no se cansa así) */
   readonly stamina = new Stamina();
+  /** La vida (solo la del jugador) */
+  readonly health = new Health();
   /** Lo que le queda al jetpack */
   readonly fuel = new Tank(JET_FUEL);
   /** Lo rápido que anda y lo fuerte que salta, respecto al personaje */
@@ -599,9 +602,13 @@ export class Player implements BodyState {
     this.knockT = down + RAGDOLL_GETUP;
   }
 
+  /** Se muere: se desploma donde está y se queda tirado */
+  die() { if (this.knockT <= RAGDOLL_GETUP) this.fall(Math.sign(this.vx) || this.facing, 1); }
+
   /** Tumbado: espera a que el cuerpo se pare, se coloca donde ha quedado y se levanta. Las teclas no cuentan */
   private updateDown(dt: number) {
     if (this.pinT > 0) { this.pinT -= dt; this.downT = 0; this.knockT = RAGDOLL_GETUP + 0.1; return; }
+    if (this.health.dead) { this.knockT = Math.max(this.knockT, RAGDOLL_GETUP + 0.1); return; }      // (ya no se levanta)
     const was = this.knockT;
     this.downT += dt;
     if (this.keyboard && this.rush(dt)) return;

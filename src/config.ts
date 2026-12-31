@@ -41,8 +41,6 @@ export const ROCK_FADE_DITHER = 0.8;           // tramado de píxeles al pasar d
 export const ROCK_DEEP_LIGHT = 0.3;            // luz que queda en el interior de la roca, lejos de cualquier borde
 export const ROCK_FADE_STONES = 1.5;            // cuánto siguen las piedras de la textura el paso a negro: 0 = corte liso, más alto = más orgánico
 export const ROCK_FADE_NOTCH = 1;           // muescas en las piedras al fundirse en el negro (0 = bordes redondos, más alto = más mordidas)
-export const EDGE_STONE_DEPTH = 3;           // en el borde del terreno se borran las juntas entre piedras hasta esta profundidad (píxeles; 0 = borde liso)
-export const EDGE_STONE_CUT = 0.6;            // qué parte de la junta se borra: más alto = huecos más grandes entre piedras
 export const CAVE_WALL_SHADOW = 1;             // luz del fondo de la cueva pegado a las paredes (1 = sin sombra, más bajo = sombra de contacto)
 export const CAVE_WALL_SHADOW_WIDTH = 28;      // anchura de esa sombra (píxeles)
 export const EDGE_BEVEL = 4;                   // anchura del bisel del borde del terreno (píxeles): el borde de arriba brilla y el de abajo hace sombra
@@ -127,10 +125,9 @@ export const CHUNKS_PER_FRAME = 2;
 // El terreno es un campo continuo que se calcula cada GEN_STEP píxeles y se interpola,
 // así que los bordes salen suaves aunque este valor sea grande.
 export const GEN_STEP = 4;                    // más bajo = más fiel pero más lento (debe dividir a CHUNK_SIZE)
-export const EDGE_ROUGHNESS = 1;              // cuánto se irregulan los bordes, en píxeles de terreno
-export const DIRT_ROUGHNESS = 1;             // borde granulado de la tierra (no la arena): cuánto entra y sale, en píxeles de terreno. Solo visual
-export const DIRT_GRAIN_CLUMP = 1;          // 0 = granos sueltos de 1 píxel, 1 = grumos algo mayores
-export const EDGE_ROUGHNESS_FREQUENCY = 0; // irregularidades por píxel de terreno (0 = bordes lisos, 0.3 = finas)
+// Lo que ondula el borde del suelo: bultos anchos y otros pequeños encima, como el de las ruinas; nunca granos sueltos. Solo visual
+// [px de terreno que entra y sale, lo juntos que van]. La suma de entra × juntos × 3 no debe pasar de 1, o vuelven los píxeles flotantes
+export const EDGE_LUMPS = [[1.7, 0.055], [2, 0.14]];
 export const BG_LUMP_WIDTH = 20;             // borde del fondo de las entradas de cueva: anchura de cada bulto de roca (píxeles)
 export const BG_LUMP_DEPTH = 11;             // y lo que se hunde entre bulto y bulto
 export const SURFACE_BG_MARGIN = 6;           // píxeles bajo la superficie a partir de los que el aire cuenta como cueva
@@ -376,6 +373,9 @@ export const PROP_SLOT = 36;
 export const PROP_CHANCE = 0.4;
 export const SLAB_PROP_CHANCE = 0.3;        // probabilidad de un matojo en cada tramo de losa
 export const PALETTE_COLORS = 64;             // colores de toda la imagen (paleta por octree, ver fx/palette.ts); menos = más pixel art; 0 = sin límite
+/** Grises que la paleta reserva aunque ninguna textura los tenga ya: sin ellos cambiarían los colores de todo. [r, g, b, cuántos] */
+export const PALETTE_GREYS = [[172, 172, 174, 157], [103, 103, 107, 3], [154, 154, 156, 44], [126, 129, 130, 7], [125, 127, 128, 20], [93, 96, 98, 23], [110, 111, 112, 28], [82, 83, 84, 18], [190, 191, 193, 9], [197, 198, 200, 3],
+  [63, 64, 66, 2], [63, 63, 64, 1], [48, 48, 48, 5]];
 export const PROP_CLUMP_CHANCE = 0.5;         // los props con clump salen en matas (1..clump más al lado) con esta probabilidad; si no, solos
 export const PROP_JITTER = 0.8;               // cuánto se mueve dentro de su tramo (0 = en el centro, 1 = en cualquier sitio)
 export const CAVE_PROP_CELL = 40;             // cuevas: tamaño de las celdas de la rejilla (una seta como mucho por celda)
@@ -441,8 +441,6 @@ export const MUD_WIDTH = 26;                  // grosor del barro alrededor del 
 export const WET_DARK = [0.42, 0.44, 0.5];      // tierra mojada junto al agua: la misma tierra, más oscura y algo más fría
 export const MUD_TEXTURE = './assets/tiles/mud.png';
 export const SLAB_TEXTURE = './assets/tiles/coarse_ground.png';   // losas de los badlands (plataformas)
-export const CONCRETE_TEXTURE = './assets/tiles/concrete.png';  // paredes y suelos de los edificios
-export const METAL_TEXTURE = './assets/tiles/metal.png';        // escaleras de los edificios (plataformas, como las losas)
 export const GRASS_TEXTURE = './assets/tiles/grass.png';
 // Toda la hierba y el musgo son el mismo dibujo (este tile y la mata short_grass) con sus dos tonos, [oscuro, claro], cambiados. El verde es el del
 // dibujo: si se repinta con otros colores, hay que ponerlos aquí
@@ -543,6 +541,12 @@ export const BEETLE_WING_BLUR = 0.26;          // y batiendo
 export const BEETLE_WOBBLE = 1;                // vaivén lento del cuerpo al flotar en el aire (0 = nada)
 export const BEETLE_ACCEL = 170;               // lo que acelera, frena y gira volando (px/s²; bajo = pesado)
 // Nidos de coleópteros (entities/nests.ts): en cualquier terreno, menos donde se abre una cueva
+export const WRECK_CELL = 8000;                // zonas arruinadas (wrecks.ts): como mucho una por tramo de tantos px
+export const WRECK_RUINS = 2;                  // ruinas pequeñas que asoman de más entre sus escombros, si hay claros
+export const WRECK_CHANCE = 0.95;              // probabilidad en cada tramo (y además tiene que haber sitio)
+export const WRECK_WIDTH = 2540;               // lo que ocupa la más ancha
+export const WRECK_RELIEF = 760;               // lo que sube y baja como mucho el suelo de punta a punta
+export const WRECK_SLOPE = 225;                // y en 200 px
 export const NEST_CELL = 4200;                 // como mucho uno por tramo de tantos px
 export const NEST_CHANCE = 0.8;                // probabilidad en cada tramo
 export const NEST_TRIES = 12;                  // sitios que se prueban en cada tramo
@@ -572,6 +576,15 @@ export const NEST_DENT_WIDTH = 9;             // a cuánto del pie abulta más
 export const NEST_DENT_DEEP = 34;             // hasta dónde se nota hacia dentro
 export const NEST_FLY = 0.5;                   // de cada vez que un escarabajo entra o sale, cuántas lo hace volando (0..1); las demás, a patas
 export const NEST_LIP = 0.8;                   // lo que se abre el agujero al pasar el cuerpo por él (px)
+/** Lo que enfada a un nido, por segundo (pisándolo: still = quieto encima) o de golpe (land = cayendo encima, hit, kill, thump = un puñetazo a la carne). Avisan
+ *  desde warn, salen a por ti en 1, y se les pasa a calm por segundo (most = lo más enfadado que se queda). chase = hasta dónde persiguen (px), swarm = crías fuera a la vez */
+export const NEST_TEMPER = { still: 0.03, crouch: 0.03, walk: 0.16, run: 0.5, land: 0.5, hit: 0.5, kill: 1, thump: 0.3, warn: 0.3, most: 1.5, calm: 0.08, chase: 230, swarm: 6 };
+/** Los que se agarran y chupan. baby y beetle: lo que frenan (parte de la velocidad), lo que chupan por segundo (HEALTH.suck), s hasta llenarse, y lo que les cuesta
+ *  soltarse (parte de cada sacudida que notan). most = lo más que frenan entre todos; turn, punch, jet = lo que sacude darse la vuelta,
+ *  un puñetazo y el jetpack (por segundo); many = crías agarradas a la vez, dive = y lanzándose */
+export const LEECH = { baby: { drag: 0.07, sip: 0.035, fill: 6, feel: 1 }, beetle: { drag: 0.38, sip: 0.13, fill: 5, feel: 0.75 }, most: 0.55, turn: 0.36, punch: 0.3, jet: 0.6, many: 3, dive: 2 };
+export const BABY_HUNT = { air: 100, lift: 330, ring: 58, dive: 185, pull: 640 };      // las crías a por ti: velocidad y tirón rondando, a cuántos px, y al lanzarse
+export const BEETLE_HUNT = { stalk: 88, high: 40, wind: 0.65, dash: 250, time: 0.8, rest: [1.3, 2.4], pain: 0.6 };      // y los padres: a cuántos px y a qué altura te rondan, s que cogen impulso, px/s y s de la embestida, s entre una y otra, y pain = la vida que quita el choque respecto a lo fuerte que es
 export const NEST_STIR = 0.13;                // lo que empuja la piel lo que se revuelve en los agujeros llenos (parte del radio)
 
 export const BEETLE_OUCH = 1;                  // lo exagerado que es el latigazo cuando le pegan (0 = solo retrocede)
@@ -641,6 +654,14 @@ export const PUNCH_AIM_LIMIT = 1.3;           // lo que puede apuntar arriba o a
 export const PUNCH_RECOIL = 40;               // al chocar el puño, lo que retrocede el cuerpo (velocidad)
 export const PUNCH_KNOCK = 150;               // lo fuerte que salen despedidas las criaturas
 
+// ── Lanzar lo que se lleva en la mano (clic derecho; character/toss.ts) ──
+// speed = a cuánto sale (px/s), y run, lo que suma cada px/s de carrera; wind = lo menos que tarda en echar el brazo atrás; release = cuándo sale de la mano y time = lo que dura el lanzamiento (s);
+// lean = lo que se tumba hacia atrás apuntando y fold, lo que se dobla hacia delante al lanzar (rad); stance = px que abre de más cada pierna; shift = px que se va la cadera; dip = px que baja; push = lo que empujan las piernas (px/s); spin = lo que gira en el aire
+export const TOSS = { speed: 620, run: 0.6, wind: 0.3, release: 0.135, time: 0.66, lean: 0.18, fold: 0.42, stance: 12, shift: 4, dip: 2.5, push: 70, spin: 7 };
+// Comerse el item de la mano (character/eat.ts): raise = s que tarda en llegar a la boca; first = s hasta el primer bocado, every = y entre uno y otro; bites = cuántos; chew = mordiscos
+// por segundo al masticar; lower = s que tarda en bajar la mano; nod = lo que baja la cabeza a por cada bocado (rad)
+export const EAT = { raise: 0.2, first: 0.28, every: 0.24, bites: 3, chew: 6, lower: 0.25, nod: 0.3 };
+
 // ── Stamina (entities/stamina.ts), de 0 a 1 ──
 // run = lo que gasta por segundo corriendo; punch = cada golpe de la serie; scrap = los del suelo; back = la parte que devuelve si da.
 // rest / walk = lo que vuelve por segundo quieto y andando; wait = s sin gastar hasta que empieza a volver; gasp = ídem si se vacía;
@@ -653,7 +674,7 @@ export const STAMINA = { run: 1 / 60, punch: [0.09, 0.12, 0.18], scrap: 0.07, ba
 // dim = lo que tapa lo de detrás (0 = solo suman su luz, como el ratón)
 export const BARS = { below: 7, smooth: 0.09, linger: 0.35, glow: 0.15, dim: 0, zap: 0.4, zapLight: 0.4, zapGlow: 0.3, opacity: [1, 0.75], lifeStay: 2.5, slide: 0.045 };
 // Sus colores (0..1), que se suman al fondo: lleno, vacío (Off), la stamina sin aliento, y el chispazo
-export const BAR_COLORS = { life: [0.88, 0.14, 0.1], lifeOff: [0.25, 0.02, 0.03], stamina: [0.95, 0.38, 0.06], staminaOff: [0.23, 0.045, 0.02], fuel: [0.72, 0.5, 0.05], fuelOff: [0.15, 0.09, 0.02], light: [0.62, 0.61, 0.74], lightOff: [0.12, 0.12, 0.15], spent: [0.6, 0.13, 0.05], zap: [1, 0.86, 0.7] };
+export const BAR_COLORS = { life: [1, 0.15, 0.13], lifeOff: [0.3, 0.02, 0.04], heal: [0.8, 0.5, 0.42], stamina: [0.95, 0.38, 0.06], staminaOff: [0.23, 0.045, 0.02], fuel: [0.72, 0.5, 0.05], fuelOff: [0.15, 0.09, 0.02], light: [0.62, 0.61, 0.74], lightOff: [0.12, 0.12, 0.15], spent: [0.6, 0.13, 0.05], zap: [1, 0.86, 0.7] };
 
 // ── Pantalla de vídeo por la que se ve la interfaz (fx/vhs.ts) ──
 // gap = lo que queda de la interfaz en los huecos entre línea y línea (0 = solo se ve el juego); thin = lo que se ve de las barras de 1 px, que no llevan líneas; drift = lo que bajan las líneas (px de pantalla por segundo);
@@ -661,9 +682,9 @@ export const BAR_COLORS = { life: [0.88, 0.14, 0.1], lifeOff: [0.25, 0.02, 0.03]
 export const VHS = { gap: 0.7, thin: 0.85, drift: 2, every: 11, cross: 5, band: 12, slip: 1 };
 
 // ── Items (entities/items.ts) ──
-// art = su dibujo, y icon, el del inventario; mass = lo que pesa (1 = normal: más, y le cuesta más seguir a la mano); bounce = lo que rebota; soft = lo blando que es (0 = rígido)
+// art = su dibujo, y icon, el del inventario; mass = lo que pesa (1 = normal: más, y le cuesta más seguir a la mano); bounce = lo que rebota; soft = lo blando que es (0 = rígido); food = la vida que da comérselo
 export const ITEM_DEFS = {
-  bug_meat: { art: './assets/items/bug_meat.png', icon: './assets/ui/icon_bug_meat.png', mass: 1, bounce: 0.18, soft: 0.45 },
+  bug_meat: { art: './assets/items/bug_meat.png', icon: './assets/ui/icon_bug_meat.png', mass: 1, bounce: 0.18, soft: 0.45, food: 0.12 },
 };
 export type ItemKind = keyof typeof ITEM_DEFS;
 // pull = lo que tarda en llegar a la mano (s); turn = lo que gira al llevarlo de un lado a otro; throwMax = lo más deprisa que sale lanzado (px/s);
@@ -759,6 +780,10 @@ export const RIDER_LEGS = 0.3;                // la parte de su peso que se qued
 export const HURT_LEGS = 0.55;                 // recién golpeado, lo menos que obedecen las piernas (0..1)
 export const HURT_BRACE = 10;                  // recién golpeado, lo que ayuda a no caer pulsar hacia el otro lado (rad/s²)
 export const CRASH_BLOOD = [320, 400];         // estamparse contra la roca más fuerte que esto (px/s) hace sangre, y con tanto más, a tope
+// La vida del jugador (entities/health.ts), de 0 a 1: hit = lo que quita un golpe de fuerza 1; suck = lo que baja por cada parte que le chupan (sip de LEECH);
+// lo que cura cada comida, en ITEM_DEFS (food). Al morir: lie = s tirado hasta que
+// se va a negro; fade = s que tarda en irse, y en volver
+export const HEALTH = { hit: 0.14, suck: 0.3, lie: 1.8, fade: 0.7 };
 export const RAGDOLL_BOUNCE = 0.25;            // rebote al chocar con la roca
 export const RAGDOLL_FRICTION = 0.75;          // rozamiento con la roca (0 = hielo, 1 = se pega)
 
@@ -823,6 +848,7 @@ export const BUILDING_GRASS = 0.55;           // cuánta hierba crece dentro (0.
 // ─── Ruinas ───
 // Paredes de piedra rotas en la superficie, detrás del jugador y sin choque, como los arcos (world/gen/ruins.ts)
 export const COBBLE_TEXTURE = './assets/tiles/cobblestone.png';
+export const GRAVEL_TEXTURE = './assets/tiles/gravel.png';     // el suelo de las zonas arruinadas
 export const RUIN_CELL = 900;                 // como mucho una por tramo de tantos px
 export const RUIN_CHANCE = 0.9;               // probabilidad en cada tramo (si hay un sitio que valga)
 export const RUIN_HEIGHT = [135, 185];        // altura de lo que queda en pie (px)
@@ -830,6 +856,11 @@ export const RUIN_START_CLEAR = 120;          // ninguna a menos de tantos px de
 export const RUIN_BRIGHTNESS = 1.8;            // lo clara que es su piedra (1 = como en su textura)
 export const RUIN_RELIEF = 0.6;               // cuánto se marcan sus piedras
 export const RUIN_FOOT = 85;                  // sobre una cueva, sus piedras siguen tantos px bajo el suelo, cada vez más sueltas
+export const MATTER = 110;                     // (interno, 0..255) en el material: todo gravilla (verde) o todo óxido (azul), en las zonas arruinadas
+export const RUST = [[25, 16, 14], [55, 34, 27], [92, 57, 43], [130, 84, 62], [166, 115, 84]];     // el óxido, de lo hondo a lo alto
+export const MORTAR = [[52, 41, 34], [78, 64, 53], [106, 89, 73], [134, 114, 95], [160, 139, 117]];    // el cemento de las zonas arruinadas, de lo hondo a lo alto
+export const PLASTER = [[72, 58, 48], [100, 83, 69], [127, 107, 90], [152, 131, 112], [176, 154, 133]];   // y el revoque que queda encima, a trozos
+export const STAIN = [[52, 26, 19], [98, 46, 26], [138, 72, 38], [154, 100, 66]];                    // lo que chorrea el óxido por ellos, de recién salido a seco
 export const RUIN_MARK = [36, 72];            // (interno, 0..255) rojo del material que marca su zona: de ninguna piedra a todas
 
 // ─── Casas ───
@@ -847,6 +878,9 @@ export const HOUSE_FADE = 0.55;               // s que tarda la fachada en desva
 export const HOUSE_HOLE_FLASH = 4;              // cuánto se ve desde fuera, por los agujeros, la pared de dentro alumbrada con la linterna
 export const HOUSE_LIGHT_REACH = 3.6;   // la luz del día entra en la fachada desde el borde, como en la roca, pero tantas veces más hondo
 export const HOUSE_LIGHT_FLOOR = 0.3;   // y en el centro queda esta parte (0 = negro, como la roca)
+export const HOUSE_SKY = 0.55;          // cuánto tiñe el cielo que tiene detrás el borde de la fachada (0 = nada: parece recortada)...
+export const HOUSE_SKY_DEEP = 15;       // ...y hasta cuántos px entra
+export const HOUSE_FOOT = 0.75;         // cuánto tapa la tierra el pie de la pared (0..1)
 export const HOUSE_HOLE_SUN = 1.6;            // cuánto sol dejan en la pared del fondo los agujeros de la fachada (0 = nada; con mucho, parecen pegatinas)
 
 // ── Ghouls ──

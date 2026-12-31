@@ -1,9 +1,9 @@
 import { BufferImageSource, Geometry, Mesh, Shader, Texture, UniformGroup } from 'pixi.js';
 import type { ChunkData } from './gen/generator';
 import { Tile } from './tiles';
-import { CHUNK_SIZE, GEN_STEP, SURFACE_BG_MARGIN, SLAB_ABOVE, BUILDING_STEP } from '../config';
+import { BUILDINGS, CHUNK_SIZE, GEN_STEP, SURFACE_BG_MARGIN, SLAB_ABOVE, BUILDING_STEP } from '../config';
 import { FIELD_SIZE, fieldBytes } from './gen/field';
-import { TERRAIN_VERTEX, TERRAIN_FRAGMENT, OCC_FRAGMENT } from '../render/shaders/terrain';
+import { TERRAIN_VERTEX, TERRAIN_FRAGMENT, TERRAIN_RUIN_FRAGMENT, OCC_FRAGMENT } from '../render/shaders/terrain';
 import type { LightMaps } from '../render/lightMaps';
 
 const K = FIELD_SIZE;
@@ -34,6 +34,8 @@ export class Chunk {
   private readonly moss: Float32Array;
   /** Material de los edificios (r = metal, g = concreto, b = distancia sin el metal, a = rejilla; 0..255), o null si no hay */
   private readonly build: Uint8Array | null;
+  /** ¿Hay algo de ruinas? (en el shader, r > 0.12; interpolando, nunca sale más que la muestra mayor) */
+  readonly ruins: boolean;
   private buildSource: BufferImageSource | null = null;
   private bytes: Uint8Array | undefined;
   private readonly sky: boolean;
@@ -41,6 +43,9 @@ export class Chunk {
   constructor(cx: number, cy: number, d: ChunkData) {
     const { field, under, sand, moss } = d;
     this.build = d.build;
+    let ruins = false;
+    if (d.build) for (let i = 0; i < d.build.length && !ruins; i += 4) ruins = d.build[i] > 30;
+    this.ruins = ruins;
     this.bytes = d.bytes;
     this.sky = !!d.plain && field[0] > 0;
     this.cx = cx;
@@ -88,13 +93,13 @@ export class Chunk {
   }
 
   getTile(lx: number, ly: number): number {
-    if (this.build) {
+    if (BUILDINGS && this.build) {
       // Escaleras: cada celda de BUILDING_STEP px es entera metal o aire (se mira su centro), igual que en el shader
       const mx = (Math.floor(lx / BUILDING_STEP) + 0.5) * BUILDING_STEP, my = (Math.floor(ly / BUILDING_STEP) + 0.5) * BUILDING_STEP;
       if (this.buildAt(0, mx, my) > 0.5) return this.sample(mx, my) >= 0 ? Tile.Air : this.buildAt(3, mx, my) > 0.5 ? Tile.Grate : Tile.Metal;
     }
     if (this.sample(lx, ly) > 0) return Tile.Air;
-    if (this.build && this.buildAt(1, lx, ly) > 0.5) return Tile.Concrete;
+    if (BUILDINGS && this.build && this.buildAt(1, lx, ly) > 0.5) return Tile.Concrete;
     if (this.lerp(this.under, lx, ly) < -(SURFACE_BG_MARGIN + SLAB_ABOVE)) return Tile.Slab;   // losa de los badlands
     return this.lerp(this.sand, lx, ly) > 0.5 ? Tile.Sand : Tile.Rock;
   }
@@ -130,7 +135,7 @@ export class Chunk {
       indexBuffer: [0, 1, 2, 0, 2, 3],
     });
     this.shader = Shader.from({
-      gl: { vertex: TERRAIN_VERTEX, fragment: TERRAIN_FRAGMENT },
+      gl: { vertex: TERRAIN_VERTEX, fragment: this.ruins ? TERRAIN_RUIN_FRAGMENT : TERRAIN_FRAGMENT },
       resources: {
         uField: this.source,
         uFieldSampler: this.source.style,

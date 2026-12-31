@@ -1,6 +1,6 @@
 import { SPRITE_LIGHT_FRAGMENT } from './sprite';
 import { bake } from './fixed';
-import { HOUSE_HOLE_FLASH, HOUSE_HOLE_SUN, HOUSE_LIGHT_FLOOR, HOUSE_LIGHT_REACH, NEST_DENT, NEST_DENT_DEEP, NEST_DENT_WIDTH } from '../../config';
+import { HOUSE_HOLE_FLASH, HOUSE_HOLE_SUN, HOUSE_LIGHT_FLOOR, HOUSE_LIGHT_REACH, HOUSE_SKY_DEEP, NEST_DENT, NEST_DENT_DEEP, NEST_DENT_WIDTH } from '../../config';
 import { HOLE } from '../../entities/house/shape';
 
 // La luz de los sprites, con el relieve de verdad de la casa en vez del que se adivina del dibujo. El azul del relieve dice qué es
@@ -17,6 +17,9 @@ float rockLight(float x, float high) {
   float lit = clamp((1.0 - smoothstep(0.0, uRockDepth, x)) * (1.0 + uRockStones) + (high - 1.0) * uRockStones, 0.0, 1.0);
   return mix(uRockDeep * (1.0 - smoothstep(uRockDepth * 0.5, uRockDepth * uRockTail, x)), 1.0, lit);
 }
+// El cielo que se ve detrás: arriba (w = cuánto tiñe el borde; los nidos, 0) y abajo de la pantalla
+uniform vec4 uSkyTop;
+uniform vec3 uSkyLow;
 // La carne de los nidos cede: lo que se ha movido en p (entities/nests.ts). En las casas no hay nada que la mueva
 uniform vec4 uPokes[8];
 uniform float uPokeCount;
@@ -100,5 +103,14 @@ void main() {`)
     float in_ = max(-occ(w), 0.0), d = 1.0 - smoothstep(0.0, uRockDepth, in_), high = clamp(dot(c.rgb, vec3(0.299, 0.587, 0.114)) * 2.2, 0.0, 1.0);
     float lit_ = clamp(d * (1.0 + uRockStones) + (high - 1.0) * uRockStones, 0.0, 1.0);
     light *= mix(uRockDeep * (1.0 - smoothstep(uRockDepth * 0.5, uRockDepth * uRockTail, in_)), 1.0, lit_);
+  }`)
+  // El borde coge el color del trozo de cielo que tiene detrás, como en una foto: sin eso parece recortada. Más adentro, un pelo más oscuro
+  .replace('vec3 lit = c.rgb * steps(light);', `float edge = texelFetch(uDeep, at, 0).r * 170.0;
+  if (facade && uSkyTop.w > 0.0) light *= 1.0 - 0.12 * smoothstep(6.0, 34.0, edge) * (1.0 - smoothstep(60.0, 110.0, edge));
+  vec3 lit = c.rgb * steps(light);
+  if (facade) {
+    float d = 1.0 - smoothstep(0.0, ${HOUSE_SKY_DEEP.toFixed(1)}, edge), l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+    vec3 behind = mix(uSkyTop.rgb, uSkyLow, clamp(vTextureCoord.y * uInputSize.y / uOutputFrame.w, 0.0, 1.0));
+    lit += behind * (0.35 * c.rgb + 0.065 + 0.36 * l) * d * d * uSkyTop.w;
   }`)
   .replace('fragColor = vec4(expose(lit), c.a);', 'fragColor = vec4(expose(lit), 1.0) * fade;'));

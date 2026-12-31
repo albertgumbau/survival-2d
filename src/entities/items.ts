@@ -233,8 +233,11 @@ export class Items {
     if (this.list.length > ITEMS.most) this.remove(this.list.find((o) => o !== this.held && o !== this.front)!);
     return it;
   }
+  /** Las que se apoyaban en ella caen */
+  private stir(it: Item) { for (const o of this.list) if (Math.hypot(o.x - it.x, o.y - it.y) < 45) o.wake(); }
   remove(it: Item) {
     this.list.splice(this.list.indexOf(it), 1);
+    this.stir(it);
     if (this.held === it) this.held = null;
     if (this.front === it) { this.front = null; this.ghost.on = false; this.ghost.k = 0; }
     if (this.over === it) this.over = null;
@@ -250,7 +253,7 @@ export class Items {
     this.hand.addChild(it.art.sprite);
     this.ghost.on = false; this.ghost.k = this.jam = 0;
     it.grab(at); this.track.length = 0;
-    for (const o of this.list) if (Math.hypot(o.x - it.x, o.y - it.y) < 45) o.wake();                                // (las que se apoyaban en ella caen)
+    this.stir(it);
     return true;
   }
 
@@ -320,6 +323,13 @@ export class Items {
       if (!knock) for (const o of [a, b]) if (!o.asleep) { o.vx *= 0.85; o.w *= 0.8; }                                 // (amontonadas, se frenan unas a otras)
       a.vx -= nx * hit * ia; a.vy -= ny * hit * ia; b.vx += nx * hit * ib; b.vy += ny * hit * ib;
     }
+  }
+
+  /** Las que pisa el ratón yendo de un punto a otro (deprisa, entre un fotograma y el siguiente se saltaría alguna) */
+  along(a: Vec, b: Vec) {
+    const out = new Set<Item>(), n = Math.min(200, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 4)), indoors = this.indoors();
+    for (let i = 0; i <= n; i++) { const k = n ? i / n : 1, it = this.under({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }, indoors); if (it) out.add(it); }
+    return out;
   }
 
   private under(at: Vec | null, indoors: boolean) {

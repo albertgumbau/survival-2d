@@ -8,7 +8,7 @@ import { PATCH_VERTEX } from '../render/patch';
 
 // De más a menos importante: vida, stamina, combustible del jetpack y batería de la linterna. Para otra más: su alto aquí, sus colores,
 // sus huecos y su línea en main (shader) y quién le da el valor (update). Con más de cuatro, los vec4 se quedan cortos.
-const TALL = [2, 4, 1, 1];
+const TALL = [4, 4, 1, 1];
 const WIDE = 48;                                                   // de ancho, todas (píxeles de juego)
 const BLOCK = 6;                                                   // stamina: siete bloques de esto, con uno de hueco
 const CUTS = [15, 32];                                             // la vida, en tres tramos iguales (15, 16 y 15: no da para más exacto)
@@ -31,6 +31,7 @@ uniform vec4 uPlace;            // lo que ha bajado (píxeles de pantalla)
 uniform vec4 uZap;              // el chispazo (0..1)
 uniform vec4 uOff;              // y lo que se apaga entre chispa y chispa
 uniform float uSpent;           // sin aliento
+uniform vec2 uHeal;             // hasta dónde llegaría la vida con lo que lleva en la mano, y lo que se ve
 uniform vec2 uScreen;
 ${VHS_GLSL}// (sin listas ni bucles a propósito: hay gráficas de móvil que no los llevan bien y se quedan sin barras)
 float x, live, line, inside;    // inside = aquí hay barra (si no, resplandor)
@@ -59,9 +60,12 @@ void main() {
   live = vhsLive(t, band); line = vhsLine(vScreen.y, uBar.z, t);
   bars = vec4(0.0); inside = 0.0; glow = vec3(0.0);
   float life = abs(x - ${CUTS[0]}.0) < 0.5 || abs(x - ${CUTS[1]}.0) < 0.5 ? -1.0 : x;
+  // Lo que curaría: el tramo que sigue a la vida, más claro, respirando despacio
+  float extra = clamp(uHeal.x * ${WIDE}.0 - life, 0.0, 1.0) * uHeal.y * (0.8 + 0.2 * sin(t * 4.0));
+  vec3 lifeOff = mix(${rgb(BAR_COLORS.lifeOff)}, ${rgb(BAR_COLORS.heal)}, extra);
   float blocks = mod(x, ${BLOCK + 1}.0) > ${BLOCK - 0.5} ? -1.0 : x - floor(x / ${BLOCK + 1}.0);
   float dots = mod(x, 2.0) > 0.5 ? -1.0 : x * 0.5;
-  bar(life, uFill.x, uShow.x, uPlace.x, uZap.x, uOff.x, ${TALL[0]}.0, ${WIDE}.0, 0.6, ${rgb(BAR_COLORS.lifeOff)}, ${rgb(BAR_COLORS.life)});
+  bar(life, uFill.x, uShow.x, uPlace.x, uZap.x, uOff.x, ${TALL[0]}.0, ${WIDE}.0, 1.0, lifeOff, ${rgb(BAR_COLORS.life)});
   bar(blocks, uFill.y, uShow.y, uPlace.y, uZap.y, uOff.y, ${TALL[1]}.0, ${7 * BLOCK}.0, 1.0, ${rgb(BAR_COLORS.staminaOff)}, mix(${rgb(BAR_COLORS.stamina)}, ${rgb(BAR_COLORS.spent)} * (0.88 + 0.12 * sin(t * 5.0)), uSpent));
   bar(x, uFill.z, uShow.z, uPlace.z, uZap.z, uOff.z, ${TALL[2]}.0, ${WIDE}.0, 0.45, ${rgb(BAR_COLORS.fuelOff)}, ${rgb(BAR_COLORS.fuel)});
   bar(dots, uFill.w, uShow.w, uPlace.w, uZap.w, uOff.w, ${TALL[3]}.0, ${WIDE / 2}.0, 0.35, ${rgb(BAR_COLORS.lightOff)}, ${rgb(BAR_COLORS.light)});
@@ -109,17 +113,16 @@ class Bar {
 
 export class Bars {
   readonly view = new Container();
-  /** La vida (0..1). Aún no la cambia nadie */
-  life = 1;
   private list = TALL.map((t) => new Bar(t));
   private u = {
     uPatch: { value: new Float32Array(4), type: 'vec4<f32>' as const }, uScreen: { value: new Float32Array(2), type: 'vec2<f32>' as const },
     uBar: { value: new Float32Array(4), type: 'vec4<f32>' as const }, uFill: { value: new Float32Array(4), type: 'vec4<f32>' as const },
     uShow: { value: new Float32Array(4), type: 'vec4<f32>' as const }, uPlace: { value: new Float32Array(4), type: 'vec4<f32>' as const },
     uZap: { value: new Float32Array(4), type: 'vec4<f32>' as const }, uOff: { value: new Float32Array(4), type: 'vec4<f32>' as const },
-    uSpent: { value: 0, type: 'f32' as const },
+    uSpent: { value: 0, type: 'f32' as const }, uHeal: { value: new Float32Array(2), type: 'vec2<f32>' as const },
   };
   private group = new UniformGroup(this.u);
+  private healTo = new Spring(1); private healK = 0;
   private lifeT = 0; private spent = 0; private x = 0; private y = 0; private lag = 0; private shade = 0;
 
   constructor() {
@@ -128,18 +131,21 @@ export class Bars {
     this.view.addChild(new Mesh<Geometry, Shader>({ geometry, shader: Shader.from({ gl: { vertex: PATCH_VERTEX, fragment: BARS_FRAGMENT }, resources: { barU: this.group } }) }));
   }
 
-  /** Le han dado: la vida sale y chispea, aunque aún no baje. k = lo fuerte que ha sido */
+  /** Le han dado: la vida sale y chispea, aunque baje poco. k = lo fuerte que ha sido */
   struck(k: number) { this.list[0].zap.hit(0.35 + k * 0.5); this.lifeT = BARS.lifeStay; }
 
-  /** fuel, light = lo que queda (0..1); x, y = los pies; dark = lo oscuro que está ahí (0..1): a oscuras cantarían, así que se atenúan */
-  update(dt: number, stamina: Stamina, fuel: number, light: number, x: number, y: number, dark: number) {
+  /** food = la vida que daría lo que lleva en la mano (0 = nada); life, fuel, light = lo que queda (0..1); x, y = los pies; dark = lo oscuro que está ahí (0..1): a oscuras cantarían, así que se atenúan */
+  update(dt: number, life: number, food: number, stamina: Stamina, fuel: number, light: number, x: number, y: number, dark: number) {
     const { list } = this;
     this.shade += (dark - this.shade) * (1 - Math.exp(-dt / 0.4));
     this.spent += ((stamina.spent ? 1 : 0) - this.spent) * (1 - Math.exp(-dt / 0.15));
-    [this.life, stamina.value, fuel, light].forEach((v, i) => list[i].set(dt, v));
-    // La vida, solo un rato al perderla
-    if (list[0].zap.on && this.lifeT <= 0) this.lifeT = BARS.lifeStay;
-    list[0].on = (this.lifeT -= dt) > 0;
+    [life, stamina.value, fuel, light].forEach((v, i) => list[i].set(dt, v));
+    // (al quitarse, se apaga donde estaba)
+    const heals = food > 0 && life < 1, to = Math.min(1, life + food);
+    if (heals) { if (this.healK < 0.02) this.healTo.set(to); else this.healTo.step(dt, to, BARS.smooth); }
+    this.healK += ((heals ? 1 : 0) - this.healK) * (1 - Math.exp(-dt / 0.09));
+    // La vida, como las demás: mientras no esté llena. Y un rato con cada golpe
+    if ((this.lifeT -= dt) > 0) list[0].on = true;
     // Cada una va debajo de las más importantes que haya a la vista
     let at = 0;
     for (const b of list) {
@@ -171,6 +177,6 @@ export class Bars {
       u.uFill.value[i] = clamp(b.level.value, 0, 1); u.uShow.value[i] = b.alpha * o; u.uPlace.value[i] = Math.round(b.place.value * ppu);
       u.uZap.value[i] = b.zap.light; u.uOff.value[i] = b.zap.off;
     });
-    this.group.uniforms.uSpent = this.spent;
+    this.group.uniforms.uSpent = this.spent; u.uHeal.value.set([this.healTo.value, this.healK]);
   }
 }

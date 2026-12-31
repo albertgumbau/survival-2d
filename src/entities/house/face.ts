@@ -1,5 +1,5 @@
 import type { TilePixels } from '../../render/lighting';
-import { TEXTURE_NORMAL_STRENGTH, ROCK_VARIATION, SAND_DUST, SUN_ANGLE } from '../../config';
+import { TEXTURE_NORMAL_STRENGTH, ROCK_VARIATION, SAND_DUST, SUN_ANGLE, HOUSE_FOOT } from '../../config';
 import { clamp, clamp01, smoothstep as sm } from '../../util/math';
 import { noise, fbm } from './noise';
 import type { HouseFrame } from './frame';
@@ -13,18 +13,19 @@ export type V3 = [number, number, number];
 export interface Hole { x: number; y: number; rx: number; ry: number; a: number }
 interface Spike { x: number; y: number; dx: number; dy: number; len: number; w: number; curl: number }
 /** Las texturas del terreno, y dónde está el centro de la casa en el mundo */
-export interface HouseTiles { rock: TilePixels; sand: TilePixels; x: number; y: number }
+export interface HouseTiles { rock: TilePixels; sand: TilePixels; hide: TilePixels; x: number; y: number }
 type Sand = (dx: number, dy: number) => number;
 
 /** Qué hay en cada píxel de la fachada. EDGE = el canto del agujero (el grosor de la pared) */
 export const WALL = 0, PIT = 1, EDGE = 2, SPIKE = 3, CORD = 4;
 
+/** Cuatro pieles bien distintas, pero todas de la familia cálida de la tierra: las que tiraban a gris o verde frío parecían pegadas encima */
 const SKINS: V3[][] = [
   // de lo hondo a lo alto
-  [[34, 30, 30], [58, 51, 47], [86, 76, 67], [116, 103, 89], [148, 133, 113]],       // hueso sucio
+  [[39, 35, 25], [65, 59, 42], [97, 87, 62], [131, 118, 84], [168, 152, 107]],       // hueso, color paja
   [[32, 24, 24], [56, 40, 36], [82, 58, 50], [108, 78, 64], [136, 102, 82]],         // costra
-  [[26, 30, 30], [44, 51, 48], [66, 75, 68], [92, 101, 88], [122, 130, 110]],        // piel gris verdosa
-  [[30, 26, 32], [50, 43, 51], [76, 64, 72], [104, 88, 94], [134, 116, 118]],        // amoratada
+  [[30, 30, 22], [50, 50, 37], [74, 74, 54], [100, 100, 72], [130, 129, 93]],        // oliva
+  [[25, 21, 23], [42, 34, 38], [62, 51, 56], [85, 69, 75], [110, 91, 97]],           // vino, la más oscura
 ];
 export const BONE: V3[] = [[70, 52, 42], [124, 98, 72], [172, 146, 108]];
 /** Lo que se marca el relieve de las piedras del terreno en la casa (en el suelo, además, la luz del cielo entra de lado: ver indirectRelief) */
@@ -34,6 +35,14 @@ const PUFF = 64;
 const SUN_X = Math.sin(SUN_ANGLE * Math.PI / 180), SUN_Y = Math.cos(SUN_ANGLE * Math.PI / 180);
 /** Junto al cielo: hasta dónde entra su luz (px), cuánto levanta los tonos hundidos (0..1), cuánto aclara lo que no mira al sol, y lo que se alisa el relieve */
 const SKY = { deep: 26, lift: 0.7, glow: 0.55, calm: 0.7 };
+
+/** El color de la piel en un tono cualquiera (0..4), sin saltos */
+export const toned = (skin: V3[], t: number): V3 => { t = clamp(t, 0, 4); const lo = Math.min(3, t | 0); return [0, 1, 2].map((c) => skin[lo][c] + (skin[lo + 1][c] - skin[lo][c]) * (t - lo)) as V3; };
+/** El dibujo del pellejo (mud.png) en un punto de la casa: su relieve y lo que aclara u oscurece */
+export const pelt = ({ hide: h, x, y }: HouseTiles, wx: number, wy: number) => {
+  const q = ((((wy + y) % h.h) + h.h) % h.h * h.w + (((wx + x) % h.w) + h.w) % h.w) * 4;
+  return { x: (h.normal[q] / 127.5 - 1) * TILE_RELIEF, y: (h.normal[q + 1] / 127.5 - 1) * TILE_RELIEF, t: (h.normal[q + 2] / 255 - 0.75) * 0.8 };
+};
 
 const lum = (r: number, g: number, b: number) => r * 0.299 + g * 0.587 + b * 0.114;
 /** Un resalte de 1 en el centro que se apaga a los lados */
@@ -57,10 +66,13 @@ export class HouseFace {
   private stain: Float32Array;
   private cord: Uint8Array;
   private strata: Float32Array;
+  /** Pliegues de las bocas: lo que aclaran u oscurecen, y cuánto manda ahí el pliegue sobre la piel (0..1) */
+  private crease: Float32Array;
+  private gather: Float32Array;
 
-  constructor(private f: HouseFrame, private r: HouseRaster, sand: Sand, tiles: HouseTiles) {
+  constructor(private f: HouseFrame, private r: HouseRaster, sand: Sand, tiles: HouseTiles, skin: number) {
     const { W, H, x0, y0, gs, G } = f, n = W * H;
-    this.Z = new Float32Array(n); this.K = new Uint8Array(n); this.stain = new Float32Array(n); this.cord = new Uint8Array(n); this.strata = new Float32Array(n);
+    this.Z = new Float32Array(n); this.K = new Uint8Array(n); this.stain = new Float32Array(n); this.cord = new Uint8Array(n); this.strata = new Float32Array(n); this.crease = new Float32Array(n); this.gather = new Float32Array(n);
     const D = this.D = r.near((x, y) => y + y0 > gs[x] + 34 ? 1 : f.dist(x + x0, y + y0), -11, 11);
     this.E = r.depth((i) => D[i] < 0);
     this.mass = r.depth((i) => D[i] < 0 || (i / W | 0) + y0 >= G[i % W]);
@@ -71,7 +83,8 @@ export class HouseFace {
     this.addSpikes();
     // Hundido o saliente respecto a lo de alrededor: oscurece los pliegues y aclara los cantos
     const around = r.blur(this.Z, 7, D);
-    this.skin = SKINS[(f.R() * SKINS.length) | 0];
+    f.R();
+    this.skin = SKINS[((skin % SKINS.length) + SKINS.length) % SKINS.length];
     this.color = new ImageData(W, H); this.normal = new ImageData(W, H);
     this.paint(around, sand, tiles);
   }
@@ -121,7 +134,7 @@ export class HouseFace {
 
   /** El bulto: hinchado hacia la cámara, con sus pliegues, sus tubos en las bocas, sus estratos y sus hoyos */
   private puff() {
-    const { f, r, D, E, Z, strata } = this, { R, W, H, S, x0, y0, gs, dir, mouth, ducts } = f, { bodyH, lofts, back } = f.plan, BACK_X = back.x;
+    const { f, r, D, E, Z, strata, gather } = this, { R, W, H, S, x0, y0, gs, dir, mouth, ducts } = f, { bodyH, lofts, back } = f.plan, BACK_X = back.x;
     R();
     const pits: { x: number; y: number; r: number }[] = [];
     for (let k = 0; k < W * H / 1500; k++) { const p = { x: f.rr(0, W), y: f.rr(0, H), r: 1.6 + R() ** 2 * 4 }; if (k % 5 === 0) pits.push(p); }
@@ -131,7 +144,17 @@ export class HouseFace {
     // El volumen grande: hinchado según lo lejos que está el borde, y suavizado (si no, se marcan aristas donde se juntan dos bordes)
     for (let i = 0; i < W * H; i++) if (D[i] < 0) Z[i] = Math.sqrt(1 - (1 - Math.min(E[i], PUFF) / PUFF) ** 2) * 58;
     const soft = r.blur(r.blur(Z, 4, D), 7, D);
-    const lump = f.grid(42, 42, 20), fold = f.grid(40, 40, 23), vein = f.grid(13, 7, 50), fine = f.fbmGrid(6, 5, 51);
+    const lump = f.grid(42, 42, 20), fold = f.grid(40, 40, 23);
+    // Toda salida se frunce como las bocas de los nidos (nest/shape.ts): un labio gordo y cordones que la rodean, apretados junto a ella y más
+    // anchos y flojos hacia dentro. e = lo que falta hasta la boca, c = de lado a lado del tubo (-1..1), m = su tamaño, k = cuánto manda ahí
+    const pleat = (i: number, wx: number, wy: number, e: number, c: number, m: number, long: number, k: number) => {
+      const a = Math.max(0, e - c * c * 4), far = sm(0, long, a), lip = 5 + 3 * m;
+      const q = (a - lip * 1.7 + c * c * 7 * far * m + (fbm(wx / 34, wy / 34, S + 25) - 0.5) * (4 + 46 * far)) / ((4.8 + 2 * m) * (1 + 0.8 * far)), rib = a < lip * 1.7 ? 0 : Math.abs(Math.sin(Math.PI * q)) ** 0.7;
+      const am = (1 - sm(long * 0.62, long, a)) * (0.65 + 0.75 * noise(wx / 21, wy / 21, S + 26)) * k, fat = bell((a - lip * 0.6) / (lip * 0.55)), groove = bell((a - lip * 1.7) / 1.7);
+      this.crease[i] = this.crease[i] * (1 - k) + ((a < lip * 1.7 ? 0 : (rib - 0.62) * 2.2 * am) + (fat * 0.75 - groove * 1.7) * k);
+      this.gather[i] = Math.min(1, Math.max(this.gather[i], am, k * (fat + groove)));
+      return rib * (2.6 + 1.6 * m) * am + fat * (4 + 4 * m) - groove * 2.5;
+    };
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x; if (D[i] >= 0) continue;
       const e = Math.min(E[i], PUFF), wx = x + x0, wy = y + y0, X = wx * dir, u = gs[x] - wy;
@@ -141,26 +164,26 @@ export class HouseFace {
       if (u < bodyH * 0.62) { const n = noise(wx / 25 + (fold.at(x, y) - 0.5) * 2, wy / 150, S + 22); z += (1 - Math.abs(n - 0.5) * 4) * 10 * sm(bodyH * 0.62, 0, u) * sm(2, 16, e); }
       // El túnel es un tubo aparte, más metido que el cuerpo, con un reborde gordo en la boca
       const lip = Math.abs(mouth) - X;
-      if (lip < 60) {
-        const k = sm(60, 34, lip), c = clamp((u - 46) / 54, -1, 1), tz = Math.sqrt(1 - c * c) * 30 + 6;
-        z = z * (1 - k) + (tz + (fbm(wx / 18, wy / 18, S + 21) - 0.5) * 12 + 8 * bell((lip - 6) / 5.5) - 5 * bell((lip - 17) / 4) + Math.sin(lip / 3.1) * 0.9 * sm(16, 24, lip)) * k;
+      if (lip < 68) {
+        const k = sm(68, 42, lip), c = clamp((u - 46) / 54, -1, 1), tz = Math.sqrt(1 - c * c) * 30 + 6;
+        z = z * (1 - k) + (tz + (fbm(wx / 18, wy / 18, S + 21) - 0.5) * 8 + pleat(i, wx, wy, lip, c, 1, 66, k)) * k;
       }
       // Lo mismo, más pequeño, en las otras salidas: e = lo que falta hasta la boca, c = de lado a lado del tubo (-1..1)
-      const tube = (e: number, c: number, r: number, long: number, ring = 1) => {
+      const tube = (e: number, c: number, r: number, long: number) => {
         if (e > long || Math.abs(c) > 1.6) return;
         const k = sm(long, long * 0.55, e) * sm(1.6, 1.25, Math.abs(c)), m = Math.min(1, r / 24);
         const tz = Math.sqrt(1 - Math.min(1, c * c)) * r * 0.75 + 5 + (fbm(wx / 14, wy / 14, S + 24) - 0.5) * 9 * m;
-        z = z * (1 - k) + (tz + ring * (4 + 4 * m) * bell((e - 3 - 2 * m) / (2.4 + 2.6 * m)) - ring * (3 + 2 * m) * bell((e - 9 - 6 * m) / 3) + Math.sin(e / 2.6) * 0.7 * sm(12, 18, e)) * k;
+        z = z * (1 - k) + (tz + pleat(i, wx, wy, e, c, m, long, k)) * k;
       };
       if (X < BACK_X + 106) { const top = f.profile(back.c, X) + 17; tube(X - BACK_X, (u - top * 0.42) / (top * 0.58), 32, 52); }
       for (const q of lofts) if (X > q.x - 69 && X < q.x + 6 && u > f.profile(q.f, X) - 14) {
         const b = f.profile(q.f, X) - 12, t = f.profile(q.c, X) + 12;
         tube(q.x - X, (u - (b + t) / 2) * 2 / (t - b), 32, 52);
       }
-      for (const q of ducts) { const e = q.end - f.along(q, X, u); if (e <= 46) tube(e, f.across(q, X, u) / (q.r + 2), q.r, 46, 0.45); }   // (tumbado, el reborde da la espalda al sol: más bajo, o queda negro)
-      // Los estratos, con su junta; y encima vetas cortas y suaves, para que lo liso no quede de plástico
+      for (const q of ducts) { const e = q.end - f.along(q, X, u); if (e <= 46) tube(e, f.across(q, X, u) / (q.r + 2), q.r, 46); }
+      // Los estratos, con su junta (el detalle fino lo pone la textura del pellejo: ver paint)
       const b = strata[i];
-      z += b * 5 * sm(0, 10, e) - 1.7 * bell(b * 18) + (vein.at(x, y) - 0.5) * 1.8 + (fine.at(x, y) - 0.5) * 2.2;
+      z += (b * 5 * sm(0, 10, e) - 1.7 * bell(b * 18)) * (1 - gather[i]);
       Z[i] = z;
     }
     for (const p of pits) for (let y = Math.max(0, p.y - p.r - 2 | 0); y < Math.min(H, p.y + p.r + 2); y++) for (let x = Math.max(0, p.x - p.r - 2 | 0); x < Math.min(W, p.x + p.r + 2); x++) {
@@ -268,10 +291,13 @@ export class HouseFace {
     const { f } = this, { gs, S, y0 } = f, mean = { rock: average(tiles.rock), sand: average(tiles.sand) }, patchy = f.grid(44, 60, 34), patchy2 = f.grid(14, 14, 35);
     return (x: number, wx: number, wy: number) => {
       const m = patchy.at(x, wy - y0) * 0.78 + patchy2.at(x, wy - y0) * 0.22 - 0.4 - 0.5 * sm(0, 105, gs[x] - wy), u = Math.max(0, gs[x] - wy);
-      if (m < -0.12) return null;
+      // Y al pie, un cordón de tierra de alto desigual: la pared sale del suelo en vez de apoyarse en él
+      const X = wx + tiles.x, top = 5 + 22 * noise(X / 46, 3, S + 38) + 6 * noise(X / 13, 7, S + 39), heap = 1 - clamp01((u - top * 0.45) / (top * 0.75));
+      if (m < -0.12 && heap <= 0) return null;
       const at = (t: TilePixels) => ((((wy + tiles.y) % t.h) + t.h) % t.h * t.w + (((wx + tiles.x) % t.w) + t.w) % t.w) * 4;
       const s = sand(wx, wy) + (noise((wx + tiles.x) / 20, (wy + tiles.y) / 20, S + 36) - 0.5) * 0.3 - 0.75 * sm(0, 26, u), high = tiles.rock.normal[at(tiles.rock) + 2] / 255;
-      const a = Math.round(sm(-0.04, 0.3, m + (high - 0.5) * 0.16) * (1 - 0.45 * sm(4, 70, u)) * 5) / 5;
+      const a = Math.max(Math.round(sm(-0.04, 0.3, m + (high - 0.5) * 0.16) * (1 - 0.45 * sm(4, 70, u)) * 5) / 5,
+        heap > 0 ? Math.round(clamp01((heap + (high - 0.5) * 0.55 - 0.18) / 0.5) * 5) / 5 * HOUSE_FOOT : 0);
       if (a <= 0) return null;
       const sandy = s + (0.5 - high) * 0.3 > 0.5, t = sandy ? tiles.sand : tiles.rock;
       // Donde se juntan, la tierra se empolva y la arena se ensucia (groundAlb en terrain.ts)
@@ -283,10 +309,10 @@ export class HouseFace {
 
   /** Color y normal de cada píxel. around = la altura media de lo de alrededor */
   private paint(around: Float32Array, sand: Sand, tiles: HouseTiles) {
-    const { f, r, D, E, Z, K, skin, stain, cord, strata } = this, { W, H, S, x0, y0, gs, G } = f, col = this.color.data, nor = this.normal.data;
+    const { f, r, D, E, Z, K, skin, stain, cord, strata, crease, gather } = this, { W, H, S, x0, y0, gs, G } = f, col = this.color.data, nor = this.normal.data;
     const put = (i: number, c: V3) => { col[i * 4] = c[0]; col[i * 4 + 1] = c[1]; col[i * 4 + 2] = c[2]; col[i * 4 + 3] = 255; };
     const face = (i: number, x: number, y: number) => { const l = Math.hypot(x, y, 1); nor[i * 4] = (x / l * 0.5 + 0.5) * 255; nor[i * 4 + 1] = (y / l * 0.5 + 0.5) * 255; };
-    const climb = this.climber(sand, tiles), blot = f.grid(48, 48, 60), tint = f.grid(15, 7, 52), grain = f.grid(2.6, 2.6, 53);
+    const climb = this.climber(sand, tiles), blot = f.grid(48, 48, 60);
     const edge = r.blur(E.map((e) => Math.min(e, 30)), 5, D);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x; if (D[i] >= 0) continue;
@@ -305,24 +331,27 @@ export class HouseFace {
       let gx = r.gx, gy = r.gy;
       if (k === PIT) { gx = 0; gy = 0; }
       { const g = Math.hypot(gx, gy), top = k ? 9 : 1.1; if (g > top) { gx *= top / g; gy *= top / g; } }      // (de canto del todo, el borde saldría negro)
-      if (!k) { const s = 1 - sm(0, SKY.deep, E[i]), out = 0.4 * s * sunny; gx = gx * (1 - s * SKY.calm) + ix * out; gy = gy * (1 - s * SKY.calm) + iy * out; }
+      if (!k) { const s = (1 - sm(0, SKY.deep, E[i])) * (1 - gather[i]), out = 0.4 * s * sunny; gx = gx * (1 - s * SKY.calm) + ix * out; gy = gy * (1 - s * SKY.calm) + iy * out; }
       face(i, -gx, -gy);
       nor[i * 4 + 2] = 178 + clamp(Math.round(G[x] - wy), -25, 25); nor[i * 4 + 3] = 255;
       if (k === PIT) { put(i, [9, 7, 8]); continue; }
       if (k === EDGE) { put(i, skin[1]); continue; }
       if (k === SPIKE) { put(i, BONE[clamp(1 + Math.round((noise(wx / 2, wy / 5, S + 5) - 0.4) * 2.2), 0, 2)]); continue; }
       if (k === CORD) { put(i, skin[clamp(cord[i] - 1 + ((x + y) % 5 === 0 ? -1 : 0), 0, 3)]); continue; }
-      // Tonos planos a manchas grandes, como el terreno: sin tramado, y sin oscurecer junto a la silueta (parecería un contorno)
-      const b = strata[i];
-      let t = 2.3 + clamp((Z[i] - around[i]) * 0.17, -1.2, 0.8) * sm(3, 16, E[i]) + (blot.at(x, y) - 0.5) * 1.1 + b * 2.2 + (tint.at(x, y) - 0.5) * 0.7 - (Math.abs(b) < 0.018 ? 0.7 : 0);
+      // Tono sin saltos, y encima la textura del pellejo (hide), píxel a píxel como la tierra: con ruido redondeado a tonos planos salían manchones.
+      // Junto a la silueta no se oscurece (parecería un contorno)
+      const b = strata[i] * (1 - gather[i]);
+      let t = 2.3 + clamp((Z[i] - around[i]) * 0.17, -1.2, 0.8) * sm(3, 16, E[i]) + (blot.at(x, y) - 0.5) * 0.7 + b * 2.2 - (Math.abs(b) < 0.018 ? 0.7 * (1 - gather[i]) : 0);
       t -= stain[i] * 1.2 + sm(40, 0, u + (noise(wx / 14, 1, S + 61) - 0.5) * 20) * 0.4;       // chorretones y humedad de abajo
-      t += (grain.at(x, y) - 0.5) * 1.1;                                    // grano
       t += (2.9 - t) * sky * SKY.lift;
-      const glow = 1 + sky * (SKY.glow - 0.5 * sunny), tone = skin[clamp(Math.round(t), 0, 4)], g = climb(x, wx, wy);
+      t += crease[i];
+      const glow = 1 + sky * (SKY.glow - 0.5 * sunny), h = pelt(tiles, wx, wy), soft = 1 - 0.6 * gather[i], hx = h.x * soft, hy = h.y * soft;
+      const tone = toned(skin, t + h.t * soft), g = climb(x, wx, wy);
+      face(i, -gx + hx, -gy + hy);
       if (!g) { put(i, tone.map((c) => c * glow) as V3); continue; }
       // La piel sigue debajo, con sus estratos y sus bultos: el terreno se le mezcla encima
       const n = g.n, big = noise((wx + tiles.x) / 40, (wy + tiles.y) / 28, S + 37), shade = 1 + (Math.floor(clamp(big, 0, 0.999) * 3 + n[g.i + 2] / 255 * 0.6 - 0.3) - 1) * ROCK_VARIATION;
-      face(i, -gx * (1 - g.a * 0.6) + (n[g.i] / 127.5 - 1) * TILE_RELIEF * g.a, -gy * (1 - g.a * 0.6) + (n[g.i + 1] / 127.5 - 1) * TILE_RELIEF * g.a);
+      face(i, -gx * (1 - g.a * 0.6) + hx * (1 - g.a) + (n[g.i] / 127.5 - 1) * TILE_RELIEF * g.a, -gy * (1 - g.a * 0.6) + hy * (1 - g.a) + (n[g.i + 1] / 127.5 - 1) * TILE_RELIEF * g.a);
       put(i, [0, 1, 2].map((c) => (tone[c] + (g.c[c] * shade - tone[c]) * g.a) * glow) as V3);
     }
   }

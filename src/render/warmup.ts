@@ -14,7 +14,7 @@ import { SPRITE_LIGHT_FRAGMENT } from './shaders/sprite';
 import { FLESH_FRAGMENT } from './shaders/flesh';
 import { SMOKE_LIGHT_FRAGMENT } from './shaders/smoke';
 import { HOUSE_FRAGMENT } from './shaders/house';
-import { OCC_FRAGMENT, TERRAIN_FRAGMENT, TERRAIN_VERTEX } from './shaders/terrain';
+import { OCC_FRAGMENT, TERRAIN_FRAGMENT, TERRAIN_RUIN_FRAGMENT, TERRAIN_VERTEX } from './shaders/terrain';
 
 // La primera vez que se abre el juego, la gráfica tarda segundos en compilar los shaders (luego el navegador los guarda). Pixi
 // los pide de uno en uno al dibujar y se queda esperando: el navegador entero se congelaba. Aquí se piden todos a la vez al
@@ -26,25 +26,29 @@ const PROGRAMS: [string, string[]][] = [
   [defaultFilterVert, [SPRITE_LIGHT_FRAGMENT, SHAFT_FRAGMENT, waterFragment(PALETTE_COLORS > 0), ...(PALETTE_COLORS > 0 ? [PALETTE_FRAGMENT] : [])]],
   [PATCH_VERTEX, [ART_FRAGMENT, SMOKE_FRAGMENT, HEAT_FRAGMENT]],
 ];
-/** Barras, humo, casas y nidos, y ghouls: al empezar no hacen falta (salvo con una casa o un nido cerca: main.ts) */
-const LATER: [string, string[]][] = [[PATCH_VERTEX, [BARS_FRAGMENT, MONITOR_FRAGMENT]], [defaultFilterVert, [SMOKE_LIGHT_FRAGMENT, HOUSE_FRAGMENT, FLESH_FRAGMENT]]];
+/** Ruinas, barras, humo, casas y nidos, y ghouls: al empezar no hacen falta (salvo con una casa, un nido o una ruina cerca: main.ts) */
+const LATER: [string, string[]][] = [[TERRAIN_VERTEX, [TERRAIN_RUIN_FRAGMENT]], [PATCH_VERTEX, [BARS_FRAGMENT, MONITOR_FRAGMENT]], [defaultFilterVert, [SMOKE_LIGHT_FRAGMENT, HOUSE_FRAGMENT, FLESH_FRAGMENT]]];
+
+/** El de Pixi para mallas (raíces y props que se doblan): lo hacía al dibujar la primera, y daba un tirón de 150 ms. Tiene que ser el suyo
+ *  (a cada copia le pone otro nombre), y lo guarda en privado: si algún día no está ahí, vuelve el tirón y nada más */
+const pixiMesh = (renderer: Renderer) => (renderer.renderPipes as unknown as { mesh?: { _adaptor?: { _shader?: { glProgram?: GlProgram } } } }).mesh?._adaptor?._shader?.glProgram;
 
 /** Deja respirar al navegador. (Un mensaje y no un setTimeout: esos, con la pestaña detrás, van a uno por segundo) */
 export const breathe = () => new Promise<void>((r) => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
 
 /** Pide lo de la primera imagen (first = ya está). later() pide lo demás y avisa cuando está todo: a la vez, lo uno retrasa a lo otro */
 export function warmShaders(renderer: Renderer) {
-  const first = warm(renderer, PROGRAMS);
+  const mesh = pixiMesh(renderer), first = warm(renderer, PROGRAMS, mesh ? [mesh] : []);
   let rest: Promise<void> | null = null;
   return { first, later: () => Promise.all([first, rest ??= warm(renderer, LATER)]).then(() => {}) };
 }
 
-async function warm(renderer: Renderer, programs: [string, string[]][]) {
+async function warm(renderer: Renderer, programs: [string, string[]][], made: GlProgram[] = []) {
   const { gl, shader } = renderer as WebGLRenderer;
   const ext = gl.getExtension('KHR_parallel_shader_compile');
   if (!ext) return;                                          // sin esto no se puede saber si han acabado: los compila Pixi
-  const jobs = programs.flatMap(([vertex, frags]) => frags.map((fragment) => {
-    const program = GlProgram.from({ vertex, fragment });    // (el mismo que usará quien lo dibuje: Pixi los guarda por su texto)
+  // (los mismos que usará quien los dibuje: Pixi los guarda por su texto)
+  const jobs = [...programs.flatMap(([vertex, frags]) => frags.map((fragment) => GlProgram.from({ vertex, fragment }))), ...made].map((program) => {
     const made = gl.createProgram();
     for (const [type, src] of [[gl.VERTEX_SHADER, program.vertex], [gl.FRAGMENT_SHADER, program.fragment]] as const) {
       const s = gl.createShader(type)!;
@@ -54,7 +58,7 @@ async function warm(renderer: Renderer, programs: [string, string[]][]) {
     }
     gl.linkProgram(made);
     return { program, made };
-  }));
+  });
   const cache = (shader as unknown as { _programDataHash: Record<string, GlProgramData> })._programDataHash;
   while (jobs.length) {
     const i = jobs.findIndex((j) => gl.isContextLost() || gl.getProgramParameter(j.made, ext.COMPLETION_STATUS_KHR));

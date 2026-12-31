@@ -113,8 +113,18 @@ export class Ragdoll {
       const d = Math.sign(gx - q.x);
       q.x += d; q.px += d;
     }
-    this.drawn = [];
+    this.drawn = []; this.floppy = false;
     this.alive = this.guided = this.jointed = this.dead = false; this.quiet = 0; this.load = null; this.pace = 1; this.still = this.nod = this.restT = 0; this.rest = []; this.soft.clear();
+  }
+
+  private floppy = false;
+  /** El cuello deja de sujetar la cabeza: cuelga del pecho, sin llegar a meterse en él (hasta la próxima caída) */
+  limp() {
+    if (this.floppy) return;
+    this.floppy = true;
+    const far = (a: number, b: number) => Math.hypot(this.pts[a].x - this.pts[b].x, this.pts[a].y - this.pts[b].y);
+    this.links = this.links.filter(([a, b]) => a !== 2 && b !== 2 || a === 1 || b === 1);
+    this.links.push([2, 0, far(2, 0) * 0.72, 0], [2, 3, far(2, 3) * 0.6, 0], [2, 6, far(2, 6) * 0.6, 0]);
   }
 
   /** Un tirón a un punto (px/s) */

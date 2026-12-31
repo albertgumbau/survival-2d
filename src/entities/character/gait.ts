@@ -108,6 +108,8 @@ export class Gait {
   readonly legs = [new Foot(1), new Foot(-1)];
   /** Un cuerpo que se dobla y saca la cadera (ghoul/body.ts): lo que se aparta de donde la espera el andar (px). null = el personaje, que no lo hace */
   sway: { x: number; y: number } | null = null;
+  /** De pie, lo que abre de más cada pierna (px) */
+  wide = 0;
   walking = false;
   running = false;
   phase = 0;                                 // momento del ciclo de correr (0..1). Avanza con la distancia recorrida, no con el tiempo
@@ -141,7 +143,7 @@ export class Gait {
   planted(leg: Foot) { return this.running ? leg.stance : !leg.swinging; }
 
   /** Dónde descansa el pie de esta pierna con el cuerpo parado */
-  private restX(p: BodyState, leg: Foot) { return p.x + leg.sign * FOOT_SPACING * p.facing; }
+  private restX(p: BodyState, leg: Foot) { return p.x + leg.sign * (FOOT_SPACING + this.wide) * p.facing; }
 
   /** La primera vez que se ve al personaje */
   start(p: BodyState) {

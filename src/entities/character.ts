@@ -6,8 +6,8 @@ import { clamp, mix, smooth01, wrap } from '../util/math';
 import { CRASH_BLOOD,
   AIR_HALFLIFE, BODY_LEAN, CROUCH_DROP, CROUCH_HUNCH, CROUCH_LEG_MIN, GU_BLEND, GU_STAND, HARD_LAND_DIP, HARD_LAND_FOLD, HARD_LAND_RANGE, HARD_LAND_VY,
   HEAD_LAG, HEAD_LOOK_DOWN, HEAD_LOOK_SPEED, HEAD_LOOK_UP, HIP_HEIGHT, IMPACT_HALFLIFE, JET_NOZZLE_BACK, JET_NOZZLE_DOWN, JUMP_CHEST, JUMP_EXTEND, JUMP_LOAD_DIP,
-  JUMP_LOAD_LEAN, JUMP_STYLE, LAND_SQUASH, LAND_SQUASH_MAX, LEG_MIN_BEND, PELVIS_HALFLIFE, POSE_HALFLIFE, PUNCH_DIP, PUNCH_LUNGE, PUNCH_TWIST, RUN_BOB, RUN_HIP_DROP,
-  PLAYER_BLOOD_MOST, PLAYER_HEAL, RUN_LEAN, RUN_LEG_MIN, SLOPE_DIP, SLOPE_TILT, SLOPE_TILT_MAX, WALK_BOB , PUNCH_JAR } from '../config';
+  JUMP_LOAD_LEAN, JUMP_STYLE, LAND_SQUASH, LAND_SQUASH_MAX, LEG_MIN_BEND, PELVIS_HALFLIFE, POSE_HALFLIFE, PUNCH_DIP, PUNCH_LUNGE, PUNCH_TWIST, TOSS, RUN_BOB, RUN_HIP_DROP,
+  EAT, PLAYER_BLOOD_MOST, PLAYER_HEAL, RUN_LEAN, RUN_LEG_MIN, SLOPE_DIP, SLOPE_TILT, SLOPE_TILT_MAX, WALK_BOB , PUNCH_JAR } from '../config';
 import { Flesh } from './flesh';
 import { Arms, type PunchHooks, type Trunk } from './character/arms';
 import type { BodyState } from './character/bodyState';
@@ -163,6 +163,10 @@ export class Character implements PunchHooks {
   /** Lanza un puñetazo hacia ese lado (1 = derecha, -1 = izquierda; 0 = al frente) */
   punch(side = 0) { if (this.down && this.under.active) this.under.punch(); else if (this.down || this.stand > 0) this.scrap.punch(side); else this.arms.punch(side); }
   get punching() { return this.arms.punching; }
+  /** Lanzar lo que lleva en la mano (toss.ts). Solo de pie */
+  get toss() { return this.arms.toss; }
+  /** Comerse lo que lleva en la mano (eat.ts). Solo de pie */
+  get eat() { return this.arms.eat; }
   /** Lo deprisa que pega (1 = lo normal) */
   set tempo(v: number) { this.arms.tempo = v; }
   /** Sin aliento: los golpes se quedan en un intento */
@@ -186,6 +190,8 @@ export class Character implements PunchHooks {
 
   /** Dónde está dibujada la cabeza, y el pecho */
   /** El puño del lado cercano, tal como está dibujado: dónde, su giro y su antebrazo */
+  /** Dónde está esa parte (los índices de partAt: 0 cadera, 1 pecho, 2 cabeza, 10 y 13 espinillas) */
+  limbAt(i: number): Vec { const { rig } = this; return (i === 0 ? rig.lowerBody : i === 1 ? rig.upperBody : i === 2 ? rig.head : rig.legs[i === 10 ? 0 : 1].lo).position; }
   get mainHand() {
     const arm = this.rig.armLo[1], angle = this.rig.rots.find((r) => r.sprite === arm)!.angle, l = L_LO_ARM - 1;
     return { x: arm.position.x - Math.sin(angle) * l, y: arm.position.y + Math.cos(angle) * l, angle, arm };
@@ -232,17 +238,20 @@ export class Character implements PunchHooks {
   private calmT = 0; private washT = 0;
   /** Le han dado: hacia dónde y lo fuerte (la cámara) */
   onStruck: ((dx: number, dy: number, k: number) => void) | null = null;
-  /** De pie, le dan en ese sitio, en (x, y) hacia (dx, dy): el golpe entra por ahí y se reparte. k = lo fuerte; cut = lo que sangra */
-  struck(place: Place, x: number, y: number, dx: number, dy: number, k: number, cut: number) {
+  /** Cada herida, venga de donde venga: lo que duele */
+  onHurt: ((k: number) => void) | null = null;
+  /** De pie, le dan en ese sitio, en (x, y) hacia (dx, dy): el golpe entra por ahí y se reparte. k = lo fuerte; cut = lo que sangra; pain = la vida que quita, respecto a lo fuerte */
+  struck(place: Place, x: number, y: number, dx: number, dy: number, k: number, cut: number, pain = 1) {
     if (!this.down && this.stand <= 0) { this.shock.hit(place, dx, dy, k); this.flesh.shaken(k); if (k > 0.45) this.arms.jar(PUNCH_JAR); }
-    this.wound(place === 'head' ? this.headAt : place === 'chest' ? this.chestAt : place === 'belly' ? this.anchor : { x: this.anchor.x, y: y }, x, y, dx, k, cut);
+    this.wound(place === 'head' ? this.headAt : place === 'chest' ? this.chestAt : place === 'belly' ? this.anchor : { x: this.anchor.x, y: y }, x, y, dx, k, cut, pain);
     this.onStruck?.(dx, dy, k);
   }
   /** Una herida nueva: dónde, hacia dónde salta y cuánto (fx/gore.ts) */
   onBleed: ((x: number, y: number, dx: number, dy: number, power: number) => void) | null = null;
   /** Sangra por donde le han dado: de ese punto hacia esa parte del cuerpo */
-  private wound(at: Vec, x: number, y: number, dx: number, k: number, cut: number) {
+  private wound(at: Vec, x: number, y: number, dx: number, k: number, cut: number, pain = 1) {
     this.battered = Math.min(1, this.battered + 0.16 * k); this.calmT = 0;
+    this.onHurt?.(k * pain);
     if (cut <= 0) return;
     const ax = at.x - x, ay = at.y - y, d = Math.hypot(ax, ay), far = d > 3;
     const q = bleed(this.rig.rots, x, y, far ? ax / d : dx, far ? ay / d : 0, cut * k, PLAYER_BLOOD_MOST);
@@ -263,6 +272,21 @@ export class Character implements PunchHooks {
     const at = [this.headAt, this.chestAt, this.anchor].reduce((a, b) => (Math.hypot(b.x - c.x, b.y - c.y) < Math.hypot(a.x - c.x, a.y - c.y) ? b : a));
     this.wound(at, c.x, c.y, Math.sign(c.dx) * Math.min(1, Math.abs(c.dx) / (Math.abs(c.dy) + 0.01)), 1 + Math.min(1, k), 1.5);
   }
+  /** Se muere (el jugador; el ghoul lleva lo suyo) */
+  expire() { this.lifeless = true; this.gone = 0; }
+  private gone = Infinity;                     // s que lleva muerto
+  /** Un muerto no se queda sentado ni apoyado en los brazos: se le escurren hacia delante, y el tronco se vence hacia donde ya se inclina */
+  private slump(dt: number) {
+    if ((this.gone += dt) < 0.25 || this.gone > 2) return;
+    this.rag.limp();
+    const [hip, chest, head] = this.rag.pts, dx = head.x - hip.x, dir = Math.sign(dx) || 1, up = hip.y - head.y;
+    if (up > 9 && up > Math.abs(dx) * 0.6) { this.rag.kick(2, dir * 1500 * dt, 0); this.rag.kick(1, dir * 1500 * dt, 0); }
+    if (this.ground.at(chest.x, chest.y) - chest.y < 9) return;
+    for (const i of [4, 5, 7, 8]) this.rag.kick(i, dir * 1500 * dt, 0);
+    this.rag.kick(1, 0, 500 * dt); this.rag.kick(2, 0, 700 * dt);
+  }
+  /** Como nuevo: ni molido ni manchado */
+  mend() { this.battered = 0; this.lifeless = false; this.gone = Infinity; for (const r of this.rig.rots) r.wash(1); }
   /** Sin recibir un rato, se va enderezando y la sangre se le quita */
   private heal(dt: number) {
     if (!this.battered || (this.calmT += dt) < PLAYER_HEAL[0]) return;
@@ -374,7 +398,7 @@ export class Character implements PunchHooks {
     if (this.turnTime > 0) this.easeTurn(dt, p);
     this.tieFeet();
     this.onFeet = p.onGround && this.blend === 0 && this.stand === 0;
-    const still = p.onGround && this.blend === 0 && !this.arms.punching && Math.abs(p.vx) < 2 && !this.gait.legs.some((l) => l.swinging);
+    const still = p.onGround && this.blend === 0 && !this.arms.punching && (!this.arms.toss.on || this.arms.toss.set) && !this.arms.eat.on && Math.abs(p.vx) < 2 && !this.gait.legs.some((l) => l.swinging);
     this.draw(dt, still, clamp(this.air.value, 0, 1));
   }
 
@@ -433,7 +457,7 @@ export class Character implements PunchHooks {
   /** Tumbado, y luego levantándose: sigue siendo física, pero con apoyos y poses a las que tiende */
   private lie(dt: number, p: BodyState) {
     // Con algo encima: cae, y en cuanto da contra el suelo se defiende
-    if (p.pin) {
+    if (p.pin && !this.lifeless) {
       if ((this.pinT += dt) > 0.12 && !this.under.active) this.under.start();
       if (this.under.active) { if (p.ask) this.under.want = p.ask; this.under.update(dt); }
     } else { this.under.stop(); this.pinT = 0; }
@@ -454,6 +478,7 @@ export class Character implements PunchHooks {
       this.huddle();
     }
     this.rag.jointed = !!p.pin; this.rag.dead = this.lifeless;      // (con alguien encima, desde el primer momento: su peso le doblaría un codo o una rodilla al revés)
+    if (this.lifeless) this.slump(dt);
     this.rag.step(dt);
     if (!this.rag.load) this.crash(dt);                          // (con alguien encima, ya le hace sangre él)
     this.rag.load = this.guard = this.foe = null;      // (quien se apoye en él lo dice en cada fotograma)
@@ -514,7 +539,7 @@ export class Character implements PunchHooks {
     this.breathT += dt * mix(BREATH[0], BREATH[1], clamp(this.tiredT / 3, 0, 1));
     const air = this.puff.value > 0.02 ? clamp(this.puff.value, 0, 1) : 0, lung = (late: number) => air * Math.sin((this.breathT - late) * 6.283);
     this.breath = lung(0); this.heave = lung(0.09); this.nodding = lung(0.17);
-    this.prop.step(dt, p.tired && p.onGround && Math.abs(p.vx) < 6 && !this.arms.punching ? 1 : 0, 0.11);
+    this.prop.step(dt, p.tired && p.onGround && Math.abs(p.vx) < 6 && !this.arms.punching && !this.arms.toss.on && !this.arms.eat.on ? 1 : 0, 0.11);
     if (w > 0.01) p = { ...p, crouch: Math.max(p.crouch ?? 0, w * (TIRED_CROUCH - 0.035 * this.breath)) };
     return { ...p, fight: this.fight.value, steer: this.steer.value, wild: this.wild.value };
   }
@@ -532,6 +557,7 @@ export class Character implements PunchHooks {
       F.torso.hurt = K.back.value; F.head.hurt = K.neck.value;
       for (const i of [0, 1]) { const hold = i === this.striker ? 0 : 1; F.armUp[i].hurt = K.up[i].value * hold; F.armLo[i].hurt = K.lo[i].value * hold; }      // (el que pega no se suelta)
     }
+    F.wide = this.arms.toss.on;
     F.step(dt, T, rots, p.facing, this.top, dvx, dvy, p.vx, p.vy, p.onGround, p.spin ?? 0, this.striker, p.wild ?? 0, (x, y) => isSolid(this.world.getTile(x, y)));
     this.fleshVx = p.vx; this.fleshVy = p.vy;
     // Cada pieza gira lo suyo (los píxeles los pone luego la cuadrícula)
@@ -588,7 +614,8 @@ export class Character implements PunchHooks {
     // Peso de "estar en el aire": en vez de cambiar de pose de golpe, se mezcla la del suelo con la del aire
     this.air.step(dt, p.onGround ? 0 : 1, AIR_HALFLIFE);
     const airW = clamp(this.air.value, 0, 1), { absorb, rise } = this.land(dt, p);
-    const f: Frame = { dt, p, face, top, speed: Math.abs(p.vx), crouch: p.crouch ?? 0, airW, wasGround: this.wasGround, absorb, tired: clamp(this.tired.value, 0, 1), breath: this.breath, heave: this.heave, prop: clamp(this.prop.value, 0, 1), stumble: p.stumble ?? 0, brisk: (this.briskT = arms.punching ? 0.2 : this.briskT - dt) > 0 };
+    const f: Frame = { dt, p, face, top, speed: Math.abs(p.vx), crouch: p.crouch ?? 0, airW, wasGround: this.wasGround, absorb, tired: clamp(this.tired.value, 0, 1), breath: this.breath, heave: this.heave, prop: clamp(this.prop.value, 0, 1), stumble: p.stumble ?? 0, brisk: (this.briskT = arms.punching || arms.toss.drive > 0 ? 0.2 : this.briskT - dt) > 0 };
+    gait.wide = arms.toss.stance * TOSS.stance;
     gait.update(f, this.pelvis.value);
     this.wasGround = p.onGround;
     this.vyWas = p.vy;
@@ -597,7 +624,7 @@ export class Character implements PunchHooks {
     // En el suelo se inclina desde los pies (la cadera se va un poco y el torso más); en el aire gira entero
     const lie = clamp(p.pitch * (1 - airW), -1, 1);
     this.shock.step(dt);
-    const x = p.x + Math.sin(lie) * 9 - face * absorb * 4 + this.shock.hip.value;    // (al absorber saca la cadera atrás, para que el pecho no lo tire)
+    const x = p.x + Math.sin(lie) * 9 - face * absorb * 4 + this.shock.hip.value + (arms.toss.drive - arms.toss.back) * TOSS.shift * top;    // (al absorber saca la cadera atrás, para que el pecho no lo tire)
     const trunk = this.trunk(f, x, this.height(f, x) + Math.max(0, this.shock.dip.value), lie, rise);
     this.torso(f, trunk);
     this.legs(f, trunk);
@@ -643,7 +670,7 @@ export class Character implements PunchHooks {
     // El cuerpo sube cuando una pierna pasa por el aire y baja cuando los dos pies están apoyados
     const bobWalk = gait.walking ? -WALK_BOB * gait.lift : 0;
     const ground = gait.gy - HIP_HEIGHT + RUN_HIP_DROP * runW + bobWalk * (1 - runW) + clamp(this.load.value, 0, 1) * JUMP_LOAD_DIP * mix(0.4, 1, JUMP_STYLE) + absorb * HARD_LAND_DIP
-      + SLOPE_DIP * Math.min(1, Math.abs(gait.slope.value)) + CROUCH_DROP * crouch + this.impact.value + f.stumble * 4 + (arms.charge * 0.8 + arms.drive) * PUNCH_DIP;
+      + SLOPE_DIP * Math.min(1, Math.abs(gait.slope.value)) + CROUCH_DROP * crouch + this.impact.value + f.stumble * 4 + (arms.charge * 0.8 + arms.drive) * PUNCH_DIP + Math.max(arms.toss.back * 0.7, arms.toss.drive) * TOSS.dip;
     // En el aire la pelvis viaja con el cuerpo (si no, el muelle se queda atrás al subir rápido y las piernas se aplastan,
     // y al caer se estiran). El muelle solo suaviza la pose respecto al cuerpo.
     if (!p.onGround) pelvis.value += box;
@@ -687,7 +714,7 @@ export class Character implements PunchHooks {
 
   /** Cuánto se inclina la parte de arriba del cuerpo (torso, cabeza y brazos), que gira como un bloque alrededor de la pelvis */
   protected trunk(f: Frame, x: number, y: number, lie: number, rise: number): Trunk {
-    const { dt, p, face, top, crouch, airW, absorb } = f, { gait } = this, { charge, drive, weight } = this.arms;
+    const { dt, p, face, top, crouch, airW, absorb } = f, { gait } = this, { charge, drive, weight, toss } = this.arms;
     // Al saltar saca la cadera y echa el pecho atrás; según deja de subir, vuelve
     this.chest.step(dt, !p.onGround && !p.jet ? -face * JUMP_CHEST * JUMP_STYLE * clamp(-p.vy / 180, 0, 1) : face * (p.load ?? 0) * JUMP_LOAD_LEAN * JUMP_STYLE, p.onGround ? 0.07 : 0.05);
     // Se adelanta al ir rápido y al correr
@@ -696,7 +723,7 @@ export class Character implements PunchHooks {
     const uphill = -gait.slope.value * face;                    // > 0 si la cuesta sube hacia donde mira
     const slope = p.onGround ? clamp(uphill * SLOPE_TILT, 0, SLOPE_TILT_MAX) * clamp(f.speed / 60, 0, 1) * (1 - airW) * face : 0;
     // Agachado: encorvado hacia delante (así la cabeza cabe bajo techos bajos)
-    this.tilt.step(dt, slope + crouch * CROUCH_HUNCH * face + (drive - charge * 0.6) * PUNCH_TWIST * top, f.stumble > 0.01 || weight > 0.01 ? 0.05 : 0.12);
+    this.tilt.step(dt, slope + crouch * CROUCH_HUNCH * face + (drive - charge * 0.6) * PUNCH_TWIST * top + (toss.drive * TOSS.fold - toss.back * (TOSS.lean + 0.15 * clamp(toss.rise, -1, 1))) * top, f.stumble > 0.01 || weight > 0.01 || toss.on ? 0.05 : 0.12);
     // Peleando por no volcar, la espalda se arquea hacia el lado contrario; suelto, se encoge un poco
     const arch = airW * (-0.55 * clamp(p.pitch, -0.6, 0.6) * (p.fight ?? 0) + 0.2 * (p.wild ?? 0) * face);
     const th = this.tilt.value + lie * (lie * face > 0 ? 0.6 : 0.8) + arch + this.chest.value + face * (absorb * HARD_LAND_FOLD - rise * 0.07 + HUNCH * this.battered * (1 - airW) + (TIRED_HUNCH * f.tired - 0.09 * this.breath) * (1 - 0.5 * airW)), c = Math.cos(th), s = Math.sin(th);
@@ -719,11 +746,12 @@ export class Character implements PunchHooks {
     const ref = body.y - this.gait.gy;
     this.headY.step(dt, ref, HEAD_LAG);
     const H = body.at(lean, TORSO_DY + HEAD_DY + clamp(this.headY.value - ref, -1.5, 1.5) - 1.7 * this.nodding);
-    rig.head.position.set(H.x, H.y);
+    { const { gnaw, tug } = this.arms.eat; rig.head.position.set(H.x + top * (2 * gnaw - tug), H.y + 1.5 * gnaw); }
     // Mirar al ratón: si queda claramente detrás, la cabeza se gira hacia ese lado (el cuerpo no); con margen para que no
     // cambie una y otra vez cuando el ratón está justo encima
     let goal = 0;
-    if (!lookAt || tired > 0.5) this.headFace = top;
+    const { eat } = this.arms;
+    if (!lookAt || tired > 0.5 || eat.on) this.headFace = top;
     else {
       const dx = lookAt.x - H.x;
       if (dx * top > 4) this.headFace = top;
@@ -734,8 +762,9 @@ export class Character implements PunchHooks {
     }
     // (cansado, le cuelga: mira al suelo)
     goal = mix(goal, 0.24 - 0.17 * this.nodding, 0.9 * tired);
+    goal = mix(goal, 0.1, eat.near);                             // (comiendo, mira lo que come)
     this.lookA += (goal - this.lookA) * (1 - Math.exp(-dt * HEAD_LOOK_SPEED));
-    this.headLook = this.headFace * this.lookA;
+    this.headLook = this.headFace * (this.lookA + EAT.nod * (eat.gnaw - 0.45 * eat.tug) + 0.05 * eat.chew);
     rig.head.scale.x = this.headFace;
     rig.head.rotation = th + this.headLook;
   }

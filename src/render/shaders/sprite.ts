@@ -1,4 +1,4 @@
-import { HEADER, LIB, EDGE, FLASH, LIGHT, SHADOWED_LIGHTS } from './common';
+import { HEADER, LIB, EDGE, LUMP_REACH, FLASH, LIGHT, SHADOWED_LIGHTS } from './common';
 import { SSS_TINT, MOSS_LIGHT_COLOR, GLOW_BOUNCE_REACH } from '../../config';
 
 // Luz de los sprites (personaje, props, bichos, polvo). Cada capa de sprites se pinta en su imagen y este filtro la
@@ -118,14 +118,10 @@ bool covered(vec2 w) {
   vec2 cell = floor(w / unit), q = (cell + 0.5) * unit;
   vec4 oc = occAt(q);
   float rock = decodeField(oc.r);
-  if (rock >= 3.0 * unit || isSlab(decodeField(oc.g))) return false;
+  if (rock >= ${(LUMP_REACH + 1).toFixed(1)} || isSlab(decodeField(oc.g))) return false;
   if (uBury > 0.5 && rock >= 0.0) return false;       // props: el grano suelto por encima del borde no les muerde píxeles
   Edge E = terrainEdge(cell, q, rock, oc.b);
-  if (E.f > -0.5) return false;                      // (este mapa redondea un poco: en la duda, se ve el sprite)
-  if (E.mud || uChipDepth <= 0.0 || -E.f >= uChipDepth) return true;
-  float lod = clamp(log2(max(unit, 1.0)), 0.0, 6.0);
-  vec2 tuv = q / (E.sand ? vec2(textureSize(uSandNormal, 0)) : vec2(textureSize(uNormal, 0)));
-  return !chippedAt(E, (E.sand ? textureLod(uSandNormal, tuv, lod).b : textureLod(uNormal, tuv, lod).b) - 0.1);
+  return E.f <= -0.5;                                // (este mapa redondea un poco: en la duda, se ve el sprite)
 }
 void main() {
   // El píxel exacto de la capa (sin interpolar): si cae justo entre dos, no depende del redondeo de cada fotograma

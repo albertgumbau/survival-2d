@@ -100,6 +100,9 @@ export class Flesh {
     this.com = this.twist = 0;
   }
 
+  /** Está lanzando algo: a los brazos no se les ponen topes */
+  wide = false;
+
   /**
    * spin = lo rápido que gira el cuerpo entero;
    * pose = los puntos de la animación y rots = el giro de cada pieza, en el orden de `parts` (los puntos van redondeados a píxel); dvx/dvy = lo que ha cambiado la velocidad del cuerpo en este fotograma;
@@ -226,6 +229,7 @@ export class Flesh {
     // El tope de verdad de hombros y codos, lo último: pase lo que pase antes (inercia, transiciones, roca), de aquí no salen
     for (let i = 0; i < 2; i++) {
       const up = this.armUp[i], lo = this.armLo[i], s = shoulder(up, up.turn + up.ease);
+      if (this.wide) continue;                          // (lanzando, los brazos pasan por detrás y por arriba, y el codo dobla también hacia atrás)
       if (i === puncher && (s > -SHOULDER_BACK || s < -2.2)) continue;   // el que pega solo tiene el tope de atrás
       const ok = clamp(s, -SHOULDER_BACK, SHOULDER_FRONT);
       if (ok !== s) { up.ease -= (ok - s) * topFace; up.easeV = 0; }

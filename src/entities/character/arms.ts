@@ -7,6 +7,8 @@ import { SHOULDER_BACK, SHOULDER_FRONT } from '../flesh';
 import { frac, type Gait } from './gait';
 import type { Ground } from './ground';
 import type { Rig } from './rig';
+import { Eat } from './eat';
+import { Toss } from './toss';
 import { L_LO_ARM, L_UP_ARM, SHOULDER_DY, SHOULDER_SIDE, TORSO_DY, ik, type Frame, type Vec } from './skeleton';
 
 // Los brazos: cuelgan del hombro y se balancean al contrario que las piernas, se apartan de la roca y pegan puñetazos.
@@ -65,16 +67,21 @@ export class Arms {
   private was: Pair[] = [{ up: 0, lo: 0 }, { up: 0, lo: 0 }];  // cómo se dibujaron (respecto a donde mira) y lo que falta al encadenar
   private gap: Pair[] = [{ up: 0, lo: 0 }, { up: 0, lo: 0 }];
 
+  /** Lanzar lo que lleva en la mano: va por delante de los puñetazos */
+  readonly toss = new Toss();
+  /** Comerse lo que lleva en la mano */
+  readonly eat = new Eat();
+
   constructor(private ground: Ground, private hooks: PunchHooks) {}
 
   get punching() { return this.punchT < PUNCH_COMBO[this.blow].time; }
   get ready() { return this.punchT >= PUNCH_COMBO[this.blow].chain; }
   get waiting() { return this.queued !== null; }
   /** El brazo que está pegando, o -1 */
-  get active() { return this.punching ? this.puncher : -1; }
+  get active() { return this.toss.on ? 1 : this.punching ? this.puncher : -1; }
 
   punch(side: number) {
-    if (this.numb > 0) return;
+    if (this.numb > 0 || this.toss.on || this.eat.on) return;
     const { chain, time } = PUNCH_COMBO[this.blow];
     if (this.punchT < chain) { if (chain - this.punchT < PUNCH_BUFFER) this.queued = side; return; }      // (machacar no adelanta nada)
     this.blow = this.punchT < time + PUNCH_AGAIN ? (this.blow + 1) % 3 : 0;
@@ -89,23 +96,27 @@ export class Arms {
 
   /** Le han dado: el golpe que estaba cargando se queda en nada, y la serie se corta un momento */
   jar(s: number) {
+    this.toss.quit(); this.eat.quit();
     this.numb = Math.max(this.numb, s); this.queued = null; this.cut = true;
     if (this.punching && this.punchT < PUNCH_COMBO[this.blow].wind) this.fired = true;
   }
   private numb = 0; private cut = false;
 
   /** Deja el puñetazo a medias */
-  stop() { this.punchT = Infinity; this.queued = null; this.blow = 0; this.weight = this.charge = this.drive = 0; }
+  stop() { this.toss.stop(); this.eat.stop(); this.punchT = Infinity; this.queued = null; this.blow = 0; this.weight = this.charge = this.drive = 0; }
 
   settle() { for (const s of this.avoid) s.set(0); }
 
   /** Avanza el puñetazo. Devuelve hacia dónde mira de cintura para arriba: puede pegar hacia atrás mientras las piernas siguen a lo suyo */
   advance(dt: number, face: number) {
     this.numb -= dt;
+    this.toss.advance(dt, this.numb <= 0 && (!this.punching || this.ready), face);
+    if (this.toss.on) { this.punchT = Infinity; this.queued = null; this.eat.stop(); }
+    this.eat.advance(dt);
     this.punchT += dt * this.tempo * (this.limp ? 0.75 : 1);
     if (this.queued !== null && this.punchT >= PUNCH_COMBO[this.blow].chain) this.punch(this.queued);
     // Carga (el peso va atrás) → golpe (todo el cuerpo hacia delante) → vuelta
-    const { wind: W, hold, time } = PUNCH_COMBO[this.blow], t = this.punchT, on = t < time, top = on && this.side !== 0 ? this.side : face;
+    const { wind: W, hold, time } = PUNCH_COMBO[this.blow], t = this.punchT, on = t < time, top = this.toss.on ? this.toss.side : on && this.side !== 0 ? this.side : face;
     this.weight = !on ? 0 : t < 0.048 ? smooth01(t / 0.048) : t < hold + 0.03 ? 1 : 1 - smooth01((t - hold - 0.03) / (time - hold - 0.03));
     this.charge = !on ? 0 : t < W ? smooth01(t / W) : 1 - smooth01((t - W) / 0.048);
     this.drive = !on || t < W ? 0 : t < hold ? smooth01((t - W) / 0.036) : 1 - smooth01((t - hold) / (time - hold));
@@ -144,7 +155,10 @@ export class Arms {
           lo += wrap(back + top * 1.6 - lo) * w;
         }
       }
-      [up, lo] = this.chain(i, up, lo, top);
+      if (this.toss.on) { const roll = f.p.pitch * f.airW; [up, lo] = i === 1 ? this.toss.arm(f.dt, this.ground, A, up, lo, top, roll) : this.toss.other(up, lo, top, roll);
+        this.was[i].up = wrap(up * top); this.was[i].lo = Math.max((lo - up) * top, 0); this.fresh = false;      // (lanzando, el antebrazo también se dobla hacia atrás)
+      } else [up, lo] = this.chain(i, up, lo, top);
+      if (i === 1 && this.eat.on) [up, lo] = this.eat.arm(A, rig.head.position, rig.head.rotation, up, lo, top);
       rig.armUp[i].position.set(A.x, A.y);
       rig.armUp[i].rotation = -up;
       rig.armLo[i].position.set(A.x + Math.sin(up) * L_UP_ARM, A.y + Math.cos(up) * L_UP_ARM);

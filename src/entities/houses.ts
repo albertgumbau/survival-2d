@@ -6,10 +6,10 @@ import { HOUSE_FRAGMENT } from '../render/shaders/house';
 import type { SpriteLayers } from '../render/spriteLayers';
 import type { Player } from './player';
 import type { Props } from './props';
-import { smooth01 } from '../util/math';
+import { rgb, smooth01 } from '../util/math';
 import { mouthDir } from './house/frame';
 import type { HouseData, HousePart } from './house/shape';
-import { HOUSE_AHEAD, HOUSE_KEEP, HOUSE_WORKERS, HOUSE_BUILD_MARGIN, HOUSE_FADE } from '../config';
+import { HOUSE_AHEAD, HOUSE_KEEP, HOUSE_WORKERS, HOUSE_BUILD_MARGIN, HOUSE_FADE, HOUSE_SKY } from '../config';
 
 // Casas del mundo. Se piden a otro hilo antes de que se vean (house/worker.ts) y se ponen enteras: dibujo, choques y sombra. Por
 // fuera se ve la fachada; al entrar se desvanece y queda el corte.
@@ -75,7 +75,8 @@ const hits = (p: Player, X: number, Y: number, im: HouseData) => {
 export class Houses {
   /** Las capas, de atrás adelante: el corte y la fachada */
   readonly view = new Container();
-  private house = new UniformGroup({ uStreet: { value: 0, type: 'f32' }, uGround: { value: 0, type: 'f32' } });
+  private house = new UniformGroup({ uStreet: { value: 0, type: 'f32' }, uGround: { value: 0, type: 'f32' },
+    uSkyTop: { value: new Float32Array(4), type: 'vec4<f32>' }, uSkyLow: { value: new Float32Array(3), type: 'vec3<f32>' } });
   private inner: Pane;
   private outer: Pane;
   private list = new Map<number, House>();
@@ -240,6 +241,12 @@ export class Houses {
       for (const s of h.block.children) s.alpha = 1;
     }
     return any;
+  }
+
+  /** El cielo que se ve detrás, de arriba abajo de la pantalla: tiñe el borde de la fachada */
+  setSky(top: number, bottom: number) {
+    (this.house.uniforms.uSkyTop as Float32Array).set([...rgb(top), HOUSE_SKY]);
+    (this.house.uniforms.uSkyLow as Float32Array).set(rgb(bottom));
   }
 
   /** La fachada tal y como se ve ahora, si hay alguna a la vista: va por delante del personaje */

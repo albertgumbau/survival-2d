@@ -1,3 +1,4 @@
+import { wreckCell } from './gen/wrecks';
 import { Container, Renderer, Texture, UniformGroup } from 'pixi.js';
 import { LightMaps } from '../render/lightMaps';
 import { Lighting, buildNormalMap, buildAtlas, tilePixels, type TilePixels } from '../render/lighting';
@@ -67,13 +68,13 @@ export class World {
   private matN: Texture;
   readonly sandNormal: Texture;
   /** La tierra y la arena, en píxeles: la roca que trepa por las casas es la misma */
-  readonly ground: { rock: TilePixels; sand: TilePixels };
+  readonly ground: { rock: TilePixels; sand: TilePixels; hide: TilePixels };
 
-  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, mudTexture: Texture, grassTexture: Texture, slabTexture: Texture, concreteTexture: Texture, metalTexture: Texture, slateTexture: Texture, cobbleTexture: Texture) {
+  constructor(seed: number, rockTexture: Texture, sandTexture: Texture, mudTexture: Texture, grassTexture: Texture, slabTexture: Texture, slateTexture: Texture, cobbleTexture: Texture, gravelTexture: Texture) {
     this.generator = new WorldGenerator(seed);
     this.crew = new Crew(seed, this.generator, key);
     // Sin suavizado y repitiéndose. Con mipmaps, para que al alejar la vista se promedie.
-    for (const t of [rockTexture, sandTexture, mudTexture, grassTexture, slabTexture, concreteTexture, metalTexture, slateTexture, cobbleTexture]) {
+    for (const t of [rockTexture, sandTexture, mudTexture, grassTexture, slabTexture, slateTexture, cobbleTexture, gravelTexture]) {
       const src = t.source;
       src.autoGenerateMipmaps = true;
       src.style.addressMode = 'repeat';
@@ -82,15 +83,15 @@ export class World {
       src.style.mipmapFilter = 'linear';
     }
     this.tile = rockTexture;
-    this.ground = { rock: tilePixels(rockTexture), sand: tilePixels(sandTexture) };
+    this.ground = { rock: tilePixels(rockTexture), sand: tilePixels(sandTexture), hide: tilePixels(mudTexture) };
     this.normal = buildNormalMap(rockTexture);
     this.sandTile = sandTexture;
     this.sandNormal = buildNormalMap(sandTexture);
     this.slabNormal = buildNormalMap(slabTexture);
     // Materiales secundarios en dos tiras (color y relieve), por el límite de 16 texturas del shader. El orden es el de
     // los índices de matA/matN en shaders/terrain.ts
-    this.matA = buildAtlas([slabTexture, concreteTexture, metalTexture, mudTexture, grassTexture, slateTexture, cobbleTexture]);
-    this.matN = buildAtlas([this.slabNormal, buildNormalMap(concreteTexture), buildNormalMap(metalTexture), buildNormalMap(slateTexture), buildNormalMap(cobbleTexture)]);
+    this.matA = buildAtlas([slabTexture, mudTexture, grassTexture, slateTexture, cobbleTexture, gravelTexture]);
+    this.matN = buildAtlas([this.slabNormal, buildNormalMap(slateTexture), buildNormalMap(cobbleTexture), buildNormalMap(gravelTexture)]);
   }
 
   private view = { x: 0, y: 0, w: 0, h: 0 };
@@ -152,6 +153,16 @@ export class World {
   isLoadedNear(x: number, y: number, m: number) { return this.isLoaded(x - m, y - m) && this.isLoaded(x + m, y - m) && this.isLoaded(x - m, y + m) && this.isLoaded(x + m, y + m); }
 
   /** Cubeta de agua del tramo c de la superficie (o null) */
+  /** La zona arruinada más cercana a x: dónde ponerse para entrar andando (la busca el equipo que hace el mundo) */
+  async nearestWreck(x: number): Promise<{ x: number; y: number } | null> {
+    for (let d = 0; d < 12; d++) {
+      const cells = [...new Set([-d, d])].map((s) => wreckCell(x) + s);
+      while (!cells.map((c) => this.crew.want({ kind: 'wreck', c })).every(Boolean)) await new Promise((r) => setTimeout(r, 30));
+      const near = cells.map((c) => this.generator.wrecks.site(c)).filter((s) => s !== null).sort((a, b) => Math.abs(a.x0 - x) - Math.abs(b.x0 - x))[0];
+      if (near) { const to = near.x0 + 150; await this.prepare(to); return { x: to, y: this.surfaceHeight(to) }; }
+    }
+    return null;
+  }
   poolSite(c: number) { return this.generator.poolSite(c); }
 
   /** Lo hondo que es el agua de una cubeta en x (0 = sin agua) */
@@ -379,6 +390,9 @@ export class World {
       await this.crew.next();
     }
   }
+
+  /** ¿Hay algún trozo cargado con ruinas? (llevan su propio shader) */
+  get ruins() { for (const c of this.chunks.values()) if (c.ruins) return true; return false; }
 
   private addChunk(cx: number, cy: number, d: ChunkData) {
     const chunk = new Chunk(cx, cy, d);

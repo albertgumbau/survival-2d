@@ -23,10 +23,10 @@ export interface HouseData extends HousePart {
   gs: Float32Array;
 }
 
-/** ground(dx) = altura del terreno respecto a la del centro (px, + abajo). sand(dx, dy) = arena (0..1) */
-export function buildHouse(kind: HouseKind, seed: number, ground: (dx: number) => number, sun: [number, number], sand: (dx: number, dy: number) => number, tiles: HouseTiles): HouseData {
+/** ground(dx) = altura del terreno respecto a la del centro (px, + abajo). sand(dx, dy) = arena (0..1). skin = qué piel lleva */
+export function buildHouse(kind: HouseKind, seed: number, ground: (dx: number) => number, sun: [number, number], sand: (dx: number, dy: number) => number, tiles: HouseTiles, skin: number): HouseData {
   const f = new HouseFrame(kind, seed, ground), { W, H } = f, r = new HouseRaster(W, H);
-  const face = new HouseFace(f, r, sand, tiles), inside = new HouseInterior(f, r, face, sun, sand), whole = inside.build();
+  const face = new HouseFace(f, r, sand, tiles, skin), inside = new HouseInterior(f, r, face, sun, sand, tiles), whole = inside.build();
   const col = face.color.data, nor = face.normal.data, { K, mass } = face;
   // Por los agujeros de la fachada se adivina la pared de dentro: se guarda su dibujo y su relieve, y solo la saca la linterna (shaders/house.ts)
   for (let i = 0; i < K.length; i++) if (K[i] === PIT && whole.tiles[i] & 1) {

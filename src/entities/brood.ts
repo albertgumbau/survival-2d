@@ -10,10 +10,13 @@ import type { Toucher } from './props';
 import type { Nest } from './nests';
 import type { NestHole } from './nest/shape';
 import { Wound, type Hinge, type Morgue } from './corpse';
-import { funnel, shade, type Way } from './nest/throat';
+import { dye, funnel, shade, type Way } from './nest/throat';
 import { Slime, dry, strand, type Strand } from './nest/slime';
 import { edge, march, type Spot } from './contour';
-import { BUG_MEAT, BABY_AWAY, BABY_AIR, BABY_FLEE, BABY_FLY, BABY_LIFE, BABY_LIFT, BABY_OUT, BABY_ROAM, BABY_SCARE, BABY_SPEED, BABY_WALK, BEETLE_BLOOD, CRITTER_GRAVITY, NEST_BABIES, NEST_BABIES_OUT, NEST_LIP, NEST_OUT, NEST_SHY } from '../config';
+import { Hang } from './brood/hang';
+import { HOLDS, type Host } from './host';
+import type { Temper } from './nest/temper';
+import { BABY_HUNT, LEECH, NEST_TEMPER, BUG_MEAT, BABY_AWAY, BABY_AIR, BABY_FLEE, BABY_FLY, BABY_LIFE, BABY_LIFT, BABY_OUT, BABY_ROAM, BABY_SCARE, BABY_SPEED, BABY_WALK, BEETLE_BLOOD, CRITTER_GRAVITY, NEST_BABIES, NEST_BABIES_OUT, NEST_LIP, NEST_OUT, NEST_SHY } from '../config';
 
 // Las crías de coleóptero, hechas mirando avispas. No exploran. Viven dentro; por turnos, unas pocas (NEST_BABIES_OUT) se
 // cuelan por un agujero, casi siempre de los pequeños: la cabeza primero, a apretones, con babas. Reptan por la piel del nido (cross) hasta
@@ -50,23 +53,29 @@ const LEAN = 1.05;                                       // la cuesta más empin
 const DEEP = 32, PEEK = -4, REACH = 105;                 // px bajo el borde a los que ya no se ve, a los que asoma la cabeza, y lo más largo que cruza por la piel
 const SMALL = 0.85;                                      // de cada vez que pasa por un agujero, cuántas por uno pequeño
 
-/** den: dentro, sin verse. cross: por la piel del nido, saliendo de un agujero o yendo a uno. crawl: por el contorno. fly: volando. air: por los aires de un golpe */
-type Mode = 'den' | 'cross' | 'crawl' | 'fly' | 'air';
+/** den: dentro, sin verse. cross: por la piel del nido, saliendo de un agujero o yendo a uno. crawl: por el contorno. fly: volando. air: por los aires de un golpe. cling: agarrada al personaje, chupando */
+type Mode = 'den' | 'cross' | 'crawl' | 'fly' | 'air' | 'cling';
 /** Lo que hace parada */
 type Act = 'look' | 'pump' | 'shake' | 'groom' | 'chew' | 'flick' | 'warm' | 'tuck';       // (warm: antes de volar; tuck: recién posada)
 const ACTS: [Act, number, readonly [number, number]][] = [['look', 1, [0.5, 1.3]], ['pump', 1.5, [1.4, 2.8]], ['shake', 1.1, [0.8, 1.5]], ['groom', 1.2, [1.2, 2.4]], ['chew', 1.4, [1.2, 2.2]], ['flick', 0.7, [0.5, 0.9]]];
 /** Un trecho por la piel del nido: de dónde sale, hacia dónde y cuánto mide. a, b = los agujeros de cada punta; path = el contorno en el que acaba */
 interface Route { x: number; y: number; ux: number; uy: number; l: number; a: Way | null; b: Way | null; path: Spot[] | null; end: number }
 
-/** Vuelo: el centro de la vuelta (y su velocidad), a dónde va, los radios (y los que quiere), por dónde va la vuelta y a qué velocidad (y la que
- *  quiere), lo torcida que está; next = s hasta cambiar de idea; left = s de vuelo; away = apartándose del personaje; land = dónde se posa */
-interface Flight { cx: number; cy: number; vx: number; vy: number; gx: number; gy: number; rx: number; ry: number; wx: number; wy: number; turn: number; w: number; ww: number; tilt: number; next: number; left: number; away: boolean; land: { x: number; y: number } | null }
+/** Vuelo: el sitio al que va, y lo que se mece a su alrededor (wide = px a cada lado, sway = por dónde va, pace = lo deprisa); face = hacia dónde quiere mirar;
+ *  next = s hasta cambiar de idea; left = s de vuelo; away = apartándose del personaje; land = dónde se posa; mate = a quién sigue */
+interface Flight { gx: number; gy: number; wide: number; sway: number; pace: number; face: number; next: number; left: number; away: boolean; land: { x: number; y: number } | null; mate: Baby | null }
 
 /** Dónde pisa una pata, en px a lo largo del camino (como `walk`): de dónde a dónde da el paso, y cuánto lleva (1 = apoyada) */
 interface Foot { at: number; from: number; to: number; t: number }
 
 interface Piece { r: RotSprite; dx: number; dy: number }
+/** A por el personaje: le da vueltas (ring), coge impulso (wind) y se lanza (dive). q = por qué lado le ronda; dare = s hasta atreverse; to = a qué parte va (HOLDS) */
+interface Raid { phase: 'ring' | 'wind' | 'dive'; t: number; q: number; dare: number; to: number }
+/** Agarrada: a qué parte, por qué lado, a qué altura, y lo que le queda de agarre (0..1) */
+interface Hold { to: number; side: number; dy: number; grip: number; drip: number }
+
 interface Baby {
+  raid: Raid; hold: Hold | null; full: number; red: number; sore: number; hx: number; hy: number;         // full = la sangre que lleva (0..1), y la que se le nota ya; sore = s que le dura el enfado propio; hx, hy = su píxel respecto a la cadera del personaje
   life: number; wound: Wound;
   nest: Nest; view: Container; touch: Toucher; mode: Mode; t: number;                       // t = s en este modo
   left: number; stuck: number;                           // s que le quedan fuera, y las veces seguidas que no ha podido seguir
@@ -80,8 +89,9 @@ interface Baby {
   ex: number; ey: number;                                // lo que le falta para estar en su sitio, recién caída
   ox: number; oy: number;                                // el píxel en el que se dibuja
   nod: number; belly: number; bv: number; feet: Foot[]; trio: number; gm: number; dip: number; dv: number; tilt: number; tv: number; peer: number; pump: number; open: number; paw: number;       // cabeza, abdomen, pies (y a qué trípode le toca, y hacia dónde miraba), lo que bota y cabecea el cuerpo sobre las patas, hacia dónde mira, bombeo, alas y patas en la cara
+  hang: Hang; bend: number[]; limb: number[]; loose: number;   // cómo cuelga volando; lo que eso tuerce los anillos y las patas (al posarse se le va: loose, 1..0)
   up: number; cock: number;                              // lo que se separa de la roca en un rincón, y lo que levanta el abdomen para no meterlo en ella
-  body: Piece; rings: Piece[]; wing: Piece; blur: Piece[]; head: Piece; legs: Piece[];
+  body: Piece; rings: Piece[]; wing: Piece; wing2: Piece[]; blur: Piece[]; head: Piece; legs: Piece[];
 }
 
 const wrap = (a: number) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2;
@@ -97,6 +107,10 @@ export class Brood {
   lips: number[][] = [];
   /** Los muertos (los lleva Beetles) */
   morgue!: Morgue;
+  /** El humor de los nidos, y el cuerpo al que se agarran (los pone Beetles). Las agarradas se pintan aparte, delante de él */
+  temper!: Temper;
+  host: Host | null = null;
+  readonly clings = new Container();
   /** Cuántas has matado ya de cada nido */
   private dead = new Map<number, number>();
   private loose: Baby['strands'] = [];
@@ -221,6 +235,7 @@ export class Brood {
     for (const s of b.strands) s.on = false;
     b.view.visible = false; b.route = b.flight = null; b.wings = 0; b.left = rnd(2, 14); b.vx = b.vy = b.speed = b.goal = 0; b.flee = 0; b.back = false;
     b.touch.vx = b.touch.vy = 0; b.touch.y = b.touch.parts[0].y = -1e7;
+    b.full = b.hang.load = b.sore = 0; this.stain(b);
   }
 
   /** ¿Está alguna pasando por ese agujero? */
@@ -250,25 +265,25 @@ export class Brood {
       s.tint = tint;
       return { r: new RotSprite(s, `baby:${name}`, this.tex[p.tex], p.px / p.w, p.py / p.h).bleeds(BEETLE_BLOOD), dx: 1e6, dy: 1e6 };
     };
-    const legs = LEGS.map((l) => piece(l.part, l.far ? FAR_TINT : 0xffffff)), body = piece('body'), rings = RING_TINT.map((t) => piece('gaster', t)), wing = piece('wing'), blur = [0, 1, 2].map(() => piece('wing')), head = piece('head');
+    const legs = LEGS.map((l) => piece(l.part, l.far ? FAR_TINT : 0xffffff)), body = piece('body'), rings = RING_TINT.map((t) => piece('gaster', t)), wing = piece('wing'), blur = [0, 1, 2].map(() => piece('wing')), wing2 = [0, 1, 2].map(() => piece('wing', FAR_TINT)), head = piece('head');
     // De atrás adelante: las patas del otro lado, el abdomen, las de este, el tórax, las alas por encima de todo el lomo, y la cabeza
     LEGS.forEach((l, i) => { if (l.far) view.addChild(legs[i].r.sprite); });
-    view.addChild(rings[2].r.sprite, rings[1].r.sprite, rings[0].r.sprite);
+    view.addChild(...wing2.map((w) => w.r.sprite), rings[2].r.sprite, rings[1].r.sprite, rings[0].r.sprite);
     LEGS.forEach((l, i) => { if (!l.far) view.addChild(legs[i].r.sprite); });
     view.addChild(body.r.sprite, ...blur.map((w) => w.r.sprite), wing.r.sprite, head.r.sprite);
     const b: Baby = {
-      life: BABY_LIFE, wound: new Wound(),
+      life: BABY_LIFE, wound: new Wound(), raid: { phase: 'ring', t: 0, q: 0, dare: rnd(0.8, 2.5), to: 0 }, hold: null, full: 0, red: 0, sore: 0, hx: 1e6, hy: 1e6,
       nest, view, touch: { x: 0, y: 0, vx: 0, vy: 0, parts: [{ x: 0, y: 0, r: RADIUS }] }, mode: 'den', t: 0, left: 0, stuck: 0, route: null, s: 0, wait: 0, back: false, mask: null, way: null, strands: [],
       act: 'look', actT: 0, flight: null, warm: 0, bout: rnd(2, 5), wx: 0, wy: 0, still: 0, tip: 0, wings: 0, beat: rnd(0, 6), path: [], off: 0, m: Math.random() < 0.5 ? 1 : -1,
       speed: 0, goal: 0, think: rnd(0, 2), flee: 0, shy: 0, walk: rnd(0, 20), time: rnd(0, 100), seed: rnd(0, 6.283),
-      x: 0, y: 0, vx: 0, vy: 0, a: 0, spin: 0, fly: 0, ex: 0, ey: 0, ox: 1e6, oy: 1e6, nod: 0, belly: 0, bv: 0, feet: LEGS.map((l) => ({ at: l.home, from: l.home, to: l.home, t: 1 })), trio: 0, gm: 0, dip: 0, dv: 0, tilt: 0, tv: 0, peer: 0, pump: 0, open: 0, paw: 0, up: 0, cock: 0, body, rings, wing, blur, head, legs,
+      x: 0, y: 0, vx: 0, vy: 0, a: 0, spin: 0, fly: 0, ex: 0, ey: 0, ox: 1e6, oy: 1e6, nod: 0, belly: 0, bv: 0, feet: LEGS.map((l) => ({ at: l.home, from: l.home, to: l.home, t: 1 })), trio: 0, gm: 0, dip: 0, dv: 0, tilt: 0, tv: 0, peer: 0, pump: 0, open: 0, paw: 0, hang: new Hang(LEGS.map((l) => Math.atan2(l.foot[1], l.foot[0]))), bend: [0, 0, 0], limb: LEGS.map(() => 0), loose: 0, up: 0, cock: 0, body, rings, wing, wing2, blur, head, legs,
     };
     view.visible = false;
     this.container.addChild(view, this.slime.view); this.list.push(b); this.touchers.push(b.touch);          // (la baba, por encima)
     return b;
   }
 
-  private pieces(b: Baby) { return [b.body, ...b.rings, b.wing, ...b.blur, b.head, ...b.legs].map((p) => p.r); }
+  private pieces(b: Baby) { return [b.body, ...b.rings, b.wing, ...b.wing2, ...b.blur, b.head, ...b.legs].map((p) => p.r); }
   private remove(b: Baby) {
     this.cover(b, null);
     for (const r of this.pieces(b)) r.dispose();
@@ -286,18 +301,24 @@ export class Brood {
     this.lips = [];
     for (const b of [...this.list]) {
       if (!here.has(b.nest)) { this.remove(b); continue; }
-      if (Math.abs(b.nest.x - cx) >= viewW * 0.5 + 400) continue;             // (lejos de la vista se quedan como están)
-      b.time += dt; b.t += dt; b.still += dt;
+      // Lejos de la vista se quedan como están. La que se ha alejado del nido (persiguiéndote) sigue mientras se la vea, y si no, a casa sin más
+      if (Math.abs(b.nest.x - cx) >= viewW * 0.5 + 400 && b.mode !== 'cling') {
+        if (b.mode === 'den' || Math.abs(b.x - cx) > viewW * 0.5 + 60) { if (b.mode !== 'den' && Math.abs(b.x - b.nest.x) > (b.nest.im.x1 - b.nest.im.x0) / 2 + 120) this.hide(b); continue; }
+      }
+      b.time += dt; b.t += dt; b.still += dt; b.sore -= dt;
+      const rage = this.angry(b, p);
+      if (rage && b.mode !== 'den') b.left = Math.max(b.left, 4);
       if (Math.hypot(b.x - b.wx, b.y - b.wy) > 16) { b.wx = b.x; b.wy = b.y; b.still = 0; }
       if (b.mode === 'den') {
-        if ((b.left -= dt) > 0) continue;
+        if ((b.left -= dt * (rage ? 10 : 1)) > 0) continue;
         const out = this.outside(b.nest);
-        if (out >= NEST_BABIES_OUT || out + adults(b.nest) >= NEST_OUT) { b.left = rnd(1, 4); continue; }
-        this.leave(b, p, busy);
+        if (rage ? out >= NEST_TEMPER.swarm : out >= NEST_BABIES_OUT || out + adults(b.nest) >= NEST_OUT) { b.left = rnd(1, 4); continue; }
+        this.leave(b, p, busy, rage);
         if ((b.mode as Mode) === 'den') continue;
       } else if (b.mode === 'air') this.fall(b, dt);
       else if (b.mode === 'cross') this.cross(b, dt, p);
-      else if (b.mode === 'fly') this.fly(b, dt, p);
+      else if (b.mode === 'cling') this.suck(b, dt);
+      else if (b.mode === 'fly') { if (rage) this.hunt(b, dt, p); else this.fly(b, dt, p); }
       else {
         if ((b.left -= dt) > 0) this.crawl(b, dt, p);
         // Ya es hora (o no tiene por dónde seguir): si hay un agujero a mano, a casa; si no, vuela a donde lo haya
@@ -337,16 +358,16 @@ export class Brood {
   }
 
   /** Los agujeros por los que puede pasar ahora, en el orden en que los prueba */
-  private doors(n: Nest, p: BodyState, busy: (h: NestHole) => boolean) {
-    const free = (l: NestHole[]) => l.filter((h) => !busy(h) && !this.uses(h) && Math.hypot(h.x - p.x, h.y - p.y + 35) > NEST_SHY).sort(() => Math.random() - 0.5);
+  private doors(n: Nest, p: BodyState, busy: (h: NestHole) => boolean, rage = false) {
+    const free = (l: NestHole[]) => l.filter((h) => !busy(h) && !this.uses(h) && (rage || Math.hypot(h.x - p.x, h.y - p.y + 35) > NEST_SHY)).sort(() => Math.random() - 0.5);
     const small = free(n.im.small), big = free(n.im.holes);
     return Math.random() < SMALL ? [...small, ...big] : [...big, ...small];
   }
 
   /** Sale por un agujero, hacia otro o hacia el contorno */
-  private leave(b: Baby, p: BodyState, busy: (h: NestHole) => boolean) {
+  private leave(b: Baby, p: BodyState, busy: (h: NestHole) => boolean, rage = false) {
     b.left = rnd(0.3, 0.8);
-    const all = this.doors(b.nest, p, busy);
+    const all = this.doors(b.nest, p, busy, rage);
     for (const h of all.slice(0, 3)) {
       let r: Route | null = null;
       if (Math.random() < 0.2) for (const o of all) if (o !== h && (r = this.track(b.nest, h.x, h.y, o.x, o.y, h, o))) break;
@@ -358,7 +379,7 @@ export class Brood {
         if ((r = this.track(b.nest, h.x, h.y, at.x, at.y, h, null))) { r.path = at.path; r.end = at.a; }
       }
       if (!r) continue;
-      b.m = Math.sign(r.ux) || 1; b.a = Math.atan2(r.uy * b.m, Math.abs(r.ux)); b.s = -DEEP; b.wait = rnd(0.5, 1.4);
+      b.m = Math.sign(r.ux) || 1; b.a = Math.atan2(r.uy * b.m, Math.abs(r.ux)); b.s = -DEEP; b.wait = rage ? rnd(0, 0.25) : rnd(0.5, 1.4);
       b.belly = b.bv = b.cock = b.up = b.nod = b.pump = b.open = b.paw = b.speed = 0;
       this.set(b, r); b.x = r.x - r.ux * DEEP; b.y = r.y - r.uy * DEEP; b.view.visible = true; this.cover(b, r.a);
       return;
@@ -392,7 +413,9 @@ export class Brood {
     const R = b.route!, x = b.x, y = b.y, near = Math.hypot(b.x - p.x, b.y - p.y + 35) < NEST_SHY * 0.8;
     const ka = R.a ? b.s : 99, kb = R.b ? R.l - b.s : 99, k = Math.min(ka, kb), door = ka < kb ? R.a : R.b;      // lo que está fuera del agujero de cada punta
     b.think -= dt; b.actT += dt; b.flee -= dt;
-    if (near) { if (R.a && b.s < 12) b.back = true; b.flee = 0.6; }
+    const rage = this.angry(b, p);
+    if (rage) b.flee = 0.3;
+    else if (near) { if (R.a && b.s < 12) b.back = true; b.flee = 0.6; }
     let v: number;
     if (b.back) v = -80;
     else if (R.a && b.s >= PEEK && b.wait > 0) { v = 0; b.wait -= dt; b.act = 'look'; }                     // la cabeza fuera: se queda mirando
@@ -459,6 +482,7 @@ export class Brood {
 
   private crawl(b: Baby, dt: number, p: BodyState) {
     b.think -= dt; b.flee -= dt; b.shy -= dt; b.actT += dt;
+    if (this.angry(b, p) && b.warm <= 0 && b.t > 0.15) { b.act = 'warm'; b.actT = 0; b.warm = rnd(0.25, 0.6); }
     if (b.warm > 0) { b.goal = 0; b.act = 'warm'; b.think = 1; if ((b.warm -= dt) <= 0) { this.takeoff(b); return; } }
     const mid = this.spot(b, 0), way = Math.sign(-mid.ny * b.m) || b.m;     // hacia qué lado de la pantalla va
     const dx = b.x - p.x, near = Math.hypot(Math.max(0, Math.abs(dx) - 7), Math.max(0, Math.abs(b.y - (p.y - 35)) - 35));
@@ -483,6 +507,8 @@ export class Brood {
     else if (b.think <= 0) {
       if (b.goal === 0) {
         if (b.t > b.bout || b.stuck >= 2 || b.still > 3.5) { this.pause(b); b.act = 'warm'; b.warm = b.t > b.bout ? rnd(0.9, 1.6) : 0.5; return; }
+        // Molestas: se plantan de cara a él y sacuden el abdomen
+        if (this.temper.warns(b.nest)) { if (way * dx > 0 && b.shy <= 0) this.flip(b); this.pause(b); b.act = Math.random() < 0.75 ? 'shake' : 'flick'; b.think = rnd(0.5, 1); return; }
         if (Math.random() < 0.1) this.flip(b);
       }
       this.dart(b);
@@ -526,22 +552,33 @@ export class Brood {
   private takeoff(b: Baby) {
     const o = this.wayOut(b.x, b.y), l = Math.hypot(o.x - b.x, o.y - b.y) || 1, open = this.free(b.x + Math.sin(b.a) * 12, b.y - Math.cos(b.a) * 12, b.x + Math.sin(b.a) * 22, b.y - Math.cos(b.a) * 22 - 14);
     const nx = open ? Math.sin(b.a) : (o.x - b.x) / l, ny = open ? -Math.cos(b.a) : (o.y - b.y) / l;
-    b.flight = { cx: b.x + nx * 12, cy: b.y + ny * 12 - 5, vx: 0, vy: 0, gx: b.x + nx * 20, gy: b.y + ny * 20 - 16, rx: 0, ry: 0, wx: 7, wy: 4, turn: rnd(0, 6.28), w: 0, ww: (Math.random() < 0.5 ? -1 : 1) * rnd(2.6, 3.4), tilt: rnd(-0.4, 0.4), next: rnd(0.7, 1.2), left: rnd(BABY_FLY[0], BABY_FLY[1]), away: false, land: null };
+    b.flight = { gx: b.x + nx * 20, gy: b.y + ny * 20 - 18, wide: 5, sway: rnd(0, 6.28), pace: 3.5, face: b.m, next: rnd(0.7, 1.2), left: rnd(BABY_FLY[0], BABY_FLY[1]), away: false, land: null, mate: null };
     b.vx = nx * 18; b.vy = ny * 18 - 14; b.speed = b.goal = 0; b.flee = 0; b.warm = b.still = 0; b.up = b.ex = b.ey = 0; b.stuck = 0; b.a = wrap(b.a);
+    this.lift(b);
     this.go(b, 'fly');
   }
 
-  /** Como los padres: pesa, acelera poco y cuelga. Va persiguiendo sin llegar del todo a un punto que da vueltas pequeñas; sube a duras penas y baja de golpe */
+  /** De como esté a colgar de las alas, sin saltos: empieza en la postura que lleva */
+  private lift(b: Baby) {
+    const P = b.a * b.m, r = this.curve(b);
+    b.hang.start(P, r.map((a, i) => P + a + b.bend[i] * b.loose), b.legs.map((l) => { const a = (l.r.sprite.rotation * b.m); return P + clamp(wrap(a - P), -1, 1.3); }), P + b.nod);
+    b.loose = 1;
+  }
+
+  /** Lo que giran los anillos respecto al cuerpo, andando */
+  private curve(b: Baby) { const a = b.belly * 1.5 + b.cock; return [b.belly * 0.6 + b.cock, a, a + b.belly * 0.6 - 0.12 * b.tip]; }
+
+  /** A su aire: se queda meciéndose en un sitio, de cara a lo que mira, y de pronto se va a otro. Casi siempre cerca; a veces, detrás de otra */
   private fly(b: Baby, dt: number, p: BodyState) {
     const F = b.flight!, { x0, x1 } = b.nest.im, hx = p.x, hy = p.y - 40, shy = (x: number, y: number) => Math.hypot(x - hx, y - hy) < BABY_AWAY;
     F.next -= dt; F.left -= dt; b.left -= dt; b.actT += dt;
-    // A su bola: si el personaje se le echa encima, se aparta
-    if (shy(b.x, b.y) && !F.away) { F.away = true; F.land = null; F.next = 0; } else if (!shy(b.x, b.y)) F.away = false;
-    let top = BABY_AIR, over = false;
+    // Si el personaje se le echa encima, se aparta
+    if (shy(b.x, b.y) && !F.away) { F.away = true; F.land = F.mate = null; F.next = 0; } else if (!shy(b.x, b.y)) F.away = false;
+    let over = false;
     if (F.land) {
       // Se pone encima, y baja casi a plomo
       over = Math.abs(b.x - F.land.x) < 8;
-      F.gx = F.land.x; F.gy = F.land.y - (over ? 0 : 20); F.wx = 2; F.wy = 1;
+      F.gx = F.land.x; F.gy = F.land.y - (over ? -2 : 20); F.wide = 0;
       if (Math.hypot(b.x - F.land.x, b.y - F.land.y) < 5) {
         const x = b.x, y = b.y, v = b.vy, at = this.stand(b, F.land.x);
         if (at) {
@@ -552,52 +589,146 @@ export class Brood {
         }
         F.land = null;
       } else if (F.next < -5 || b.still > 3) { F.land = null; F.next = 0; b.still = 0; }
-    } else if (F.next <= 0) {
-      F.next = rnd(2, 4.5); F.wx = rnd(9, 17); F.wy = rnd(4, 8); F.ww = Math.sign(F.ww) * rnd(2.6, 3.8) * (Math.random() < 0.25 ? -1 : 1); F.tilt = rnd(-0.6, 0.6);
-      const tired = F.left <= 0 || b.left <= 0;
-      let found = false;
-      for (let i = 0; i < 6; i++) {
-        const x = tired ? clamp(F.cx + rnd(-70, 70), x0, x1) : clamp(F.cx + rnd(-80, 80), x0 - BABY_ROAM, x1 + BABY_ROAM), q = this.above(b.nest, x), g = q?.y ?? this.ground(x, F.cy);
-        if (g === null) continue;
-        if (tired) {
-          // Se posa donde tenga un agujero a mano (y si no lo encuentra en un buen rato, donde pueda)
-          const at = this.stand(b, x);
-          if (at && !shy(at.x, at.y) && this.free(F.cx, F.cy, at.x, at.y - 20) && (b.left > 0 || F.left < -14 || [...b.nest.im.small, ...b.nest.im.holes].some((h) => this.track(b.nest, at.x, at.y, h.x, h.y, null, h)))) { F.land = { x: at.x, y: at.y }; F.next = 0; break; }
-        } else { const y = g - rnd(22, 62); if (!shy(x, y) && !(F.away && Math.sign(x - b.x) !== Math.sign(b.x - hx)) && this.free(F.cx, F.cy, x, y)) { F.gx = x; F.gy = y; found = true; break; } }
+    } else if (F.next <= 0) this.whim(b, F, shy, x0, x1, hx);
+    const M = F.mate;
+    if (M) { if (M.mode !== 'fly' || shy(M.x, M.y)) { F.mate = null; F.next = 0; } else { F.gx = M.x - M.m * 24; F.gy = M.y + 6; } }
+    const off = F.gx - b.x, near = clamp(1.4 - Math.hypot(off, F.gy - b.y) / 30, 0, 1);
+    F.sway += F.pace * (1 + 0.4 * Math.sin(b.time * 1.1 + b.seed)) * dt;
+    const s = Math.sin(F.sway), wide = F.wide * near;
+    if (!b.hang.turns) { if (Math.abs(off) > 24) F.face = Math.sign(off); else if (this.temper.warns(b.nest)) F.face = Math.sign(hx - b.x) || 1; }
+    this.glide(b, dt, F.gx + wide * s, F.gy + wide * 0.45 * (1 - s * s), over ? 40 : BABY_AIR, BABY_LIFT, F.face, F.land ? clamp(1 - (F.land.y - b.y - 4) / 16, 0, 1) * (over ? 1 : 0) : 0);
+  }
+
+  /** Qué se le ocurre ahora, volando */
+  private whim(b: Baby, F: Flight, shy: (x: number, y: number) => boolean, x0: number, x1: number, hx: number) {
+    const tired = F.left <= 0 || b.left <= 0;
+    F.mate = null; F.wide = rnd(3, 11); F.pace = rnd(3, 4.8);
+    if (!tired && !F.away && Math.random() < 0.18) { const o = this.list.filter((q) => q !== b && q.mode === 'fly' && !q.flight!.mate && Math.hypot(q.x - b.x, q.y - b.y) < 130); if (o.length) { F.mate = o[0]; F.wide = 5; F.next = rnd(1.5, 3); return; } }
+    // Lejos del nido (viene de perseguir): a casa
+    const out = b.x < x0 - BABY_ROAM - 10 ? 1 : b.x > x1 + BABY_ROAM + 10 ? -1 : 0;
+    if (out) for (const up of [0, -30, -60]) { const x = b.x + out * 80, g = this.ground(x, b.y - 60 + up), y = Math.min(b.y + up, (g ?? b.y + 90) - 36); if (this.free(b.x, b.y, x, y)) { F.gx = x; F.gy = y; F.next = 1; return; } }
+    const far = F.away || Math.random() < 0.38 ? 85 : 30;
+    for (let i = 0; i < 6; i++) {
+      const d = rnd(far * 0.45, far) * (Math.random() < 0.5 ? -1 : 1), x = tired ? clamp(b.x + rnd(-70, 70), x0, x1) : clamp(b.x + d, x0 - BABY_ROAM, x1 + BABY_ROAM), q = this.above(b.nest, x), g = q?.y ?? this.ground(x, b.y);
+      if (g === null) continue;
+      if (tired) {
+        // Se posa donde tenga un agujero a mano (y si no lo encuentra en un buen rato, donde pueda)
+        const at = this.stand(b, x);
+        if (at && !shy(at.x, at.y) && this.free(b.x, b.y, at.x, at.y - 20) && (b.left > 0 || F.left < -14 || [...b.nest.im.small, ...b.nest.im.holes].some((h) => this.track(b.nest, at.x, at.y, h.x, h.y, null, h)))) { F.land = { x: at.x, y: at.y }; F.next = 0; return; }
+        continue;
       }
-      // Metida en un rincón: sale por donde más hueco haya
-      if (!F.land && !found && (b.still > 1.5 || !tired)) { const o = this.wayOut(b.x, b.y); F.gx = o.x; F.gy = o.y; F.next = 1; }
+      const y = clamp(far > 50 ? g - rnd(22, 62) : b.y + rnd(-20, 20), g - 66, g - 20);
+      if (!shy(x, y) && !(F.away && Math.sign(x - b.x) !== Math.sign(b.x - hx)) && this.free(b.x, b.y, x, y)) { F.gx = x; F.gy = y; F.next = Math.abs(d) / BABY_AIR + (far > 50 ? rnd(0.8, 2) : rnd(0.5, 1.5)); return; }
     }
-    // El centro de la vuelta, a la deriva hacia donde va
-    const gx = F.gx, gy = F.gy, d = Math.hypot(gx - F.cx, gy - F.cy) || 1, drift = Math.min(over ? 34 : BABY_AIR * 0.7, d * 1.8);
-    F.vx += ((gx - F.cx) / d * drift - F.vx) * ease(dt, 0.4); F.vy += ((gy - F.cy) / d * drift - F.vy) * ease(dt, 0.4);
-    F.cx += F.vx * dt; F.cy += F.vy * dt;
-    F.rx += (F.wx - F.rx) * ease(dt, 0.6); F.ry += (F.wy - F.ry) * ease(dt, 0.6); F.w += (F.ww - F.w) * ease(dt, 0.5); F.turn += F.w * (1 + 0.3 * Math.sin(b.time * 1.3 + b.seed)) * dt;
-    const c = Math.cos(F.tilt), s = Math.sin(F.tilt), ox = Math.cos(F.turn) * F.rx, oy = Math.sin(F.turn) * F.ry, tx = F.cx + ox * c - oy * s, ty = F.cy + ox * s + oy * c;
-    // Y el cuerpo detrás. Hacia arriba le cuesta más que hacia abajo
-    let wx = F.vx + (tx - b.x) * 5, wy = F.vy + (ty - b.y) * 5;
-    const l = Math.hypot(wx, wy), A = BABY_LIFT;
-    if (l > top) { wx *= top / l; wy *= top / l; }
-    const ax = clamp((wx - b.vx) * 5, -A, A), ay = clamp((wy - b.vy) * 5, -A * 0.75, A);
-    b.vx += ax * dt; b.vy += ay * dt;
+    F.next = rnd(0.5, 1);
+    // Metida en un rincón: sale por donde más hueco haya
+    if (b.still > 1.5 || !tired) { const o = this.wayOut(b.x, b.y); F.gx = o.x; F.gy = o.y; }
+  }
+
+  // ── A por el personaje ──
+  /** ¿Va a por él? Si el nido está furioso y lo tiene cerca, o si le ha pegado a ella. Harta de sangre, no */
+  private angry(b: Baby, p: BodyState) { return !!this.host && b.full < 1 && (this.temper.rages(b.nest) && this.temper.reach(b.nest, p.x, p.y) || b.sore > 0); }
+
+  /** Le da vueltas de cara a él, coge impulso y se lanza a engancharse. De pocas en pocas: las demás esperan su turno */
+  private hunt(b: Baby, dt: number, p: BodyState) {
+    const F = b.flight!, R = b.raid, H = this.host!, cx = p.x, cy = p.y - 36, d = Math.hypot(cx - b.x, cy - b.y), A = BABY_HUNT;
+    F.land = F.mate = null; F.next = 0; F.left = Math.max(F.left, 2); R.t += dt;
+    F.sway += 4.2 * (1 + 0.4 * Math.sin(b.time * 1.1 + b.seed)) * dt;
+    const face = Math.abs(cx - b.x) > 6 && !b.hang.turns ? Math.sign(cx - b.x) : b.m;
+    if (R.phase === 'ring') {
+      const at = clamp(Math.atan2(b.y - cy, b.x - cx), -Math.PI, Math.PI);
+      if (d > A.ring * 2.2) R.q = at > 0 ? (at > Math.PI / 2 ? -2.9 : -0.25) : at;                       // (llegando, por el lado por el que viene)
+      R.q = clamp(R.q + 1.1 * Math.sin(b.time * 0.6 + b.seed * 3) * dt, -2.95, -0.2);
+      const r = A.ring * (1 + 0.18 * Math.sin(b.time * 0.9 + b.seed));
+      this.glide(b, dt, cx + Math.cos(R.q) * r * 1.2 + 9 * Math.sin(F.sway), cy + Math.sin(R.q) * r * 0.85 + 4 * Math.cos(F.sway * 2), A.air, A.lift, face, 0, 1.2);
+      const busy = this.list.filter((o) => o.mode === 'fly' && o.raid.phase !== 'ring').length, on = this.list.filter((o) => o.hold).length;
+      if (d < A.ring * 1.9 && (R.dare -= dt) <= 0) { if (busy < LEECH.dive && on + busy < LEECH.many && !H.down) { R.phase = 'wind'; R.t = 0; R.to = Math.floor(rnd(0, HOLDS.length)); } else R.dare = rnd(0.3, 0.9); }
+    } else if (R.phase === 'wind') {
+      this.glide(b, dt, b.x - Math.sign(cx - b.x) * 16, b.y - 9, A.air, A.lift, face, 0, 1.4);
+      if (R.t > 0.36) { R.phase = 'dive'; R.t = 0; }
+    } else {
+      const h = HOLDS[R.to], q = H.part(h.i);
+      this.glide(b, dt, q.x, q.y, A.dive, A.pull, face, 0, 2);
+      if (!H.down && Math.hypot(b.x + b.m * 7 - q.x, b.y - 2 - q.y) < h.r + 7) { this.grip(b, q); return; }
+      if (R.t > 0.95) { R.phase = 'ring'; R.dare = rnd(0.8, 2); R.q = b.x < cx ? -2.6 : -0.5; }
+    }
+  }
+
+  /** Se le engancha */
+  private grip(b: Baby, q: { x: number; y: number }) {
+    const h = HOLDS[b.raid.to], side = Math.sign(b.x - q.x) || 1;
+    b.hold = { to: b.raid.to, side, dy: clamp(b.y - q.y, -4, 5), grip: 1, drip: 0.4 };
+    b.flight = null; b.m = -side; this.go(b, 'cling');
+    b.hx = b.hy = 1e6;
+    this.clings.addChild(b.view);
+    this.host!.bite(h.i, q.x + side * h.r, b.y, -side, 0.28, 14);
+  }
+
+  /** Ya no está agarrada */
+  private letGo(b: Baby) { if (!b.hold) return; b.hold = null; b.raid.phase = 'ring'; b.raid.dare = rnd(1.4, 3); b.ox = b.oy = 1e6; this.container.addChildAt(b.view, 0); }
+
+  /** Agarrada: va con él, chupa y se hincha. A sacudidas, contra la roca o si lo tiran, sale volando; llena, se suelta y se va */
+  private suck(b: Baby, dt: number) {
+    const C = b.hold!, H = this.host!, h = HOLDS[C.to], q = H.part(h.i), was = { vx: b.vx, vy: b.vy }, L = LEECH.baby;
+    C.grip = Math.min(1, C.grip + 0.12 * dt) - H.jolt * L.feel - (this.solid(b.x + C.side * 5, b.y) ? 1.2 * dt : 0);
+    if (C.grip <= 0) {
+      b.vx = C.side * rnd(110, 170) + H.vx * 0.5; b.vy = -rnd(70, 120); b.spin = C.side * rnd(3, 6); b.fly = 0; b.speed = b.goal = 0;
+      this.letGo(b); this.go(b, 'air');
+      return;
+    }
+    if (H.jolt > 0) b.hang.bump(-H.jolt * 9);
+    const k = ease(dt, 0.028), x = b.x, y = b.y;
+    b.x += (q.x + C.side * (h.r + 5) - b.x) * k; b.y += (q.y + C.dy + 2 - b.y) * k;
+    b.vx = (b.x - x) / dt; b.vy = (b.y - y) / dt;
+    const beat = 0.5 - 0.5 * Math.cos(b.t * 7), dig = smooth01(b.t / 0.35);
+    b.hang.cling(dt, b, -0.62 - 0.1 * beat, (b.vx - was.vx) / dt, (b.vy - was.vy) / dt, dig * (0.75 + 0.25 * beat), 1 + 2 * b.full);
+    this.hung(b, dt);
+    b.full = Math.min(1, b.full + dt / L.fill); b.hang.load = b.full; this.stain(b);
+    H.bear(L.drag, L.sip, dt);
+    if ((C.drip -= dt) <= 0) { C.drip = rnd(0.5, 1.3); H.onDrip?.(q.x + C.side * h.r, q.y + C.dy); }
+    if (b.full >= 1) {
+      b.vx = C.side * 35; b.vy = 10;
+      this.letGo(b); this.sated(b);
+    }
+  }
+
+  /** Llena: se va a casa, a duras penas */
+  private sated(b: Baby) {
+    b.flight = { gx: b.x - b.m * 50, gy: b.y - 25, wide: 4, sway: 0, pace: 3, face: -b.m, next: 1.2, left: 0, away: true, land: null, mate: null };
+    b.left = 0; b.sore = 0; b.hang.start(b.hang.body.a, b.hang.tail.map((t) => t.a), b.hang.legs.map((l) => l.a), b.hang.head.a);
+    this.go(b, 'fly');
+  }
+
+  /** La sangre que lleva se le ve a través del abdomen */
+  private stain(b: Baby) {
+    if (Math.abs(b.full - b.red) < 0.04 && b.full !== 0 && b.full !== 1 || b.full === b.red) return;
+    b.red = b.full;
+    b.rings.forEach((r, i) => { const t = RING_TINT[i], k = b.full, c = (s: number, to: number) => Math.round((t >> s & 255) * (1 - k) + to * k) << s; dye(r.r, c(16, [255, 240, 225][i]) | c(8, [92, 70, 60][i]) | c(0, [80, 62, 55][i])); });
+  }
+
+  /** Un instante de vuelo (brood/hang.ts), sin meterse en la roca */
+  private glide(b: Baby, dt: number, tx: number, ty: number, top: number, pull: number, face: number, level: number, eager = 1) {
+    const H = b.hang, F = b.flight;
+    H.step(dt, b, tx, ty, top, pull, face, level, eager);
     b.x += b.vx * dt; b.y += b.vy * dt;
     for (let i = 0; i < 4; i++) {
       let nx = 0, ny = 0;
       for (let q = 0; q < 12; q++) { const C = Math.cos(q * 0.5236), S = Math.sin(q * 0.5236); if (this.solid(b.x + C * 8, b.y + S * 8)) { nx -= C; ny -= S; } }
       const l = Math.hypot(nx, ny);
-      if (l < 0.01 || F.land && Math.hypot(b.x - F.land.x, b.y - F.land.y) < 12) break;
-      nx /= l; ny /= l; b.x += nx; b.y += ny; F.cx += nx * 1.5; F.cy += ny * 1.5;
-      const v = b.vx * nx + b.vy * ny; if (v < 0) { b.vx -= v * nx; b.vy -= v * ny; }
+      if (l < 0.01 || F?.land && Math.hypot(b.x - F.land.x, b.y - F.land.y) < 12) break;
+      nx /= l; ny /= l; b.x += nx; b.y += ny;
+      const v = b.vx * nx + b.vy * ny; if (v < 0) { b.vx -= 1.3 * v * nx; b.vy -= 1.3 * v * ny; if (v < -14) H.bump(v * 0.05); }
     }
-    // Mira hacia donde va
-    const look = gx - F.cx;
-    b.shy -= dt;
-    if (Math.abs(look) > 24 && Math.sign(look) !== b.m && b.shy <= 0) { b.m = -b.m; b.shy = 1.2; }
-    // Cuelga de las alas: morro arriba parada, más tumbada cuanto más corre
-    const fwd = clamp(b.vx * b.m / BABY_AIR, -0.5, 1), goal = over && b.t > 1 ? -0.12 * b.m : (-0.55 + 0.3 * fwd + 0.05 * Math.sin(b.time * 2.3 + b.seed)) * b.m;
-    b.a += wrap(goal - b.a) * ease(dt, 0.16);
+    this.hung(b, dt);
+  }
+
+  /** Pasa al dibujo cómo cuelga */
+  private hung(b: Baby, dt: number) {
+    const H = b.hang, P = H.body.a, c = this.curve(b);
+    b.a = P * b.m; b.nod = H.head.a - P; b.loose = 1;
+    b.bend = H.tail.map((t, i) => t.a - P - c[i]); b.limb = H.legs.map((l) => l.a - P);
     b.cock += (0 - b.cock) * ease(dt, 0.1);
-    this.soft(b, dt, ax * b.m * 0.6);
+    this.soft(b, dt, 0);
   }
 
   /** El punto más lejano al que se llega en línea recta, mejor hacia arriba */
@@ -635,24 +766,24 @@ export class Brood {
 
   /** Lo blando: el abdomen llega tarde, se arrastra meneándose y, parada, hace lo que toque */
   private soft(b: Baby, dt: number, push: number) {
-    const w = b.time, flies = b.mode === 'fly', idle = b.goal === 0 && b.speed < 6 && b.mode !== 'air' && !flies, t = b.actT, act = idle ? b.act : null, on = smooth01(t / 0.25) * smooth01(b.think / 0.3), fast = b.mode === 'air';
+    const w = b.time, flies = b.mode === 'fly', idle = b.goal === 0 && b.speed < 6 && b.mode !== 'air' && !flies && !b.hold, t = b.actT, act = idle ? b.act : null, on = smooth01(t / 0.25) * smooth01(b.think / 0.3), fast = b.mode === 'air';
     // Sacudida de avispa: tres ráfagas cortas del abdomen contra el nido
     const burst = act === 'shake' ? on * Math.max(0, Math.sin(t * 6)) * Math.sin(t * 44) : 0, heave = act === 'tuck' ? on * Math.max(0, Math.sin(t * 7.5)) : 0;
     const wag = 0.14 * clamp(b.speed / 15, 0, 1) * Math.sin(b.walk / STRIDE * Math.PI * 0.8) + 0.05 * Math.sin(w * 2.1 + b.seed);
-    b.bv += ((wag + burst * 0.16 + heave * 0.2 + (fast ? -0.5 : flies ? -0.34 : 0) - b.belly) * (flies ? 110 : 300) - b.bv * (flies ? 12 : 24) - clamp(push, -900, 900) * 0.008) * dt;
+    b.bv += ((wag + burst * 0.16 + heave * 0.2 + (fast ? -0.5 : 0) - b.belly) * 300 - b.bv * 24 - clamp(push, -900, 900) * 0.008) * dt;
     b.belly = clamp(b.belly + b.bv * dt, -0.6, 0.45);
     // Bombeo: los anillos se estiran y se recogen, unas cuantas veces seguidas; en un agujero, para empujar
-    const squeeze = b.mask ? 0.5 + 0.5 * Math.sin(b.t * 5.2 + b.seed + 1.2) : act === 'pump' ? on * (0.5 - 0.5 * Math.cos(t * 6)) : act === 'warm' ? 0.5 - 0.5 * Math.cos(t * (7 + 2 * Math.min(t, 1.5))) : 0.12 + 0.12 * Math.sin(w * 3 + b.seed);
+    const squeeze = b.hold ? 0.5 - 0.5 * Math.cos(b.t * 7) : b.mask ? 0.5 + 0.5 * Math.sin(b.t * 5.2 + b.seed + 1.2) : act === 'pump' ? on * (0.5 - 0.5 * Math.cos(t * 6)) : act === 'warm' ? 0.5 - 0.5 * Math.cos(t * (7 + 2 * Math.min(t, 1.5))) : 0.12 + 0.12 * Math.sin(w * 3 + b.seed);
     b.pump += (squeeze - b.pump) * ease(dt, 0.07);
     // El último anillo sale y entra, despacio y a su aire
     const poke = act === 'pump' || act === 'warm' ? 1 - squeeze : act === 'shake' ? on : flies || act === 'chew' ? 0.45 + 0.45 * Math.sin(w * 1.7 + b.seed) : 0;
     b.tip += (poke - b.tip) * ease(dt, 0.14);
     const nod = act === 'chew' ? on * (0.44 + 0.09 * Math.sin(t * 9)) : act === 'groom' ? on * (0.3 + 0.07 * Math.sin(t * 8)) : act === 'look' || b.mask ? b.peer + 0.12 * Math.sin(w * 2.6 + b.seed) : b.peer * 0.4;
-    b.nod += (nod - b.nod) * ease(dt, 0.05);
+    if (!flies && !b.hold) { b.nod += (nod - b.nod) * ease(dt, 0.05); b.loose *= Math.exp(-dt / 0.14); }
     b.paw += ((act === 'groom' ? on : 0) - b.paw) * ease(dt, 0.08);
     const open = act === 'flick' ? on * 0.06 : act === 'warm' ? 0.24 * smooth01(t / 1.2) + 0.03 * Math.sin(w * 38) : act === 'tuck' ? 0.34 * (1 - smooth01((t - 0.2) / 1.3)) + 0.05 * heave : fast ? 0.32 + 0.08 * Math.sin(w * 40) : 0;
     b.open += (open - b.open) * ease(dt, 0.05);
-    b.wings += ((flies ? 1 : act === 'flick' ? 0.6 * on : 0) - b.wings) * ease(dt, flies ? 0.1 : 0.08); b.beat += dt * 150;
+    b.wings += ((flies ? 1 : b.hold ? (Math.sin(w * 1.9 + b.seed) > 0.55 || b.t < 0.3 ? 0.8 : 0) : act === 'flick' ? 0.6 * on : 0) - b.wings) * ease(dt, flies ? 0.1 : 0.08); b.beat += dt * 150;
     if (b.mode === 'crawl' || b.mode === 'cross') this.step(b, dt); else { b.gm = 0; b.dip *= Math.exp(-dt / 0.1); b.tilt *= Math.exp(-dt / 0.1); b.dv = b.tv = 0; }
   }
 
@@ -663,11 +794,12 @@ export class Brood {
       if (!b.view.visible || Math.hypot(b.x - x, b.y - y) > 14) continue;
       const R = b.route;
       if (R && Math.min(R.a ? b.s : 99, R.b ? R.l - b.s : 99) < 8) continue;
+      b.sore = 10; this.temper.upset(b.nest, b.life - power > 0 ? NEST_TEMPER.hit : NEST_TEMPER.kill);
       if ((b.life -= power) <= 0) { if (!b.mask) { this.die(b, x, y, dx, dy, force); return 'dead'; } b.life = 0.1; }           // (a medio salir de un agujero, no)
       b.wound.open(power);
       if (R) { b.flee = 1.5; b.bv -= dx * b.m * 9; }
       else {
-        this.go(b, 'air'); b.flight = null; b.fly = 0; b.speed = b.goal = 0;
+        this.letGo(b); this.go(b, 'air'); b.flight = null; b.fly = 0; b.speed = b.goal = 0; b.raid.phase = 'ring'; b.raid.dare = rnd(1.4, 3);
         b.warm = 0; b.vx = dx * force * 0.8; b.vy = dy * force * 0.4 - 75;
         b.spin = Math.sign(dx || b.m) * rnd(2.5, 4.5); b.bv -= dx * b.m * 9;
       }
@@ -679,11 +811,12 @@ export class Brood {
   /** Muere: como sus padres, floja y encogiéndose (corpse.ts) */
   private die(b: Baby, x: number, y: number, dx: number, dy: number, force: number) {
     this.dead.set(b.nest.cell, (this.dead.get(b.nest.cell) ?? 0) + 1);
-    this.cover(b, null); b.route = null;
+    this.cover(b, null); b.route = null; b.hold = null;
+    if (b.full > 0.2) this.host?.onSpill?.(b.x, b.y, dx, dy, 0.6 + b.full);                       // (la sangre era tuya)
     for (const s of b.strands) s.on = false;
     this.loose.push(...b.strands);
     this.list.splice(this.list.indexOf(b), 1);
-    for (const w of b.blur) w.r.sprite.visible = false;
+    for (const w of [...b.blur, ...b.wing2]) w.r.sprite.visible = false;
     b.wing.r.sprite.alpha = 1;
     const limbs = [b.body, ...b.rings, b.head, b.wing, ...b.legs].map((p, i) => ({ r: p.r, mass: [2, 1.6, 1.4, 1, 1.4, 0.4][i] ?? 0.3 }));
     const to = (a: number, i: number, ax: number, ay: number, min: number, max: number, rest: number): Hinge => ({ a, b: i, ax, ay, bx: 0, by: 0, min, max, rest });
@@ -756,29 +889,32 @@ export class Brood {
   }
 
   private draw(b: Baby) {
-    b.ox = hold(b.ox, b.x); b.oy = hold(b.oy, b.y);
+    // Agarrada, va en la cuadrícula de píxeles del personaje
+    if (b.hold) { const h = this.host!.hip; b.hx = hold(b.hx, b.x - h.x); b.hy = hold(b.hy, b.y - h.y); b.ox = h.x + b.hx; b.oy = h.y + b.hy; }
+    else { b.ox = hold(b.ox, b.x); b.oy = hold(b.oy, b.y); }
     const c = Math.cos(b.a), s = Math.sin(b.a);
     this.put(b, b.body, 0, 0, 0);
-    const a1 = b.belly * 0.6 + b.cock, a2 = b.belly * 1.5 + b.cock, long = 1 - 0.32 * b.pump, rx = RING.x * long, ry = RING.y * long;
+    const [a1, a2, a3] = this.curve(b).map((v, i) => v + b.bend[i] * b.loose), long = (1 - 0.32 * b.pump) * (1 + 0.25 * b.full), rx = RING.x * long, ry = RING.y * long;
     this.put(b, b.rings[0], WAIST.x + b.pump * 0.8, WAIST.y, a1);
-    const x1 = WAIST.x + rx * Math.cos(a1) - ry * Math.sin(a1), y1 = WAIST.y + rx * Math.sin(a1) + ry * Math.cos(a1), a3 = a2 + b.belly * 0.6 - 0.12 * b.tip, k = 1.2 + 3.2 * b.tip;
+    const x1 = WAIST.x + rx * Math.cos(a1) - ry * Math.sin(a1), y1 = WAIST.y + rx * Math.sin(a1) + ry * Math.cos(a1), k = 1.2 + 3.2 * b.tip;
     this.put(b, b.rings[1], x1, y1, a2);
     this.put(b, b.rings[2], x1 - k * Math.cos(a3) - 0.6 * Math.sin(-a3), y1 - k * Math.sin(a3) + 0.6 * Math.cos(a3), a3);
-    const rest = -0.1 + b.open + Math.max(0, b.cock) * 0.8 + b.belly * 0.25, on = b.wings;
-    this.put(b, b.wing, HINGE.x, HINGE.y, rest + on * (0.45 + 0.38 * Math.sin(b.beat) - rest));
+    // Las alas. Batiendo son un borrón: la misma en otros momentos de este aleteo. Su plano casi no gira con el cuerpo: es él el que cuelga debajo
+    const rest = -0.1 + b.open + Math.max(0, b.cock) * 0.8 + b.belly * 0.25, on = b.wings, H = b.hang, fly = b.mode === 'fly' || !!b.hold;
+    const mid = fly ? 0.62 - 0.7 * (H.body.a + 0.74) : 0.45, wide = fly ? 0.3 + 0.24 * H.effort : 0.38;
+    const beat = (k: number, far: number) => rest + on * (mid + far * 0.16 + wide * Math.sin(b.beat - k * 0.55 + far * 0.4) - rest);
+    this.put(b, b.wing, HINGE.x, HINGE.y, beat(0, 0));
     b.wing.r.sprite.alpha = 1 - 0.68 * on;
-    // Batiendo, un borrón: la misma ala en otros momentos del aleteo
-    b.blur.forEach((w, i) => {
+    for (const [set, far] of [[b.blur, 0], [b.wing2, 1]] as const) set.forEach((w, i) => {
       const s2 = w.r.sprite;
-      s2.alpha = 0.18 * on; s2.visible = s2.alpha > 0.04;
-      if (s2.visible) this.put(b, w, HINGE.x, HINGE.y, rest + on * (0.45 + 0.38 * Math.sin(b.beat - (i + 1) * 0.6) - rest));
+      s2.alpha = (far ? 0.16 : 0.18) * on; s2.visible = s2.alpha > 0.04;
+      if (s2.visible) this.put(b, w, HINGE.x + far, HINGE.y, beat(i + 1 - far, far));
     });
     this.put(b, b.head, NECK.x, NECK.y, b.nod);
     LEGS.forEach((l, i) => {
       const front = l.part === 'front';
       let fx = l.foot[0] + (front ? -3.5 : 3) + 0.7 * Math.sin(b.time * 9 + i * 2.1), fy = l.foot[1] - 1.5;       // de un golpe, encogidas
-      if (b.mode === 'fly') { fx = l.foot[0] + (front ? 1.5 : -2.5) + 1.8 * Math.sin(b.time * 2.1 + i * 2.4) * Math.sin(b.time * 0.8 + i) - clamp(b.vx * b.m / 40, -1, 1.5); fy = l.foot[1]; }      // abiertas y colgando, a tientas
-      else if (b.mode !== 'air') {
+      if (b.mode !== 'air' && b.mode !== 'fly' && !b.hold) {
         const f = b.feet[i], ahead = f.at - b.walk, up = f.t < 1 ? 2.2 * Math.sin(f.t * Math.PI) : 0;
         if (b.mode === 'crawl') {
           const g = this.spot(b, ahead), dx = g.x + g.nx * up - b.x + b.ex, dy = g.y + g.ny * up - b.y + b.ey;
@@ -787,7 +923,7 @@ export class Brood {
       }
       let a = clamp(wrap(Math.atan2(fy, fx) - Math.atan2(l.foot[1], l.foot[0])), -1.2, 1.2);
       if (front && b.paw > 0.01) a += (-1.1 + 0.22 * Math.sin(b.actT * 9 + (l.far ? Math.PI : 0)) - a) * b.paw;            // frotándose la cara, una y otra
-      this.put(b, b.legs[i], l.x, l.y, a);
+      this.put(b, b.legs[i], l.x, l.y, a + (b.limb[i] - a) * b.loose);
     });
     if (b.mask) shade(this.pieces(b), b.way);
   }

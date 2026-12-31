@@ -3,7 +3,7 @@ import { World } from '../world/world';
 import { isGround } from '../world/tiles';
 import { hash01 as hash } from '../util/random';
 import { rgb } from '../util/math';
-import { HEADER, MAPS, LIGHT_UNIFORMS, LIGHT } from '../render/shaders/common';
+import { HEADER, MAPS, NOISE, LUMPS, LIGHT_UNIFORMS, LIGHT } from '../render/shaders/common';
 import { Palette, TO_PALETTE } from './palette';
 import type { BodyState } from '../entities/character/bodyState';
 import { JET_HEAT_REACH, JET_HEAT_ANGLE, JET_WATER_PUSH } from '../config';
@@ -28,6 +28,7 @@ interface Pool {
   level: number;                     // altura de la superficie en reposo
   depth: number;                     // profundidad máxima
   step: number;                      // separación entre columnas
+  over: number;                      // lo que sigue el agua más allá de cada orilla, donde el borde dibujado baja más que el suelo real: izquierda + derecha / 100
   h: Float32Array; v: Float32Array;  // desplazamiento y velocidad de cada columna (+ = hacia abajo)
 }
 
@@ -38,13 +39,13 @@ in vec2 vTextureCoord;
 uniform sampler2D uTexture;
 uniform vec4 uInputSize;
 uniform vec4 uOutputFrame;
-${MAPS}${LIGHT_UNIFORMS}${LIGHT}
+${MAPS}${NOISE}${LUMPS}${LIGHT_UNIFORMS}${LIGHT}
 ${palette ? TO_PALETTE : 'vec3 toPalette(vec3 c) { return c; }'}   // (el agua, también en los tonos de la paleta)
 uniform vec3 uCam;                  // esquina de la vista en el mundo (x, y) y píxeles de pantalla por píxel de mundo
 uniform float uTime;
 uniform float uPoolCount;
 uniform vec4 uPools[${MAX_POOLS}];  // x0, x1, nivel, primera columna
-uniform vec4 uPoolsB[${MAX_POOLS}]; // separación de columnas, profundidad, número de columnas, -
+uniform vec4 uPoolsB[${MAX_POOLS}]; // separación de columnas, profundidad, número de columnas, lo que sigue más allá de cada orilla (izquierda + derecha / 100)
 uniform vec4 uWave[${MAX_COLS / 4}];
 uniform vec3 uWaterColor;
 uniform vec3 uDeepColor;
@@ -71,7 +72,7 @@ void main() {
   vec2 px = floor(w) + 0.5;                                       // centro de su píxel de juego (bordes en pixel art)
   vec4 base = texture(uTexture, vTextureCoord);
   // La roca recibe la luz por el punto más cercano de su superficie: si ese punto está bajo el agua, le llega teñida
-  float rock = occ(px);
+  float rock = lumpy(occ(px), px);                                // (el borde que se dibuja, no el liso: si no, quedaban huecos entre el agua y su lecho)
   vec2 lit = px;
   if (rock < -3.0) {
     vec2 g = vec2(occ(px + vec2(2.0, 0.0)) - occ(px - vec2(2.0, 0.0)), occ(px + vec2(0.0, 2.0)) - occ(px - vec2(0.0, 2.0)));
@@ -83,8 +84,8 @@ void main() {
   for (int k = 0; k < ${MAX_POOLS}; k++) {
     if (float(k) >= uPoolCount) break;
     vec4 P = uPools[k], B = uPoolsB[k];
-    if (lit.x < P.x || lit.x > P.y) continue;
-    float c = (lit.x - P.x) / B.x;
+    if (lit.x < P.x - floor(B.w) || lit.x > P.y + fract(B.w) * 100.0) continue;
+    float c = max(lit.x - P.x, 0.0) / B.x;
     int i0 = int(floor(c));
     int n = int(B.z);
     float a = waveAt(int(P.w) + min(i0, n - 1)), b = waveAt(int(P.w) + min(i0 + 1, n - 1));
@@ -100,10 +101,12 @@ void main() {
   // los reflejos de la superficie. Deja ver la textura de debajo
   float bed = rock < 0.0 ? 1.0 - smoothstep(${(WATER_BED_WIDTH - 1).toFixed(1)}, ${(WATER_BED_WIDTH + 1).toFixed(1)}, -rock) : 0.0;
   if (bed > 0.0 || rock < -3.0) {
+    if (rock > -1.0) base.rgb = min(base.rgb, vec3(0.2));      // (el mapa redondea menos de un píxel: aquí podía asomar una mota de cielo)
     // Bajo el agua llega menos luz, y hacia dentro de la roca se apaga antes. Cerca de la orilla cuenta menos agua de la
     // que hay, tanto más cuanto más adentro de la roca: lo gris y lo cálido se juntan poco a poco, sin un corte vertical
     // (y muy adentro ya no se nota: si no, la mancha baja por la roca como una columna, de lados y fondo rectos)
     float dw = (1.0 - smoothstep(16.0, 46.0, -rock + (hash1(floor(px / 3.0)) - 0.5) * 6.0)) * min(lit.y - surf, mix(99.0, shore * 0.5, smoothstep(2.0, 14.0, -rock)));
+    dw *= smoothstep(5.0, 14.0, depthMax) * (1.0 - uUnlit);     // (un charquito no oscurece la roca de debajo, y sin luz ninguno: en barro casi negro salían bloques de otro tono)
     float under = smoothstep(0.0, 14.0, dw);
     // En tonos planos (como el resto de la roca): lo claro de cada piedra aguanta un tono más que lo oscuro
     float keep = clamp(dot(base.rgb, vec3(0.299, 0.587, 0.114)) * 3.0, 0.0, 0.99);
@@ -217,7 +220,9 @@ export class Water {
     for (const q of this.pools.values()) if (Math.abs(q.level - level) < 4 && q.x0 <= x1 && q.x1 >= x0) return;   // ya está (otra celda la encontró)
     const step = Math.max(2, Math.ceil((x1 - x0) / 60));
     const n = Math.floor((x1 - x0) / step) + 2;
-    this.pools.set(key, { key, x0, x1, level, depth, step, h: new Float32Array(n), v: new Float32Array(n) });
+    // Mientras el suelo quede justo por encima del nivel (o, en una pared, lo que ondula). Si vuelve a bajar, ahí se acaba: colgaría en el aire
+    const past = (x: number, d: number) => { let k = 0; while (k < 16 && this.solid(x + d * (k + 1), level) && (k < 4 || !this.solid(x + d * (k + 1), level - 5))) k++; return k; };
+    this.pools.set(key, { key, x0, x1, level, depth, step, over: past(x0, -1) + past(x1, 1) / 100, h: new Float32Array(n), v: new Float32Array(n) });
   }
 
   /** Un paso por el suelo de una cueva: la altura del suelo en x+dir, o 'wall' (sube de golpe) o 'drop' (cae de golpe) */
@@ -401,7 +406,7 @@ export class Water {
       const n = pl.h.length;
       if (col + n > MAX_COLS) break;
       (u.uPools as Float32Array).set([pl.x0, pl.x1, pl.level, col], count * 4);
-      (u.uPoolsB as Float32Array).set([pl.step, pl.depth, n, 0], count * 4);
+      (u.uPoolsB as Float32Array).set([pl.step, pl.depth, n, pl.over], count * 4);
       (u.uWave as Float32Array).set(pl.h, col);
       col += n; count++;
     }

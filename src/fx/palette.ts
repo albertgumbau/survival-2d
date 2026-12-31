@@ -125,8 +125,8 @@ export class Palette {
   readonly resources = { uLut: this.lut, uLutSampler: this.lut.style };
   private readonly albedo: number[] = [];
 
-  /** textures = todo lo que se dibuja (terreno y sprites); la primera, la roca (también es la de la pared del fondo) */
-  constructor(textures: Texture[]) {
+  /** textures = todo lo que se dibuja (terreno y sprites); la primera, la roca (también es la de la pared del fondo). greys = colores sueltos que se añaden: [r, g, b, cuántos] */
+  constructor(textures: Texture[], greys: number[][] = []) {
     const seen = new Set<unknown>();
     for (const t of textures) {
       if (seen.has(t.source)) continue;
@@ -142,6 +142,7 @@ export class Palette {
       const n = Math.min(160, solid.length);
       for (let k = 0; k < n; k++) { const i = solid[Math.floor(k * solid.length / n)]; this.albedo.push(px[i], px[i + 1], px[i + 2]); }
     }
+    for (const [r, g, b, n] of greys) for (let k = 0; k < n; k++) this.albedo.push(r, g, b);
     this.filter = new Filter({ glProgram: GlProgram.from({ vertex: defaultFilterVert, fragment: PALETTE_FRAGMENT }), resources: this.resources });
   }
 

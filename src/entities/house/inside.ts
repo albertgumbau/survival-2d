@@ -4,7 +4,7 @@ import { fieldByte } from '../../world/gen/field';
 import { noise, type Grid, type FbmGrid } from './noise';
 import type { Duct, HouseFrame } from './frame';
 import type { HouseRaster } from './raster';
-import { BONE, SPIKE, type HouseFace, type V3 } from './face';
+import { BONE, SPIKE, pelt, toned, type HouseFace, type HouseTiles, type V3 } from './face';
 
 // La casa por dentro: el corte de sus paredes, la pared del fondo, por dónde se pasa y lo que tapa la luz.
 
@@ -31,7 +31,7 @@ export class HouseInterior {
   private grit: Uint8Array;
   private gritW: number;
 
-  constructor(private f: HouseFrame, private r: HouseRaster, private face: HouseFace, private sun: [number, number], sand: (dx: number, dy: number) => number) {
+  constructor(private f: HouseFrame, private r: HouseRaster, private face: HouseFace, private sun: [number, number], sand: (dx: number, dy: number) => number, private tiles: HouseTiles) {
     const { W, H, x0, y0 } = f, GW = this.gritW = (W >> 2) + 1;
     this.edge = f.grid(9, 9, 102); this.bow = f.fbmGrid(50, 50, 110); this.dune = f.fbmGrid(20, 20, 111); this.crease = f.grid(24, 30, 112); this.dust = f.grid(3, 3, 113);
     this.ringN = f.grid(13, 13, 120); this.chip = f.grid(4, 4, 121); this.cutTone = f.fbmGrid(22, 22, 122); this.backTone = f.fbmGrid(26, 26, 123);
@@ -180,21 +180,23 @@ export class HouseInterior {
 
   /** Color y normal. En la opacidad de la normal: 253 = bajo tierra */
   private paint({ Q, out, rim, Y }: Pick<Inside, 'Q' | 'out' | 'Y'> & { rim: Float32Array }, col: Uint8ClampedArray, nor: Uint8ClampedArray) {
-    const { r, cutTone, backTone, face: { K, skin } } = this, { W, H, y0, G } = this.f, patch = this.sunPatches();
+    const { r, cutTone, backTone, face: { K, skin } } = this, { W, H, x0, y0, G } = this.f, patch = this.sunPatches();
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x, q = Q[i]; if (!q) continue;
       const no = q === 1 ? Y[i] : Y[i] - 2.5;
       r.slope(i, x, y, (j) => Q[j] === q ? Y[j] : no);
-      const { gx, gy } = r, l = Math.hypot(gx, gy, 1);
+      // (el pellejo de la fachada, también por dentro; en los suelos finos no: que se lean)
+      const h = pelt(this.tiles, x + x0, y + y0), rough = q === 3 || K[i] === SPIKE ? 0 : q === 1 ? 0.8 : 0.6;
+      const gx = r.gx - h.x * rough, gy = r.gy - h.y * rough, l = Math.hypot(gx, gy, 1);
       nor[i * 4] = (-gx / l * 0.5 + 0.5) * 255; nor[i * 4 + 1] = (-gy / l * 0.5 + 0.5) * 255;
       nor[i * 4 + 2] = q === 2 ? 255 : patch[i] * 120; nor[i * 4 + 3] = y + y0 > G[x] + 1 ? 253 : 255;
       let v: V3;
-      if (q === 1) v = skin[clamp(Math.round(1.9 + Y[i] * 0.05 + (backTone.at(x, y) - 0.5) * 3 - sm(9, 0, out[i]) * 1.1), 0, 3)];
+      if (q === 1) v = toned(skin, clamp(1.9 + Y[i] * 0.05 + (backTone.at(x, y) - 0.5) * 1.4 - sm(9, 0, out[i]) * 1.1, 0, 3) + h.t);
       else if (q === 3) {
         const lip = Q[i - W] === 1 || Q[i - 2 * W] === 1, k = lip ? PLANK_LIP : PLANK * (1 + 0.16 * this.rings(x, y, rim[i])), s = skin[lip ? 1 : 0];
         v = [s[0] * k, s[1] * k, s[2] * k];
       } else if (K[i] === SPIKE) v = BONE[1];
-      else v = skin[clamp(Math.round(2.6 - rim[i] * 0.06 + this.rings(x, y, rim[i]) * 0.8 * sm(20, 5, rim[i]) + (cutTone.at(x, y) - 0.5) * 1.6), 1, 4)];
+      else v = toned(skin, clamp(2.6 - rim[i] * 0.06 + this.rings(x, y, rim[i]) * 0.8 * sm(20, 5, rim[i]) + (cutTone.at(x, y) - 0.5) * 0.8, 1, 4) + h.t * 0.6);
       col[i * 4] = v[0]; col[i * 4 + 1] = v[1]; col[i * 4 + 2] = v[2]; col[i * 4 + 3] = 255;
     }
   }

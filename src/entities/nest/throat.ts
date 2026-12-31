@@ -35,6 +35,8 @@ export function funnel({ hole: h, dx, dy }: Way): Graphics {
 
 const SHADE = [[8, 5, 6], [30, 23, 24], [62, 53, 54], [104, 94, 95], [160, 150, 151], [212, 206, 207], [255, 255, 255]];
 const own = new WeakMap<RotSprite, number>();
+/** Cambia el color de base de una pieza */
+export function dye(p: RotSprite, tint: number) { if (p.sprite.tint === (own.get(p) ?? p.sprite.tint)) p.sprite.tint = tint; own.set(p, tint); }
 /** Oscurece cada pieza según lo dentro que está (w = null: como son) */
 export function shade(parts: RotSprite[], w: Way | null) {
   for (const p of parts) {

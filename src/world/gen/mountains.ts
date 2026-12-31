@@ -479,17 +479,20 @@ export class Mountains {
       const hx = Math.min(cut(l), cut(r)), hy = Math.min(cut(u), cut(b));
       e[k] = hx === Infinity ? hy : hy === Infinity ? hx : hx * hy / Math.max(1e-3, Math.hypot(hx, hy));
     }
-    const relax = (i: number, j: number) => {
-      const k = j * N + i;
-      const a = Math.min(i > 0 ? e[k - 1] : 1e6, i < N - 1 ? e[k + 1] : 1e6), b = Math.min(j > 0 ? e[k - N] : 1e6, j < N - 1 ? e[k + N] : 1e6);
-      const v = Math.abs(a - b) >= S ? Math.min(a, b) + S : (a + b + Math.sqrt(2 * S * S - (a - b) * (a - b))) / 2;
-      if (v < e[k]) e[k] = v;
+    const relax = (j: number, i: number, end: number, step: number) => {
+      const row = j * N, up = j > 0 ? -N : 0, down = j < N - 1 ? N : 0;
+      for (; i !== end; i += step) {
+        const k = row + i, l = i > 0 ? e[k - 1] : 1e6, r = i < N - 1 ? e[k + 1] : 1e6, u = up ? e[k + up] : 1e6, b0 = down ? e[k + down] : 1e6, a = l < r ? l : r, b = u < b0 ? u : b0, near = a < b ? a : b;
+        if (near >= e[k]) continue;                               // (lo que saldría es siempre más que la menor de al lado)
+        const v = Math.abs(a - b) >= S ? near + S : (a + b + Math.sqrt(2 * S * S - (a - b) * (a - b))) / 2;
+        if (v < e[k]) e[k] = v;
+      }
     };
     for (let p = 0; p < 2; p++) {
-      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) relax(i, j);
-      for (let j = 0; j < N; j++) for (let i = N - 1; i >= 0; i--) relax(i, j);
-      for (let j = N - 1; j >= 0; j--) for (let i = N - 1; i >= 0; i--) relax(i, j);
-      for (let j = N - 1; j >= 0; j--) for (let i = 0; i < N; i++) relax(i, j);
+      for (let j = 0; j < N; j++) relax(j, 0, N, 1);
+      for (let j = 0; j < N; j++) relax(j, N - 1, -1, -1);
+      for (let j = N - 1; j >= 0; j--) relax(j, N - 1, -1, -1);
+      for (let j = N - 1; j >= 0; j--) relax(j, 0, N, 1);
     }
     for (let k = 0; k < N * N; k++) {
       // En el pie, de la vertical a la distancia poco a poco

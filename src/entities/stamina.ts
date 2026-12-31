@@ -23,6 +23,8 @@ export class Stamina {
   /** Ha dado: le devuelve una parte */
   landed() { this.value = Math.min(1, this.value + this.last * STAMINA.back); this.last = 0; }
 
+  refill() { this.value = 1; this.spent = false; this.wait = 0; }
+
   private take(v: number, wait: number) {
     this.value = Math.max(0, this.value - v); this.wait = Math.max(this.wait, wait);
     if (this.value <= 0 && !this.spent) { this.spent = true; this.wait = STAMINA.gasp; }

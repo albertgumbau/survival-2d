@@ -395,16 +395,21 @@ export class Props {
     return out;
   }
 
+  private hasCaveProp(cx: number, cy: number) { return hash(this.seed * 6271 + 1, cx * 92821 + cy) <= CAVE_PROP_CHANCE; }
+  /** ¿Está cargado todo lo que mira el prop de una celda? */
+  private roomLoaded(cx: number, cy: number) {
+    const x0 = cx * CAVE_PROP_CELL, y0 = cy * CAVE_PROP_CELL, far = 48 + CAVE_PROP_CELL, W = this.world;
+    return W.isLoaded(x0 - 48, y0 - 48) && W.isLoaded(x0 + far, y0 - 48) && W.isLoaded(x0 - 48, y0 + far) && W.isLoaded(x0 + far, y0 + far);
+  }
+
   /** Cuevas: un prop por celda (o ninguno), pegado a la pared más cercana, en cualquier dirección */
   private spawnCave(cx: number, cy: number): Item[] | null | undefined {
     const key = cx * 92821 + cy;
     const r = (k: number) => hash(this.seed * 6271 + k, key);
-    if (r(1) > CAVE_PROP_CHANCE) return null;
+    if (!this.hasCaveProp(cx, cy)) return null;
     const x0 = cx * CAVE_PROP_CELL, y0 = cy * CAVE_PROP_CELL;
     // Todo lo de alrededor tiene que estar generado (lo no generado cuenta como roca y haría de pared falsa)
-    for (const [ox, oy] of [[-48, -48], [48 + CAVE_PROP_CELL, -48], [-48, 48 + CAVE_PROP_CELL], [48 + CAVE_PROP_CELL, 48 + CAVE_PROP_CELL]]) {
-      if (!this.world.isLoaded(x0 + ox, y0 + oy)) return undefined;
-    }
+    if (!this.roomLoaded(cx, cy)) return undefined;
     // Un punto de aire de la celda, en el bioma de musgo (se prueban varios: en cuevas estrechas casi todo es roca)
     let px = 0, py = 0, found = false;
     for (let k = 0; k < 8 && !found; k++) {
@@ -483,12 +488,13 @@ export class Props {
     refresh(this.cells, cellKeys(), (key) => {
       const cx = Math.round(key / 92821), cy = key - cx * 92821;
       return cx >= x0 - kc && cx <= x1 + kc && cy >= y0 - kc && cy <= y1 + kc;
-    }, (key) => { const cx = Math.round(key / 92821); 
-      const moss = this.spawnMoss(cx, key - cx * 92821);
+    }, (key) => { const cx = Math.round(key / 92821), cy = key - cx * 92821;
+      // (primero lo barato: si al prop le falta terreno, el musgo se creaba y se tiraba en cada fotograma)
+      if (this.hasCaveProp(cx, cy) && !this.roomLoaded(cx, cy)) return undefined;
+      const moss = this.spawnMoss(cx, cy);
       if (!moss) return undefined;
-      const props = this.spawnCave(cx, key - cx * 92821);
-      if (props === undefined) { for (const it of moss) this.remove(it); return undefined; }
-      return moss.length ? [...moss, ...props ?? []] : props;
+      const props = this.spawnCave(cx, cy);
+      return moss.length ? [...moss, ...props ?? []] : props ?? null;
     }, dropAll);
   }
 

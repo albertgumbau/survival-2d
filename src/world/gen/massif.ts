@@ -41,7 +41,10 @@ export function massif(m: MassifSpec): { h: Float32Array; rock: Float32Array } {
     const a = (y + tilt * i * D) / 680, b = i * D / 2300 + j * 0.03;
     // Y ningún paredón sin descanso: cada 500 px o así lo cruza una veta blanda, que deja una repisa (con un vuelo del jetpack se llega de una a otra)
     const v = (y + 0.35 * tilt * i * D) / 500 + 0.4 * noise.noise2(i * D / 800 + 30, y / 900 + off), seam = Math.abs(v - Math.floor(v) - 0.5);
-    return smooth01(0.62 + 1.5 * noise.noise2(a + off, b) + 0.5 * noise.noise2(a * 2.3 + 60, b * 2.1 + off)) * smooth01((seam - 0.05) / 0.08);
+    // (es lo que más se pregunta al hacer el mundo: cada ruido, solo si aún puede cambiar algo)
+    if (seam <= 0.05) return 0;
+    const big = 0.62 + 1.5 * noise.noise2(a + off, b), hard = big >= 1.5 ? 1 : big <= -0.5 ? 0 : smooth01(big + 0.5 * noise.noise2(a * 2.3 + 60, b * 2.1 + off));
+    return hard * smooth01((seam - 0.05) / 0.08);
   };
   const bend = (i: number, j: number) => 90 * noise.noise2(i * 0.012 + off, j * 0.02);
   // ── El bulto de partida ──
@@ -58,21 +61,28 @@ export function massif(m: MassifSpec): { h: Float32Array; rock: Float32Array } {
   }
   // ── Ríos y derrumbes ──
   const rec = new Int32Array(N), dist = new Float32Array(N), area = new Float32Array(N), count = new Int32Array(N + 1), donors = new Int32Array(N), stack = new Int32Array(N);
-  const NB = [[-1, 0, 1], [1, 0, 1], [0, -1, 1], [0, 1, 1], [-1, -1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [1, 1, Math.SQRT2]], nb = NB.map(([a, b]) => b * n + a);
+  const nb = Int32Array.of(-1, 1, -n, n, -n - 1, -n + 1, n - 1, n + 1);                 // (las cuatro primeras, de lado; las otras, en diagonal)
+  const bends = m.kind === 'mesa' ? Float64Array.from({ length: N }, (_, k) => bend(k % n, (k / n) | 0)) : null;
+  const old = new Float32Array(N), at = new Int32Array(N + 1), rise = Float64Array.from(up, (v) => v * 1.5 / r.steps), wear = r.creep * 0.25;
   for (let step = 0; step < r.steps; step++) {
-    if (m.kind !== 'mesa') for (let k = 0; k < N; k++) if (!fixed[k]) z[k] += up[k] * 1.5 / r.steps;                // el terreno sube mientras se gasta
-    if (r.creep) { const o = z.slice(); for (let j = 1; j < NZ - 1; j++) for (let i = 1; i < n - 1; i++) { const k = j * n + i; z[k] = o[k] + r.creep * 0.25 * (o[k - 1] + o[k + 1] + o[k - n] + o[k + n] - 4 * o[k]); } }
+    if (m.kind !== 'mesa') for (let k = 0; k < N; k++) if (!fixed[k]) z[k] += rise[k];                // el terreno sube mientras se gasta
+    if (r.creep) { const o = old; o.set(z); for (let j = 1; j < NZ - 1; j++) for (let i = 1; i < n - 1; i++) { const k = j * n + i; z[k] = o[k] + wear * (o[k - 1] + o[k + 1] + o[k - n] + o[k + n] - 4 * o[k]); } }
     for (let k = 0; k < N; k++) {
       rec[k] = k; area[k] = 1;
       if (fixed[k]) continue;
-      let best = 0, low = Infinity;
-      for (let q = 0; q < 8; q++) { const o = k + nb[q], s = (z[k] - z[o]) / NB[q][2]; if (z[o] < low) low = z[o]; if (s > best) { best = s; rec[k] = o; dist[k] = NB[q][2] * D; } }
+      const zk = z[k]; let best = 0, low = Infinity, to = k, len = 1;
+      for (let q = 0; q < 8; q++) {
+        const o = k + nb[q], zo = z[o]; if (zo < low) low = zo;
+        if (zo >= zk) continue;
+        const l = q < 4 ? 1 : Math.SQRT2, s = (zk - zo) / l; if (s > best) { best = s; to = o; len = l; }
+      }
+      if (to !== k) { rec[k] = to; dist[k] = len * D; }
       if (rec[k] === k) z[k] = low + 0.5;                                                                    // un hoyo se rellena
     }
     count.fill(0);
     for (let k = 0; k < N; k++) if (rec[k] !== k) count[rec[k] + 1]++;
     for (let k = 0; k < N; k++) count[k + 1] += count[k];
-    const at = count.slice();
+    at.set(count);
     for (let k = 0; k < N; k++) if (rec[k] !== k) donors[at[rec[k]]++] = k;
     let top = 0;
     for (let k = 0; k < N; k++) if (rec[k] === k) { stack[top++] = k; for (let q = top - 1; q < top; q++) for (let d = count[stack[q]]; d < count[stack[q] + 1]; d++) stack[top++] = donors[d]; }
@@ -80,7 +90,7 @@ export function massif(m: MassifSpec): { h: Float32Array; rock: Float32Array } {
     for (let q = 0; q < top; q++) {
       const k = stack[q], o = rec[k];
       if (o === k || fixed[k]) continue;
-      const i = k % n, j = (k / n) | 0, tough = m.kind === 'mesa' ? +hardAt(z[k] + bend(i, j)) : bed(i, j, z[k]), f = r.k * mix(1, 0.35, tough) * Math.sqrt(area[k]) * D / dist[k];
+      const i = k % n, j = (k / n) | 0, tough = bends ? +hardAt(z[k] + bends[k]) : bed(i, j, z[k]), f = r.k * mix(1, 0.35, tough) * Math.sqrt(area[k]) * D / dist[k];
       if (z[k] > z[o]) z[k] = (z[k] + f * z[o]) / (1 + f);
       z[k] = Math.min(z[k], z[o] + mix(r.soft, r.hard, tough) * dist[k]);
     }

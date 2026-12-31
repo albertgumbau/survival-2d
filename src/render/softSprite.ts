@@ -50,6 +50,19 @@ export class SoftSprite {
     return out;
   }
 
+  /** Le quita un bocado: un círculo de radio r en (x, y), desde su centro y sin girar. El borde que queda, del color más oscuro del dibujo */
+  bite(x: number, y: number, r: number) {
+    const { w, h, big } = this, W = w * 8, light = (c: number) => (c & 255) + (c >>> 8 & 255) + (c >>> 16 & 255);
+    let ink = 0, dark = Infinity;
+    for (const c of big) if (c >>> 24 > 250 && light(c) < dark) { dark = light(c); ink = c; }
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const d = Math.hypot(i + 0.5 - w / 2 - x, j + 0.5 - h / 2 - y);
+      if (d > r + 1) continue;
+      for (let b = j * 8; b < j * 8 + 8; b++) for (let a = i * 8; a < i * 8 + 8; a++) if (big[b * W + a] >>> 24) big[b * W + a] = d <= r ? 0 : ink;
+    }
+    this.last.fill(9);
+  }
+
   /** ¿Hay algo pintado en ese punto del mundo? */
   covers(x: number, y: number) {
     const i = Math.floor(x - this.sprite.x + this.at), j = Math.floor(y - this.sprite.y + this.at), N = this.size;

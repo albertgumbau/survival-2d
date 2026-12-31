@@ -1,4 +1,4 @@
-import { HEADER, MAPS, NOISE, LIGHT_UNIFORMS, SHADOW, SHAFT_CALC, FLASH } from './common';
+import { HEADER, MAPS, NOISE, LIGHT_UNIFORMS, SHADOW, SHAFT_CALC, FLASH, LUMP_REACH } from './common';
 import { FLASH_BOUNCE_RADIUS, SUN_RAY_LENGTH, SKY_RAYS, SKY_RAY_LENGTH, SKY_RAY_SPREAD, BADLANDS_DEPTH, BADLANDS_ARCH_SHADOW,
   GI_TEXEL, GI_RAYS, GI_STEPS, GI_REACH, GI_ALBEDO, GI_AIR, GI_STRENGTH, GI_MARGIN, GI_BLEND } from '../../config';
 
@@ -227,6 +227,8 @@ void main() {
 /** Mapa de haces (r = arcos, en el aire; g = todos, sobre la pared; b = bocas de cueva, en el aire): ver SHAFT_CALC. Después del de formación; solo la vista (lee el de luz, que tiene más margen) */
 export const SHAFT_MAP_FRAGMENT = MAP_HEAD + SHAFT_CALC + `
 void main() {
-  fragColor = shaftCalc(uShRect.xy + vWorld * uShRect.zw);
+  vec2 p = uShRect.xy + vWorld * uShRect.zw;
+  if (occ(p) < -${(LUMP_REACH + 8).toFixed(1)}) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }      // dentro de la roca nadie lo mira
+  fragColor = shaftCalc(p);
 }
 `;

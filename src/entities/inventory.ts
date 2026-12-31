@@ -88,11 +88,20 @@ export class Inventory {
   /** En qué puesto caería lo que se lleva */
   private get place() { return clamp(Math.round((this.at.y - FIRST + this.scroll - S / 2) / P), 1, this.slots.length); }
 
-  /** Algo que se tiene sin haberlo arrastrado, a la cola. show = que el monitor se asome a enseñarlo */
-  stock(kind: ItemKind, show = false) {
+  /** Algo que se tiene sin haberlo arrastrado, a la cola. show = que el monitor se asome a enseñarlo; from = de dónde viene volando a su casilla (píxeles de pantalla) */
+  stock(kind: ItemKind, show = false, from: Vec | null = null) {
     const n = this.slots.length;
-    this.slots.push(this.make(kind, 0, n * P));
+    this.slots.push(from ? this.make(kind, (from.x - this.left) / this.scale - S / 2 - LEFT, from.y / this.scale - S / 2 - FIRST + this.scroll) : this.make(kind, 0, n * P));
     if (show) { this.peek = MONITOR.peek; this.scrollTo = this.most; }
+  }
+
+  /** Gasta el elegido (lo ha lanzado). Si queda otro igual, ese pasa a la mano */
+  spend() {
+    const s = this.chosen, i = this.slots.indexOf(s);
+    if (!s.kind) return null;
+    this.slots.splice(i, 1); s.art.view.destroy();
+    this.chosen = this.slots.slice(i).find((o) => o.kind === s.kind) ?? this.slots.find((o) => o.kind === s.kind) ?? this.slots[0];
+    return s.kind;
   }
 
   /** Algo del mundo entra en el monitor */

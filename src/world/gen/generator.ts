@@ -5,6 +5,8 @@ import { Badlands, type BadGroup } from './badlands';
 import { Buildings, type Building } from './buildings';
 import { HouseSites, type HouseSite } from './houses';
 import { Ruins, type Ruin } from './ruins';
+import type { WreckShape } from './wreckShape';
+import { WreckSites, wreckCell, wreckSpan, type WreckSite } from './wrecks';
 import { Mountains, type Poi } from './mountains';
 import type { Range, ReliefTile } from './relief';
 import { clamp01, smooth01 } from '../../util/math';
@@ -12,7 +14,7 @@ import { S, N, PADDING, FIELD_SIZE, FIELD_RANGE, lerp2, coarse, blur, cleanup, t
 import {
   CHUNK_SIZE, SURFACE_BG_MARGIN, CAVE_SMOOTH_PASSES, CAVE_NOISE_AMPLITUDE, CAVE_NOISE_FREQUENCY, WALL_DETAIL_AMPLITUDE,
   WALL_DETAIL_FREQUENCY, SMOOTH_PASSES, SAND_FREQUENCY, SAND_AMOUNT, MOSS_FREQUENCY, MOSS_AMOUNT, MOSS_MIN_DEPTH,
-  MOUNTAIN_ROOF, BADLANDS_FORM_BELOW, BADLANDS_SLAB_SLOPE, BADLANDS_SLAB_MIN, RUIN_MARK, RUIN_FOOT, BG_LUMP_DEPTH, RELIEF_TILE, HOUSE_CELL, RUIN_CELL, BADLANDS_CELL,
+  MOUNTAIN_ROOF, BADLANDS_FORM_BELOW, BADLANDS_SLAB_SLOPE, BADLANDS_SLAB_MIN, RUIN_MARK, RUIN_FOOT, MATTER, BG_LUMP_DEPTH, RELIEF_TILE, HOUSE_CELL, RUIN_CELL, BADLANDS_CELL, WRECK_CELL,
 } from '../../config';
 
 export type { PoolSite } from './surface';
@@ -20,7 +22,8 @@ export type { Poi } from './mountains';
 
 const same = (v: number) => new Float32Array(FIELD_SIZE * FIELD_SIZE).fill(v), SKY = same(FIELD_RANGE), ROCK = same(-FIELD_RANGE), NONE = ROCK, ZERO = same(0);
 const FORM_TOP = 340;           // lo que suben como mucho una ruina o una formación (px)
-const BAD_CRUST = 11;           // grosor de la costra transitable (las losas) bajo las caras de arriba de la formación (px)
+const BAD_CRUST = 11;
+const WRECK_ROOF = 90;          // lo que dejan de techo las cuevas bajo una zona arruinada           // grosor de la costra transitable (las losas) bajo las caras de arriba de la formación (px)
 
 // Genera el terreno por chunks. Pasadas:
 //   1. Cuevas (caves.ts) y formaciones de los badlands (badlands.ts) con su costra transitable (las losas)
@@ -31,8 +34,8 @@ const BAD_CRUST = 11;           // grosor de la costra transitable (las losas) b
 export interface ChunkData { field: Float32Array; under: Float32Array; sand: Float32Array; moss: Float32Array; build: Uint8Array | null; /** todo cielo o todo roca: field y under son los mismos para todos */ plain?: boolean; /** ya en bytes, para la gráfica (fieldBytes) */ bytes?: Uint8Array }
 
 /** Lo que cuesta y sirve para muchos trozos: un macizo desgastado, un tramo del relieve, dónde va una casa o una ruina, las cuevas de un macizo (r = su piso) */
-export interface Job { kind: 'range' | 'relief' | 'mountain' | 'house' | 'bad' | 'ruin' | 'cave'; c: number; r?: number }
-export type Ahead = Job & ({ kind: 'range'; range: Range } | { kind: 'relief'; tile: ReliefTile } | { kind: 'mountain'; ys: Float32Array | null } | { kind: 'house'; house: HouseSite | null } | { kind: 'bad'; group: BadGroup | null } | { kind: 'ruin'; site: Ruin | null } | { kind: 'cave'; r: number; system: System });
+export interface Job { kind: 'range' | 'relief' | 'mountain' | 'house' | 'bad' | 'ruin' | 'cave' | 'wreck'; c: number; r?: number }
+export type Ahead = Job & ({ kind: 'wreck'; wreck: WreckSite | null } | { kind: 'range'; range: Range } | { kind: 'relief'; tile: ReliefTile } | { kind: 'mountain'; ys: Float32Array | null } | { kind: 'house'; house: HouseSite | null } | { kind: 'bad'; group: BadGroup | null } | { kind: 'ruin'; site: Ruin | null } | { kind: 'cave'; r: number; system: System });
 const span = (a: number, b: number, size: number) => { const out: number[] = []; for (let c = Math.floor(a / size); c <= Math.floor(b / size); c++) out.push(c); return out; };
 
 export class WorldGenerator {
@@ -44,16 +47,19 @@ export class WorldGenerator {
   readonly buildings: Buildings;
   readonly houses: HouseSites;
   readonly ruins: Ruins;
+  readonly wrecks: WreckSites;
 
   constructor(seed: number) {
     this.surface = new Surface(seed);
     this.buildings = new Buildings(seed, this.surface);
     this.houses = new HouseSites(seed, this.surface);
-    this.surface.dry = (x0, x1) => this.houses.near(x0, x1).length > 0;
+    this.wrecks = new WreckSites(seed, this.surface, this.houses);
+    this.surface.dry = (x0, x1) => this.houses.near(x0, x1).length > 0 || this.wrecks.near(x0, x1);
     this.surface.grade = (x, h) => this.houses.grade(x, this.buildings.grade(x, h));
-    this.caves = new Caves(seed, this.surface, (x) => this.surface.mountains.weight(x) > 0 || this.buildings.at(x, 160) !== null || this.houses.near(x - 60, x + 60).length > 0, (x, top) => this.houses.sink(x, top));
+    this.caves = new Caves(seed, this.surface, (x) => this.surface.mountains.weight(x) > 0 || this.buildings.at(x, 160) !== null || this.houses.near(x - 60, x + 60).length > 0 || this.wrecks.near(x - 80, x + 80), (x, top) => this.houses.sink(x, top));
     this.ruins = new Ruins(seed, this.surface, (x0, x1) => this.houses.near(x0, x1).length > 0);
-    this.badlands = new Badlands(seed, this.surface, this.ruins, (x0, x1) => this.houses.near(x0, x1).length > 0 || this.caves.openIn(x0, x1));
+    this.ruins.big = this.wrecks;
+    this.badlands = new Badlands(seed, this.surface, this.ruins, (x0, x1) => this.houses.near(x0, x1).length > 0 || this.wrecks.near(x0, x1) || this.caves.openIn(x0, x1));
     this.surface.forms = (x) => this.badlands.groupAt(x);
     this.sandNoise = new Noise(seed + 13);
     this.mossNoise = new Noise(seed + 29);
@@ -66,6 +72,7 @@ export class WorldGenerator {
       case 'range': return { kind, c, range: relief.range(c) };
       case 'relief': return { kind, c, tile: relief.tile(c) };
       case 'mountain': return { kind, c, ys: mountains.profile(c) };
+      case 'wreck': return { kind, c, wreck: this.wrecks.site(c) };
       case 'house': return { kind, c, house: this.houses.site(c) };
       case 'bad': return { kind, c, group: this.badlands.group(c) };
       case 'ruin': return { kind, c, site: this.ruins.site(c) };
@@ -76,6 +83,7 @@ export class WorldGenerator {
     if (a.kind === 'range') this.surface.relief.giveRange(a.c, a.range);
     else if (a.kind === 'relief') this.surface.relief.give(a.c, a.tile);
     else if (a.kind === 'house') this.houses.give(a.c, a.house);
+    else if (a.kind === 'wreck') this.wrecks.give(a.c, a.wreck);
     else if (a.kind === 'bad') this.badlands.give(a.c, a.group);
     else if (a.kind === 'ruin') this.ruins.give(a.c, a.site);
     else if (a.kind === 'cave') this.caves.give(a.c, a.r, a.system);
@@ -84,21 +92,23 @@ export class WorldGenerator {
   /** De qué sale cada cosa. (Si aquí faltara algo saldría lo mismo: solo que cada hilo lo calcularía por su cuenta) */
   needs({ kind, c }: Job): Job[] {
     if (kind === 'relief') return this.surface.relief.rangesOf(c).map((c) => ({ kind: 'range', c }));
-    if (kind === 'house') return this.ground(c * HOUSE_CELL - 200, (c + 1) * HOUSE_CELL + 200, false);
+    if (kind === 'house') return this.ground(c * HOUSE_CELL - 200, (c + 1) * HOUSE_CELL + 200, false, false);
+    if (kind === 'wreck') { const [a, b] = wreckSpan(c); return c === 0 ? [] : this.ground(a - 200, b + 200, true, false); }
     if (kind === 'bad') return this.badNeeds(c);
     if (kind === 'ruin') return [...this.ground(c * RUIN_CELL - 900, (c + 1) * RUIN_CELL + 900), ...span(c * RUIN_CELL, (c + 1) * RUIN_CELL - 1, BADLANDS_CELL).map((c): Job => ({ kind: 'bad', c }))];
     if (kind === 'cave') { const R = this.surface.relief; return this.ground(R.valley(c).x - 900, R.valley(c + 1).x + 900); }
     return [];
   }
   /** Lo que hace falta para saber la altura del suelo entre x0 y x1 */
-  ground(x0: number, x1: number, houses = true): Job[] {
-    return [...span(x0, x1, RELIEF_TILE).map((c): Job => ({ kind: 'relief', c })), ...(houses ? span(x0 - 700, x1 + 700, HOUSE_CELL).map((c): Job => ({ kind: 'house', c })) : [])];
+  ground(x0: number, x1: number, houses = true, wrecks = true): Job[] {
+    return [...span(x0, x1, RELIEF_TILE).map((c): Job => ({ kind: 'relief', c })), ...(houses ? span(x0 - 700, x1 + 700, HOUSE_CELL).map((c): Job => ({ kind: 'house', c })) : []),
+      ...(wrecks ? Array.from({ length: wreckCell(x1 + 700) - wreckCell(x0 - 700) + 1 }, (_, i): Job => ({ kind: 'wreck', c: wreckCell(x0 - 700) + i })) : [])];
   }
   private badCaves = new Map<number, Job[]>();
   /** Un grupo de formaciones: el suelo y, cuando ya se sabe por dónde va, las cuevas que pueden abrirse en él */
   private badNeeds(c: number): Job[] {
     const x0 = c * BADLANDS_CELL, x1 = x0 + BADLANDS_CELL, ground = this.ground(x0 - 900, x1 + 900);
-    if (ground.some((j) => !(j.kind === 'relief' ? this.surface.relief : this.houses).has(j.c))) return ground;
+    if (ground.some((j) => !(j.kind === 'relief' ? this.surface.relief : j.kind === 'wreck' ? this.wrecks : this.houses).has(j.c))) return ground;
     let caves = this.badCaves.get(c);
     if (!caves) {
       let t = Infinity, b = -Infinity;
@@ -114,6 +124,7 @@ export class WorldGenerator {
   /** Por dónde cae cada cosa (px) */
   middle({ kind, c }: Job): number {
     if (kind === 'range' || kind === 'cave') return (this.surface.relief.valley(c).x + this.surface.relief.valley(c + 1).x) / 2;
+    if (kind === 'wreck') return c * WRECK_CELL;
     return (c + 0.5) * (kind === 'relief' ? RELIEF_TILE : kind === 'house' ? HOUSE_CELL : kind === 'bad' ? BADLANDS_CELL : RUIN_CELL);
   }
   chunkNeeds(cx: number, cy: number): Job[] {
@@ -204,13 +215,15 @@ export class WorldGenerator {
     // de arriba). La costra transitable (losa) va debajo de esas caras.
     const ENT = new Float32Array(N * N).fill(NaN);
     const badCol = new Uint8Array(N), ruinCol = new Uint8Array(N);
+    // Zonas arruinadas: su roca (con los derrumbes) y sus losas. SOLID: lo lejos que está su roca
+    const wrecks = Array.from({ length: N }, (_, i) => this.wrecks.shape(x0 + i * S)), some = wrecks.some(Boolean), SOLID = some ? new Float32Array(N * N).fill(60) : null;
     for (let i = 0; i < N; i++) {
       const x = x0 + i * S;
       hAll[i] = this.surface.surfaceHeightF(x);
       mCol[i] = mountain && this.surface.mountains.weight(x) > 0 ? 1 : 0;
       wall[i] = mCol[i] || (mountain && this.surface.relief.wall(x) >= 0.02) ? 1 : 0;
       badCol[i] = this.badlands.at(x) ? 1 : 0;
-      ruinCol[i] = !badCol[i] && this.ruins.over(x) ? 1 : 0;     // (fondo sin más: sin losas)
+      ruinCol[i] = !badCol[i] && this.ruins.at(x) ? 1 : 0;     // (fondo sin más: sin losas)
       let enter = NaN, open = false, gPrev = -1;
       for (let j = 0; j < N; j++) {
         const y = y0 + j * S, k = j * N + i;
@@ -249,6 +262,8 @@ export class WorldGenerator {
       for (let j = 0; j < N; j++) {
         const y = y0 + j * S, k = j * N + i, depth = wall[i] ? mountain![k] : y - h;
         let slabD = 99;
+        const wr = wrecks[i];
+        if (wr) { const a = SOLID![k] = wr.rock(x, y), b = Math.max(-7, wr.ledge(x, y)), m = Math.max(0, 10 - Math.abs(a - b)); slabD = Math.min(a, b) - (b < 40 ? m * m / 40 : 0); }     // (roca y losa se funden, sin esquina)     // (la losa, siempre a ras: donde entra en la roca salía un punto negro)
         if (badCol[i] && BG[k] > -99) {
           const g = BG[k];
           if (g > 0) { const dd = crust(i, j); slabD = Number.isNaN(dd) ? Math.max(4, g) : -Math.min(dd, BAD_CRUST - dd); }
@@ -263,6 +278,8 @@ export class WorldGenerator {
         }
         // En la montaña las cuevas dejan siempre un techo, salvo en sus bocas
         if (mCol[i] && depth > 0 && a > depth - MOUNTAIN_ROOF) a = Math.min(a, depth - MOUNTAIN_ROOF + foot + 60 * Mountains.openAt(mouths, x, y));
+        // Y bajo una zona arruinada también: nada de simas al pie de sus moles
+        if (wr && depth > 0) a = Math.min(a, depth - WRECK_ROOF - 60 * this.surface.detailNoise.noise2(x * 0.011, 71.3) + 220 * (1 - Math.min(1, Math.min(x - wr.x0, wr.x0 + wr.w * S - x) / 160)));
         F[k] = Math.min(Math.max(-depth, a), slabD);
       }
     }
@@ -274,7 +291,7 @@ export class WorldGenerator {
     // ── Pasada 3: limpieza ──
     const slabs = (k: number) => BG[k] > 0 && !ruinCol[k % N];
     trimSlivers(F, N, (k) => wall[k % N] === 1 && !slabs(k));
-    cleanup(F, N, hAll, y0, (k) => slabs(k) || (badCol[k % N] === 1 && !wall[k % N]), (x) => badCol[x] === 1);   // (en la montaña, solo las losas de sus formaciones van sueltas a propósito)
+    cleanup(F, N, hAll, y0, (k) => slabs(k) || (wrecks[k % N] !== null && y0 + Math.floor(k / N) * S < hAll[k % N] + 40) || (badCol[k % N] === 1 && !wall[k % N]), (x) => badCol[x] === 1);   // (en la montaña, solo las losas de sus formaciones van sueltas a propósito)
 
     // Recortar el centro (más una muestra para encajar con el chunk vecino)
     const K = FIELD_SIZE, WALL = BG_LUMP_DEPTH + 2;               // (desde ahí el fondo es pared seguro: los bultos de su borde no llegan)
@@ -295,9 +312,12 @@ export class WorldGenerator {
         field[j * K + i] = F[(j + PADDING) * N + i + PADDING];
         const kk = (j + PADDING) * N + i + PADDING, mt = wall[i + PADDING] === 1;
         under[j * K + i] = (mt ? mountain![kk] : y - bank[i]) - SURFACE_BG_MARGIN;
+        // (en las moles de una zona arruinada, lo hondo es lo que falta hasta su borde: así son roca, y no losas)
+        const above = !!wrecks[i + PADDING] && y < hAll[i + PADDING] + 8;
+        if (SOLID && wrecks[i + PADDING]) under[j * K + i] = Math.max(under[j * K + i], -SOLID[kk] - SURFACE_BG_MARGIN);
         // Techo finísimo de una cueva cerrada: detrás hay pared (si no, se colaba una rendija de cielo)
         const u = under[j * K + i];
-        if (u > -14 && u < WALL && F[kk] > -18 && A[kk] > -30 && this.enclosed(F, kk)) under[j * K + i] = WALL;
+        if (!above && u > -14 && u < WALL && F[kk] > -18 && A[kk] > -30 && this.enclosed(F, kk)) under[j * K + i] = WALL;
         sand[j * K + i] = sandy(i, j);
         // Las losas de los badlands son de arenisca (naranja), como en el concepto
         // Por encima de la superficie no hay musgo: ese canal guarda las formaciones de fondo de los badlands (0..1,
@@ -311,7 +331,7 @@ export class WorldGenerator {
     }
     // ── Edificios: al final (la limpieza se comería sus suelos y escaleras, que van sueltos en el aire) ──
     const build = this.buildings.stamp(cx * CHUNK_SIZE, cy * CHUNK_SIZE, K, S, field, under);
-    return { field, under, sand, moss, build: build ?? this.holes(cx, cy, badCol, ruinCol, this.slate(cx, cy), under) };
+    return { field, under, sand, moss, build: build ?? this.holes(cx, cy, badCol, ruinCol, this.slate(cx, cy), under, wrecks) };
   }
 
   /** Lo que se sabe de un trozo sin hacer la cuenta: 'cielo' (nada), 'tierra' (muy por debajo de la superficie; puede haber cuevas) o null */
@@ -325,6 +345,7 @@ export class WorldGenerator {
     top -= FIELD_RANGE + 24;
     if (y0 + CHUNK_SIZE > top) return null;
     // (sobre unas ruinas o una formación, por encima de ellas)
+    if (this.wrecks.near(x0 - 200, x0 + CHUNK_SIZE + 200)) return y0 + CHUNK_SIZE < top - 1500 ? 'cielo' : null;
     for (let x = x0 - 16; x <= x0 + CHUNK_SIZE + 16; x += 8) if (this.badlands.wallAt(x)) return y0 + CHUNK_SIZE < top - FORM_TOP ? 'cielo' : null;
     return 'cielo';
   }
@@ -367,7 +388,7 @@ export class WorldGenerator {
 
   /** Huecos de la pared de las formaciones (de ahí nacen los haces): van en el alfa del material de los edificios, que ahí
    *  nunca hay, con lo demás a 0. En las montañas, b = 160: sigue siendo pizarra */
-  private holes(cx: number, cy: number, badCol: Uint8Array, ruinCol: Uint8Array, out: Uint8Array | null, under: Float32Array): Uint8Array | null {
+  private holes(cx: number, cy: number, badCol: Uint8Array, ruinCol: Uint8Array, out: Uint8Array | null, under: Float32Array, wrecks: (WreckShape | null)[]): Uint8Array | null {
     const ruin = ruinCol.includes(1);
     if (!badCol.includes(1) && !ruin) return out;
     const K = FIELD_SIZE, i0 = cx * CHUNK_SIZE / S, j0 = cy * CHUNK_SIZE / S, isHole = this.badlands.holesFor(cx);
@@ -385,6 +406,11 @@ export class WorldGenerator {
         if (u < RUIN_FOOT) a = 1 - smooth01(u / RUIN_FOOT);
         if (a > 0 && u > 0) a *= 1 - Math.min(1, u / 20) * (1 - clamp01(this.ruins.form((i0 + i) * S, (j0 + j) * S) / 22));
         out[k * 4] = Math.round(RUIN_MARK[0] + (RUIN_MARK[1] - RUIN_MARK[0]) * a);
+        // En una zona arruinada, además: gravilla o cemento (verde bajo) y óxido (azul bajo). Pizarra, no
+        const wr = wrecks[i + PADDING];
+        if (!wr && out[k * 4 + 3] < 32) out[k * 4 + 2] = out[k * 4 + 3] = 0;       // (sin pizarra, sin su marca: al borde de una zona se leía como una raya de óxido)
+        out[k * 4 + 1] = MATTER / 2;                                                  // (verde a medias: ni gravilla, hacia arriba, ni cemento, hacia abajo)
+        if (wr) { const x = (i0 + i) * S, y = (j0 + j) * S; if (out[k * 4 + 2] === 255) out[k * 4 + 3] = 0; out[k * 4 + 1] = Math.round(MATTER * (0.5 + 0.5 * wr.gravel(x, y) - 0.5 * wr.mortar(x, y))); out[k * 4 + 2] = Math.round(MATTER * wr.rust(x, y)); }
       }
     }
     return out;

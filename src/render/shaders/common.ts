@@ -3,7 +3,7 @@ import { bake } from './fixed';
 import {
   MOSS_LIGHT, MOSS_LIGHT_REACH, MOSS_LIGHT_COLOR, MOSS_HAZE, GLOW_HAZE,
   BADLANDS_SHAFT, SHAFT_CAVE_FADE, SHAFT_CAVE_DEPTH, SHAFT_SAMPLES, SHAFT_STEP,
-  LIGHT_KNEE, LIGHT_BURN, SAND_STONES, SAND_WANDER, LIGHT_DARK_STEPS, MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_OPEN_CONE, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
+  LIGHT_KNEE, LIGHT_BURN, SAND_STONES, SAND_WANDER, EDGE_LUMPS, LIGHT_DARK_STEPS, MAX_LIGHTS, SHADOW_STEPS, SHADOW_PENUMBRA, FLASH_OPEN_CONE, FLASH_SPOT_MIN, PRINT_DEPTH, PRINT_WIDTH, SURFACE_BG_MARGIN, SLAB_ABOVE,
 } from '../../config';
 
 // Biblioteca GLSL común. Todos los shaders del juego (terreno, mapas de luz, sprites, haces, agua) leen el mundo y la luz
@@ -91,11 +91,15 @@ float hash(ivec2 p) {
   return float(n) / 4294967295.0;
 }
 float vnoise(vec2 p) {
-  ivec2 i = ivec2(floor(p));
+  // (el hash de las cuatro esquinas a la vez: i + 1 es sumar el multiplicador, y multiplicar enteros es lo que cuesta)
+  const uvec2 K = uvec2(1597334673u, 3812015801u);
+  uvec2 a = uvec2(ivec2(floor(p))) * K, b = a + K;
+  uvec4 n = uvec4(a.x ^ a.y, b.x ^ a.y, a.x ^ b.y, b.x ^ b.y) * 1597334673u;
+  n ^= n >> 16;
+  vec4 h = vec4(n) / 4294967295.0;
   vec2 f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + ivec2(1, 0)), f.x),
-             mix(hash(i + ivec2(0, 1)), hash(i + ivec2(1, 1)), f.x), f.y);
+  return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
 }
 `;
 
@@ -157,21 +161,27 @@ vec3 expose(vec3 c) {
 }
 `;
 
+/** Lo más que se mueve el borde, en px */
+export const LUMP_REACH = EDGE_LUMPS[0][0] + EDGE_LUMPS[1][0];
+/** El borde de la roca ondula en bultos suaves y anchos, como el de las ruinas y las cuevas. Ni grano por píxel ni juntas borradas: dejaban
+ *  el suelo mordido y con píxeles flotando. (El ruido cambia menos de un píxel por píxel: por eso no puede soltar ninguno.)
+ *  Todo lo que dibuje algo pegado a ese borde usa esta cuenta: el terreno, los sprites que se meten detrás y el lecho del agua. Necesita NOISE */
+export const LUMPS = `
+float lumpy(float f, vec2 q) {
+  if (abs(f) > ${(LUMP_REACH + 1).toFixed(1)}) return f;
+  return f + (vnoise(q * ${EDGE_LUMPS[0][1].toFixed(3)} + 3.0) - 0.5) * ${(EDGE_LUMPS[0][0] * 2).toFixed(2)} + (vnoise(q * ${EDGE_LUMPS[1][1].toFixed(3)} + 41.0) - 0.5) * ${(EDGE_LUMPS[1][0] * 2).toFixed(2)};
+}
+`;
+
 /**
- * El borde del terreno píxel a píxel: el campo con el granulado de la tierra, las huellas en la arena y el material.
+ * El borde del terreno píxel a píxel: el campo con su ondulación, las huellas en la arena y el material.
  * Necesita uNormal (el relieve de la roca) declarado antes. Lo usan el terreno (para dibujarlo) y los sprites (que se esconden detrás exactamente del mismo borde).
  */
-export const EDGE = bake(`
+export const EDGE = LUMPS + bake(`
 uniform float uPixel;        // tamaño del píxel de terreno, en píxeles de pantalla
 uniform float uPPU;          // píxeles de pantalla por píxel de juego
-uniform float uRough;        // irregularidad del borde, en píxeles de terreno
-uniform float uRoughFreq;
-uniform float uDirtRough;    // borde granulado de la tierra (no la arena)
-uniform float uDirtClump;
 uniform float uSandGrit;     // ruido del borde arena-roca
 uniform float uSandClump;
-uniform float uChipDepth;    // hasta cuántos píxeles dentro del borde se borran las juntas de las piedras
-uniform float uChipCut;      // lo hondas que tienen que ser las juntas para borrarse (0..1)
 uniform vec4 uPrints[16];    // huellas en la arena: x, y (suelo), fuerza
 uniform float uPrintCount;
 // Barro alrededor del agua: cerca de cada charco (su caja: de orilla a orilla y del nivel al fondo)
@@ -188,7 +198,7 @@ float mudNoise(vec2 p) {
 // El barro abraza la cubeta: distancia a media elipse bajo el nivel del agua (de orilla a orilla y hasta el fondo),
 // y por encima del nivel solo se extiende un poco por los lados. El borde se deshilacha con ruido (nada de cajas).
 float mudAmount(vec2 q) {
-  float m = 0.0, n = mudNoise(q * 0.09) * 0.65 + mudNoise(q * 0.23 + 5.0) * 0.35 - 0.5;
+  float near = 1e6;
   for (int k = 0; k < int(uMudCount); k++) {
     vec4 P = uMudPools[k];
     float cx = (P.x + P.y) * 0.5, hw = max((P.y - P.x) * 0.5, 1.0), top = P.z - 2.0, D = max(P.w - top, 1.0);
@@ -199,9 +209,11 @@ float mudAmount(vec2 q) {
       vec2 g = vec2(dx / (hw * hw), dy / (D * D)) / max(e, 1e-3);
       dist = max(e - 1.0, 0.0) / max(length(g), 1e-4);
     }
-    m = max(m, 1.0 - (dist + n * uMudWidth * 0.9) / uMudWidth);
+    near = min(near, dist);
   }
-  return m;
+  if (near > uMudWidth * 1.5) return 0.0;      // (tan lejos no llega: ni se mira el ruido)
+  float n = mudNoise(q * 0.09) * 0.65 + mudNoise(q * 0.23 + 5.0) * 0.35 - 0.5;
+  return max(0.0, 1.0 - (near + n * uMudWidth * 0.9) / uMudWidth);
 }
 /** Píxel de terreno en el que cae w, y su centro */
 float terrainUnit() { return uPixel / uPPU; }
@@ -209,16 +221,8 @@ struct Edge { float f; bool mud; bool sand; float sandy; float wet; };   // mud 
 /** f = campo en el centro del píxel de terreno q (celda cell); sandA = arena del campo (0..1) */
 Edge terrainEdge(vec2 cell, vec2 q, float f, float sandA) {
   float unit = terrainUnit();
-  if (uRough > 0.0 && uRoughFreq > 0.0) {
-    vec2 p = cell * uRoughFreq;
-    f += (vnoise(p) * 0.65 + vnoise(p * 2.3 + 17.0) * 0.35 - 0.5) * 2.0 * uRough * unit;
-  }
-  // Tierra: borde granulado (granos de 1 píxel y grumos pequeños que entran y salen). La arena y el barro no.
   float mudA = uMudCount > 0.0 ? mudAmount(q) : 0.0;
-  if (uDirtRough > 0.0 && f > -3.0 * unit && f < 3.0 * unit) {
-    float g0 = mix(hash(ivec2(cell)), vnoise(cell * 0.5 + 11.0), uDirtClump) - 0.5;
-    if (sandA + g0 * uSandGrit <= 0.5 && mudA + g0 * uSandGrit <= 0.5) f += (mix(hash(ivec2(cell) + ivec2(23, 61)), vnoise(cell * 0.45 + 3.0), uDirtClump) - 0.5) * 2.0 * uDirtRough * unit;
-  }
+  f = lumpy(f, q);
   // Huellas en la arena (solo visual): bajo el pie apoyado la arena se hunde, con forma suave
   if (uPrintCount > 0.0 && sandA > 0.35 && f > -10.0 && f < 6.0) {
     float wf = 1.0 - smoothstep(2.0, 9.0, -f);   // se apaga suave hacia dentro (sin cortes)
@@ -243,10 +247,6 @@ Edge terrainEdge(vec2 cell, vec2 q, float f, float sandA) {
   e.sandy = sandA + (vnoise(q * 0.05 + 13.0) * 0.65 + vnoise(q * 0.15 + 47.0) * 0.35 - 0.5) * ${SAND_WANDER.toFixed(2)};
   e.sand = e.sandy + (0.5 - high) * ${SAND_STONES.toFixed(2)} + grit * uSandGrit * 0.4 > 0.5;
   return e;
-}
-/** Contorno de piedras: en los primeros píxeles del borde las juntas (stone bajo) se borran y se ve lo de detrás */
-bool chippedAt(Edge e, float stone) {
-  return !e.mud && e.f <= 0.0 && uChipDepth > 0.0 && stone < uChipCut * (1.0 - (-e.f) / uChipDepth);
 }
 `);
 

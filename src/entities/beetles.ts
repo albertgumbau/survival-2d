@@ -10,10 +10,12 @@ import { Toucher } from './props';
 import type { Nest, Nests } from './nests';
 import { Brood } from './brood';
 import { Morgue, Wound, type Hinge } from './corpse';
-import { funnel, shade } from './nest/throat';
+import { dye, funnel, shade } from './nest/throat';
+import { Temper } from './nest/temper';
+import type { Host } from './host';
 import { Slime, dry, strand, type Strand } from './nest/slime';
 import type { NestHole } from './nest/shape';
-import { BUG_MEAT, BEETLE_BLOOD, BEETLE_LIFE,
+import { BUG_MEAT, BEETLE_BLOOD, BEETLE_LIFE, BEETLE_HUNT, LEECH, NEST_TEMPER,
   BEETLE_CELL, BEETLE_CHANCE, BEETLE_FLY_SPEED, BEETLE_FLY_TIME, BEETLE_GROUND_TIME, BEETLE_ALTITUDE, BEETLE_WALK_SPEED, BEETLE_WING_HZ,
   BEETLE_WING_SWING, BEETLE_WING_ALPHA, BEETLE_WING_BLUR, BEETLE_WOBBLE, BEETLE_SCARE, BEETLE_ACCEL, BEETLE_OUCH, NEST_BEETLES, NEST_FAR, NEST_FLY, NEST_LIP, NEST_NEAR, NEST_OUT, NEST_REST, NEST_SHY,
 } from '../config';
@@ -29,6 +31,9 @@ import { BUG_MEAT, BEETLE_BLOOD, BEETLE_LIFE,
 //   - Salir y entrar (EXIT, ENTER): como los escarabajos que viven en galerías. Primero tantean con las patas de delante, asoman la cabeza,
 //     empujan con el tórax, que es lo más ancho, y el abdomen sale después a ondas. El agujero se abre al paso del cuerpo, se queda
 //     pegado con babas y luego se cierra. La mitad de las veces lo hace volando: sale de un salto con las alas abiertas, o entra en picado. Dentro solo se ve lo que cae en el agujero; por el lado por el que sale, pasa por encima del borde.
+//   - No buscan pelea: si su nido se enfurece (nest/temper.ts), o si les pegas, van a por ti (stalk). Te rondan de cara, cogen impulso echándose atrás y se
+//     lanzan en línea recta (charge): si te apartas, pasan de largo. Si te dan, se te enganchan al pecho, clavan el morro y chupan (cling) hasta
+//     llenarse o hasta que te los sacudes. De uno en uno.
 // Todo se calcula mirando a la derecha, como el dibujo, y se refleja al colocarlo (m = 1 derecha, -1 izquierda). Las medidas son
 // píxeles del dibujo entero, respecto al centro del tórax.
 
@@ -73,8 +78,8 @@ interface Leg {
   ax: number; ay: number; aw: number;     // en un agujero: dónde está agarrada, en el mundo, y s que le quedan al paso
 }
 interface Wing { s: Sprite; r: RotSprite; far: boolean; k: number }
-/** den: dentro del nido, sin verse. out: saliendo. dock: volando hacia su agujero. in: metiéndose */
-type Mode = 'fly' | 'land' | 'ground' | 'launch' | 'den' | 'out' | 'dock' | 'in';
+/** den: dentro del nido, sin verse. out: saliendo. dock: volando hacia su agujero. in: metiéndose. charge: embistiendo. cling: enganchado al personaje */
+type Mode = 'charge' | 'cling' | 'fly' | 'land' | 'ground' | 'launch' | 'den' | 'out' | 'dock' | 'in';
 const TUNNEL = 58, PEEK = -11, LIP = 34;  // px del centro del agujero al sitio donde ya no se ve nada de él, al de solo asomar la cabeza y al de estar posado en el borde
 type Act = 'crawl' | 'feel' | 'look' | 'belly' | 'dry';
 /** Un tirón: hasta dónde va (px desde el centro del agujero), en cuánto (s), cuánto se queda ahí (s, de..a) y qué hace mientras */
@@ -108,6 +113,7 @@ interface Beetle {
   hurt: number;                           // s que le quedan doliéndose del golpe
   nest: Nest | null; of: number; slot: number;                   // su nido, si está puesto, el tramo del que es, y cuál de los suyos
   life: number; wound: Wound;
+  sore: number; dare: number; aim: { x: number; y: number }; side: number; clasp: number; full: number; red: number; drip: number;      // s que le dura el enfado propio, s hasta atreverse, hacia dónde embiste, por qué lado se ha enganchado, lo agarrado que está (0..1), y la sangre que lleva
   far: boolean; spot: number; stops: number;                     // ¿explora?, a dónde va (x), y las veces que se posa antes de volver
   door: Door | null; k: number; kv: number;                      // el agujero, lo salido que va (px desde su centro) y a qué velocidad
   heaves: Heave[]; from: number; ht: number; hold: number; act2: Act; fled: boolean; airy: boolean;      // tirones que le quedan, de dónde sale el de ahora, s que lleva y s parado al acabar; airy = esta vez pasa volando
@@ -136,6 +142,13 @@ export class Beetles {
   private loose: Drool[] = [];
   private cells = new Set<number>();
   nests: Nests | null = null;
+  /** El humor de los nidos, el cuerpo al que se agarran, y los que lleva encima (se pintan delante de él) */
+  readonly temper = new Temper();
+  private body: Host | null = null;
+  readonly clings = new Container();
+  /** ¿Lleva alguno encima? */
+  get clinging() { return this.clings.children.length > 1 || this.brood.clings.children.length > 0; }
+  set host(h: Host) { this.body = this.brood.host = h; }
   private settled = new Set<Nest>();
   /** Lo abierto que está cada agujero (px), a qué velocidad cambia, y s que le quedan tragando */
   private lips = new Map<NestHole, { s: number; v: number; gulp: number; want: number }>();
@@ -145,7 +158,8 @@ export class Beetles {
   private age = 0;
 
   private constructor(private world: World, private seed: number, private tex: Record<string, Texture>, private brood: Brood) {
-    brood.touchers = this.touchers;
+    brood.touchers = this.touchers; brood.temper = this.temper;
+    this.clings.addChild(brood.clings);
     this.morgue = brood.morgue = new Morgue(world, this.touchers, (x, y) => this.solid(x, y));
     this.morgue.onBleed = (...a) => this.onBleed?.(...a);
     this.container.addChild(this.morgue.container, brood.container);
@@ -268,7 +282,7 @@ export class Beetles {
       x, y, vx: 0, vy: 0, m: h(4) < 0.5 ? 1 : -1, mode: 'fly', t: 0, time: h(5) * 100, seed: h(6) * 6.283,
       pitch: -0.3, pv: 0, belly: 0, bv: 0, nod: 0, nv: 0, gx: x, gy: y, think: 0, left: between(BEETLE_FLY_TIME) * h(7), hover: false,
       goV: 0, act: 0, buzz: 0, nextBuzz: 1, wing: 1, beat: h(8) * 6.283, stroke: 1, bob: 0, trio: 0, pushX: 0, pushY: 0, hurt: 0,
-      nest: null, of: NaN, slot: 0, life: BEETLE_LIFE, wound: new Wound(), far: false, spot: x, stops: 0, door: null, k: 0, kv: 0, heaves: [], from: 0, ht: 0, hold: 0, act2: 'crawl', airy: false, fled: false, grip: 0, strands: [], mask: null, offX: 0, offY: 0, legs, wings, thorax, abdomen, head,
+      nest: null, of: NaN, slot: 0, life: BEETLE_LIFE, wound: new Wound(), sore: 0, dare: rnd(0.4, 1.2), aim: { x: 1, y: 0 }, side: 1, clasp: 0, full: 0, red: 0, drip: 0, far: false, spot: x, stops: 0, door: null, k: 0, kv: 0, heaves: [], from: 0, ht: 0, hold: 0, act2: 'crawl', airy: false, fled: false, grip: 0, strands: [], mask: null, offX: 0, offY: 0, legs, wings, thorax, abdomen, head,
     };
     this.container.addChild(view, this.slime.view);          // (las babas, siempre por encima)
     this.list.push(b);
@@ -302,6 +316,8 @@ export class Beetles {
   update(dt: number, viewX: number, viewY: number, viewW: number, viewH: number, p: BodyState) {
     dt = Math.min(dt, 1 / 30);
     const cx = viewX + viewW / 2, cy = viewY + viewH / 2;
+    this.body?.update(dt);
+    if (this.nests) this.temper.update(dt, this.nests, p);
     for (let c = Math.floor((viewX - 300) / BEETLE_CELL); c <= Math.floor((viewX + viewW + 300) / BEETLE_CELL); c++) {
       if (this.cells.has(c)) continue;
       this.cells.add(c);
@@ -320,7 +336,7 @@ export class Beetles {
     for (const l of this.lips.values()) l.want = 0;
     for (const b of this.list) {
       if (b.nest && Math.abs(b.x - cx) > viewW * 0.5 + 500 && b.mode !== 'den') this.hide(b);      // fuera de la vista: a casa sin más
-      if (b.mode === 'den') this.rest(b, dt, p, Math.abs(b.home - cx) < viewW * 0.5 + 350, cx, viewW);
+      if (b.mode === 'den') this.rest(b, dt * (this.angry(b, p) ? 8 : 1), p, Math.abs(b.home - cx) < viewW * 0.5 + 350, cx, viewW);
       else this.think(b, dt, p);
       // (el que acaba de esconderse no se coloca, y el que empieza a salir, sí: si no, se vería un instante donde estuvo antes)
       if ((b.mode as Mode) === 'den') continue;
@@ -332,17 +348,23 @@ export class Beetles {
     this.ooze(dt);
   }
 
+  /** Un puñetazo a la roca en (x, y): si es carne de un nido, lo nota */
+  thump(x: number, y: number) { const n = this.nests?.of(x, y); if (n) this.temper.upset(n, NEST_TEMPER.thump); }
+
   /** Un golpe en (x, y): si hay un coleóptero ahí, retrocede encogiéndose, sin caerse. true = le ha dado */
   hitAt(x: number, y: number, dx: number, dy: number, force: number, power = 1): boolean {
     for (const b of this.list) {
       if (b.mode === 'den' || this.boring(b) && b.k < PEEK - 12) continue;
       if (Math.hypot(b.x - x, b.y - y) > 20 && Math.hypot(b.x + b.m * 14 - x, b.y - y) > 14) continue;
+      b.sore = 14; if (b.nest) this.temper.upset(b.nest, b.life - power > 0 ? NEST_TEMPER.hit : NEST_TEMPER.kill);
       // (a medio salir de un agujero no muere: se mete dentro, malherido)
       if ((b.life -= power) <= 0) { if (!b.mask || this.boring(b) && b.k > LIP - 6) { this.die(b, x, y, dx, dy, force); return true; } b.life = 0.1; }
       b.wound.open(power);
       // Latigazo: el golpe entra por el tórax, que sale hacia atrás y gira; la cabeza, el abdomen y las patas se quedan donde
       // estaban y llegan tarde. Cada cosa vuelve con su muelle
       const air = b.mode !== 'ground' && b.mode !== 'launch', q = BEETLE_OUCH, back = dx * b.m;      // back < 0 = le han dado de frente
+      if (b.mode === 'cling') { b.clasp -= 0.55; b.hurt = 0.2; b.pv += back * 5; this.onBleed?.(x, y, dx, dy, 0.8); bleed([b.thorax, b.abdomen, b.head], x, y, dx, dy, 1); return true; }
+      if (b.mode === 'charge') { this.go(b, 'fly'); b.dare = between(BEETLE_HUNT.rest); }
       b.hurt = HURT;
       const cut = bleed([b.thorax, b.abdomen, b.head, ...b.legs.flatMap((L) => [L.rUp, L.rLo])], x, y, dx, dy, 1);
       this.onBleed?.(cut.x, cut.y, dx, dy, 0.8);
@@ -362,6 +384,7 @@ export class Beetles {
   /** Muere: cada pieza cuelga de la suya, y las patas se le van encogiendo (corpse.ts) */
   private die(b: Beetle, x: number, y: number, dx: number, dy: number, force: number) {
     this.dead.add(`${b.of}:${b.slot}`);
+    if (b.full > 0.15) this.body?.onSpill?.(b.x - b.m * 14, b.y + 4, dx, dy, 1 + b.full);          // (la sangre era tuya)
     this.unmask(b); b.door = null;
     for (const s of b.strands) s.on = false;
     this.loose.push(...b.strands);
@@ -387,7 +410,9 @@ export class Beetles {
   private think(b: Beetle, dt: number, p: BodyState) {
     b.t += dt; b.time += dt; b.hurt = Math.max(0, b.hurt - dt);
     const pdx = b.x - p.x, near = Math.hypot(Math.max(0, Math.abs(pdx) - 7), Math.max(0, Math.abs(b.y - (p.y - 35)) - 35));
-    if (b.mode === 'ground' && b.hurt === 0 && near < BEETLE_SCARE * (Math.abs(p.vx) > 60 ? 1.8 : 1)) {
+    const mad = this.angry(b, p); b.sore -= dt;
+    if (mad) { if (b.mode === 'ground' && b.hurt === 0) { b.m = pdx >= 0 ? -1 : 1; this.go(b, 'launch'); } else if (b.mode === 'dock' || b.mode === 'land') { this.go(b, 'fly'); b.door = null; } }
+    else if (b.mode === 'ground' && b.hurt === 0 && near < BEETLE_SCARE * (Math.abs(p.vx) > 60 ? 1.8 : 1)) {
       // Se asusta: se va volando hacia el otro lado
       b.m = pdx >= 0 ? 1 : -1;
       this.go(b, 'launch');
@@ -404,6 +429,9 @@ export class Beetles {
     }
     const vx0 = b.vx, vy0 = b.vy;
     if (b.mode === 'out' || b.mode === 'in') this.tunnel(b, dt, p);
+    else if (b.mode === 'cling') this.suck(b, dt);
+    else if (b.mode === 'charge') this.charge(b, dt);
+    else if (b.mode === 'fly' && mad) this.stalk(b, dt, p);
     else if (b.mode === 'fly' || b.mode === 'land' || b.mode === 'dock') this.fly(b, dt, near, pdx);
     else this.walk(b, dt);
     // Lo blando se queda atrás al acelerar: el abdomen, la cabeza y las patas colgando
@@ -420,12 +448,96 @@ export class Beetles {
     });
     // Alas
     // (un golpe se las corta un instante; luego baten como locas hasta que se rehace)
-    const cut = b.hurt > HURT - 0.09, wild = b.hurt > 0 && !cut;
+    const cut = b.hurt > HURT - 0.09, wild = b.hurt > 0 && !cut || b.mode === 'charge', sits = b.mode === 'cling';
     const inside = this.boring(b) && (b.mode === 'in' ? b.k < (b.airy ? 6 : LIP + 8) : b.heaves.length > 0);
-    const on = cut ? 0 : inside ? (b.buzz > 0 ? 1 : 0) : air || wild || b.buzz > 0 ? 1 : 0;
+    const on = cut ? 0 : sits ? (b.t < 0.35 || Math.sin(b.time * 2.3) * Math.sin(b.time * 0.9) > 0.35 ? 1 : 0) : inside ? (b.buzz > 0 ? 1 : 0) : air || wild || b.buzz > 0 ? 1 : 0;
     b.wing += (on - b.wing) * ease(dt, on ? 0.03 : 0.06);
     b.stroke += ((air && !inside || wild && !inside ? 1 : 0) - b.stroke) * ease(dt, 0.05);
     b.beat += dt * 6.283 * BEETLE_WING_HZ * (wild ? 1.35 : 1) * (1 + 0.08 * Math.sin(b.time * 7 + b.seed));
+  }
+
+  // ── A por el personaje ──
+  /** ¿Va a por él? Si su nido está furioso y lo tiene cerca, o si le ha pegado. Harto de sangre, no */
+  private angry(b: Beetle, p: BodyState) { return !!this.body && b.full < 1 && (!!b.nest && this.temper.rages(b.nest) && this.temper.reach(b.nest, p.x, p.y) || b.sore > 0); }
+
+  /** Empuja el cuerpo en el aire hacia esa velocidad, y lo inclina hacia ese cabeceo */
+  private push(b: Beetle, dt: number, wx: number, wy: number, k: number, cap: number, goal: number, stiff = 45) {
+    b.vx += clamp((wx - b.vx) * k, -cap, cap) * dt; b.vy += clamp((wy - b.vy) * k, -cap, cap) * dt;
+    this.move(b, dt);
+    b.pv += ((goal - b.pitch) * stiff - b.pv * 2 * Math.sqrt(stiff)) * dt; b.pitch += b.pv * dt;
+  }
+  private look(b: Beetle, m: number) { if (m !== b.m) { b.m = m; for (const L of b.legs) L.ox = -L.ox; } }
+
+  /** Lo ronda de cara, a media altura, balanceándose. Cuando le toca y no hay otro en ello, embiste */
+  private stalk(b: Beetle, dt: number, p: BodyState) {
+    const A = BEETLE_HUNT, side = Math.sign(b.x - p.x) || 1, slot = this.list.filter((o) => o !== b && o.mode === 'fly' && Math.sign(o.x - p.x) === side && Math.abs(o.x - p.x) < Math.abs(b.x - p.x)).length;
+    const gx = p.x + side * (A.stalk + slot * 46) + 12 * Math.sin(b.time * 1.3 + b.seed), g = this.ground(b.x, b.y, 90);
+    const gy = Math.min(p.y - 36 - A.high + 9 * Math.sin(b.time * 2.1 + b.seed), g - 44), dx = gx - b.x, dy = gy - b.y, d = Math.hypot(dx, dy) || 1, top = Math.min(150, d * 2.2);
+    b.hover = false; b.left = Math.max(b.left, 2);
+    this.look(b, d > 260 ? Math.sign(dx) : -side);
+    const fwd = clamp(b.vx * b.m / 120, -0.8, 1);
+    this.push(b, dt, dx / d * top, dy / d * top, 3, BEETLE_ACCEL * 1.7, -0.36 + 0.24 * fwd);
+    if (d < 46 && b.hurt === 0 && (b.dare -= dt) <= 0) {
+      if (this.body!.down || this.list.some((o) => o.mode === 'charge' || o.mode === 'cling')) b.dare = rnd(0.4, 1);
+      else { this.go(b, 'charge'); b.aim.x = 0; }
+    }
+  }
+
+  /** Se echa atrás encabritándose, zumbando más fuerte, y sale disparado hacia donde estabas */
+  private charge(b: Beetle, dt: number) {
+    const A = BEETLE_HUNT, H = this.body!, q = H.part(1), t = b.t - A.wind;
+    if (t < 0) {
+      const u = b.t / A.wind;
+      this.push(b, dt, -b.m * 46 * (1 - u), -26 * (1 - u), 6, 420, -0.36 - 0.5 * u, 90);
+      if (Math.sign(q.x - b.x) !== b.m && Math.abs(q.x - b.x) > 14) this.look(b, -b.m);
+      return;
+    }
+    if (!b.aim.x) { const dx = q.x - b.x, dy = q.y + 4 - b.y, l = Math.hypot(dx, dy) || 1; b.aim.x = dx / l || 1e-3; b.aim.y = dy / l; this.look(b, Math.sign(b.aim.x) || 1); b.pv += 4; }
+    this.push(b, dt, b.aim.x * A.dash, b.aim.y * A.dash, 14, 1900, Math.atan2(b.aim.y, Math.abs(b.aim.x)) * 0.8 - 0.05, 220);
+    const c = Math.cos(b.pitch), s = Math.sin(b.pitch), nx = b.x + b.m * 20 * c, ny = b.y + 20 * s;
+    if (!H.down) for (const [i, r] of [[1, 17], [2, 12], [0, 14]]) {
+      const v = H.part(i);
+      if (Math.hypot(v.x - nx, v.y - ny) > r && Math.hypot(v.x - b.x, v.y - b.y) > r) continue;
+      b.side = Math.sign(b.x - q.x) || 1; this.look(b, -b.side);
+      H.bite(1, q.x + b.side * 6, q.y + 3, -b.side, 0.75, 75, BEETLE_HUNT.pain);
+      this.go(b, 'cling'); b.clasp = 1; b.grip = 0; b.drip = 0.3; this.clings.addChild(b.view);
+      return;
+    }
+    // Contra la roca, o de largo
+    const stop = t > 0.12 && Math.hypot(b.vx, b.vy) < A.dash * 0.35;
+    if (stop) { b.hurt = 0.35; b.pv -= 6; b.vx = -b.aim.x * 60; b.vy = -30; }
+    if (stop || t > A.time) { this.go(b, 'fly'); b.dare = between(A.rest); b.gx = b.x + b.m * 60; b.gy = b.y - 30; b.think = 1; }
+  }
+
+  /** Enganchado al pecho: el morro dentro, las patas abrazándolo y el abdomen bombeando */
+  private suck(b: Beetle, dt: number) {
+    const H = this.body!, q = H.part(1), L = LEECH.beetle, x = b.x, y = b.y;
+    b.clasp = Math.min(1, b.clasp + 0.1 * dt) - H.jolt * L.feel;
+    if (b.clasp <= 0) { this.drop(b); b.vx = b.side * 150 + H.vx * 0.4; b.vy = -80; b.hurt = HURT; b.pv -= 9; b.dare = between(BEETLE_HUNT.rest) + 1; return; }
+    if (H.jolt > 0) { b.pv -= H.jolt * 9; b.bv += H.jolt * 9; }
+    const pull = 0.5 - 0.5 * Math.cos(b.t * 4.4), dig = Math.min(1, b.t / 0.3), k = ease(dt, 0.05);
+    b.x += (q.x + b.side * (27 - 4 * dig + 1.5 * pull) - b.x) * k; b.y += (q.y + 9 - b.y) * k;
+    b.vx = (b.x - x) / dt; b.vy = (b.y - y) / dt; b.pushX = b.pushY = 0;
+    b.pv += ((-0.42 - 0.06 * pull - b.pitch) * 160 - b.pv * 15) * dt; b.pitch += b.pv * dt;
+    b.nv += (0.12 + 0.1 * pull) * 320 * dt; b.bv += 190 * dt * (0.05 + 0.2 * pull);
+    b.grip += (1 - b.grip) * ease(dt, 0.06);
+    b.full = Math.min(1, b.full + dt / L.fill); this.stain(b);
+    H.bear(L.drag, L.sip, dt);
+    if ((b.drip -= dt) <= 0) { b.drip = rnd(0.25, 0.7); H.onDrip?.(q.x + b.side * 6, q.y + 5); if (Math.random() < 0.6) H.tug(b.side * 22); }
+    if (b.full >= 1) { this.drop(b); b.vx = b.side * 50; b.vy = -30; b.sore = 0; b.far = true; b.stops = 0; b.gx = b.x + b.side * 90; b.gy = b.y - 60; b.think = 1.2; }
+  }
+
+  private drop(b: Beetle) {
+    for (const o of this.list) if (o !== b) o.dare = Math.max(o.dare, rnd(1, 1.8));                // (un respiro antes del siguiente)
+    this.go(b, 'fly'); this.container.addChildAt(b.view, 0); b.grip = 0; b.hover = false;
+    for (const L of b.legs) { L.ovx = L.ovy = 0; }
+  }
+
+  /** La sangre que lleva se le ve a través del abdomen */
+  private stain(b: Beetle) {
+    if (b.full === b.red || Math.abs(b.full - b.red) < 0.04 && b.full > 0 && b.full < 1) return;
+    b.red = b.full;
+    dye(b.abdomen, 0xff0000 | Math.round(255 - 150 * b.full) << 8 | Math.round(255 - 165 * b.full));
   }
 
   /** Volando: va de un punto a otro; cuando le toca, busca dónde posarse y baja */
@@ -528,6 +640,7 @@ export class Beetles {
   /** Dentro del todo: ni se ve ni toca nada */
   private hide(b: Beetle) {
     this.go(b, 'den');
+    b.full = 0; this.stain(b); b.sore = 0;
     b.view.visible = false; b.left = between(NEST_REST); b.vx = b.vy = 0; b.pushX = b.pushY = 0;
     b.x = b.home; b.y = b.nest!.im.y; b.door = null; for (const s of b.strands) s.on = false; this.unmask(b);
     b.touch.vx = b.touch.vy = 0; b.touch.y = -1e7; for (const p of b.touch.parts) p.y = -1e7;
@@ -563,7 +676,8 @@ export class Beetles {
 
   private rest(b: Beetle, dt: number, p: BodyState, seen: boolean, cx: number, viewW: number) {
     if ((b.left -= dt) > 0) return;
-    if (this.about(b.nest!) + this.brood.outside(b.nest!) >= NEST_OUT) { b.left = 1.5; return; }           // bastantes hay ya fuera
+    const mad = this.angry(b, p);
+    if (!mad && this.about(b.nest!) + this.brood.outside(b.nest!) >= NEST_OUT) { b.left = 1.5; return; }           // bastantes hay ya fuera
     if (!seen) {
       // Con el nido lejos de la vista, el que explora puede estar ya por aquí: entra volando desde fuera de la pantalla
       if (!b.far) return;
@@ -575,12 +689,12 @@ export class Beetles {
       b.view.visible = true;
       return;
     }
-    const d = this.pick(b, p);
+    const d = this.pick(b, mad ? null : p);
     if (!d) { b.left = 1.5; return; }
     this.go(b, 'out');
-    b.door = d; b.m = Math.sign(d.dx); b.k = -TUNNEL; b.kv = 0; b.offX = b.offY = 0; b.fled = false; b.grip = 1; b.airy = Math.random() < NEST_FLY;
-    const script = b.airy ? [...EXIT_FLY] : [...EXIT]; if (Math.random() < 0.3) script.splice(b.airy ? 2 : 3, 0, ...PEEP);
-    this.heave(b, this.fit(d.hole, script));
+    b.door = d; b.m = Math.sign(d.dx); b.k = -TUNNEL; b.kv = 0; b.offX = b.offY = 0; b.fled = false; b.grip = 1; b.airy = mad || Math.random() < NEST_FLY;
+    const script = b.airy ? [...EXIT_FLY] : [...EXIT]; if (!mad && Math.random() < 0.3) script.splice(b.airy ? 2 : 3, 0, ...PEEP);
+    this.heave(b, this.fit(d.hole, mad ? script.map(([k, dur, [a, z], act]): Heave => [k, dur * 0.5, [a * 0.3, z * 0.3], act]) : script));
     b.x = d.hole.x + d.dx * b.k; b.y = d.hole.y + d.dy * b.k;
     b.pitch = Math.atan2(d.dy, Math.abs(d.dx)); b.pv = b.belly = b.bv = b.nod = b.nv = 0; b.wing = b.stroke = 0; b.buzz = 0;
     for (const L of b.legs) { L.t = 1; L.ox = L.oy = L.ovx = L.ovy = 0; L.aw = -1; }
@@ -635,7 +749,7 @@ export class Beetles {
   /** Por el agujero, a tirones suaves (EXIT, ENTER). Al acabar de salir, abre las alas y se va volando */
   private tunnel(b: Beetle, dt: number, p: BodyState) {
     const d = b.door!, h = d.hole, out = b.mode === 'out';
-    if (out && !b.fled && Math.hypot(h.x - p.x, h.y - p.y + 35) < NEST_SHY) { if (b.k < 12 && b.heaves.length) this.flee(b); else if (b.act2 === 'dry') b.heaves = []; }
+    if (out && !b.fled && !this.angry(b, p) && Math.hypot(h.x - p.x, h.y - p.y + 35) < NEST_SHY) { if (b.k < 12 && b.heaves.length) this.flee(b); else if (b.act2 === 'dry') b.heaves = []; }
     const was = b.k, now = b.heaves[0];
     if (now) {
       b.ht += dt;
@@ -686,7 +800,7 @@ export class Beetles {
 
   /** En un agujero, cada pata se agarra a la carne y ahí se queda mientras pasa el cuerpo; cuando ya no llega, da un paso. Tanteando, las
    *  de delante se adelantan y van tocando el borde */
-  private hold(b: Beetle, L: Leg, i: number) {
+  private clutch(b: Beetle, L: Leg, i: number) {
     const d = L.def, front = d.home > 10, kick = b.act2 === 'belly' && d.home < -10, w = b.time;
     const feel = front && b.act2 === 'feel' ? 1 : 0, s = w * 5 + (d.far ? 2.4 : 0);
     const to = this.spotOn(b, d.home * 0.9 + (front ? 6 : 0) + feel * (4 + 3 * Math.sin(s)) + (kick ? 3 * Math.sin(w * 8 + i) : 0), 15 - feel * (4 - 4 * Math.cos(s)));
@@ -695,6 +809,13 @@ export class Beetles {
     else if (feel || kick || L.aw > 0) { const e = feel || kick ? 0.12 : 0.3; L.ax += (to.x - L.ax) * e; L.ay += (to.y - L.ay) * e; L.aw = Math.max(0, L.aw - 1 / 60); }
     else if ((Math.abs(off) > 7 || gap > 11) && !b.legs.some((o) => o !== L && o.def.trio !== d.trio && o.aw > 0)) L.aw = 0.16;
     L.x += (L.ax - L.x) * b.grip; L.y += (L.ay - L.y) * b.grip;
+  }
+
+  /** Enganchado, las patas lo abrazan: las de delante al pecho, las de atrás a la cadera */
+  private hug(b: Beetle, L: Leg) {
+    const d = L.def, H = this.body!, c = H.part(1), h = H.part(0), u = d.home > 10 ? 0 : d.home > -10 ? 0.6 : 1.25, far = d.far ? 4 : 0;
+    const x = c.x + (h.x - c.x) * u + b.side * (u ? 4 : 1) - b.side * far, y = c.y + (h.y - c.y) * u + (u ? 0 : -4) + far * 0.5;
+    L.x += (x - L.x) * b.grip; L.y += (y - L.y) * b.grip;
   }
 
   /** Los agujeros se abren y se cierran despacio, y las babas se estiran, se rompen y gotean */
@@ -810,11 +931,14 @@ export class Beetles {
 
   // ── Dibujo ──
   private pose(b: Beetle) {
-    const m = b.m, hole = this.boring(b), air = hole || b.mode === 'fly' || b.mode === 'land' || b.mode === 'dock', w = b.time, q = b.seed;
+    const m = b.m, hole = this.boring(b), sits = b.mode === 'cling', air = hole || sits || b.mode === 'charge' || b.mode === 'fly' || b.mode === 'land' || b.mode === 'dock', w = b.time, q = b.seed;
     // En el aire flota un poco (solo el dibujo): un vaivén lento
-    const sway = air && !hole ? BEETLE_WOBBLE * b.wing : 0;
+    const sway = air && !hole && !sits ? BEETLE_WOBBLE * b.wing : 0;
     const X = b.x, Y = b.y + sway * 1.6 * Math.sin(w * 3.1 + q);
-    const rx = Math.round(X), ry = Math.round(Y);
+    // (enganchado, en la cuadrícula de píxeles del personaje)
+    const hip = sits ? this.body!.hip : null;
+    if (hip) { b.offX = Math.abs(X - hip.x - b.offX) > 0.7 ? Math.round(X - hip.x) : b.offX; b.offY = Math.abs(Y - hip.y - b.offY) > 0.7 ? Math.round(Y - hip.y) : b.offY; }
+    const rx = hip ? hip.x + b.offX : Math.round(X), ry = hip ? hip.y + b.offY : Math.round(Y);
     const turn = (v: { x: number; y: number }, a: number) => { const c = Math.cos(a), s = Math.sin(a); return { x: v.x * c - v.y * s, y: v.x * s + v.y * c }; };
     const put = (r: RotSprite, x: number, y: number, a: number) => {
       r.sprite.position.set(rx + m * Math.round(x), ry + Math.round(y));
@@ -836,10 +960,10 @@ export class Beetles {
         const hang = turn(d.air, b.pitch * 0.7 + (d.belly ? b.belly : 0));
         const fx = hang.x + L.ox, fy = hang.y + L.oy;
         L.x = X + m * (fx + (d.home - fx) * reach); L.y = Y + fy + (STAND + 1 - fy) * reach;
-        if (hole) this.hold(b, L, i);
+        if (hole) this.clutch(b, L, i); else if (sits) this.hug(b, L);
         L.tx = L.x; L.ty = L.y;
       }
-      const foot = this.above(L, hip, m * (L.x - rx), L.y - ry, rx, ry, m, hole);
+      const foot = this.above(L, hip, m * (L.x - rx), L.y - ry, rx, ry, m, hole || sits);
       this.bend(L, hip, foot.x, foot.y, put);
       const part = b.touch.parts[i + 1];
       part.x = L.x; part.y = L.y - 2;

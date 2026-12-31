@@ -1,7 +1,9 @@
 import { mulberry32, hashInt } from '../../util/random';
-import { RUIN_CELL, RUIN_CHANCE, RUIN_HEIGHT, RUIN_START_CLEAR } from '../../config';
+import { GEN_STEP, WRECK_RUINS, RUIN_CELL, RUIN_CHANCE, RUIN_HEIGHT, RUIN_START_CLEAR } from '../../config';
 import { chamfer } from '../../util/chamfer';
 import type { Surface } from './surface';
+import type { WreckSites } from './wrecks';
+import type { WreckShape } from './wreckShape';
 
 // Ruinas de piedra: paredes rotas en la superficie, detrás del jugador. Van por el mismo sitio que las formaciones de los
 // badlands (pared de fondo sin choque, con su sombra y con haces por los huecos), pero sin losas y con su propia piedra.
@@ -38,6 +40,11 @@ export class Ruins {
   /** Lo que ya ha buscado otro hilo */
   give(c: number, r: Ruin | null) { if (!this.sites.has(c)) this.sites.set(c, r); }
 
+  /** Lo pone el generador: las zonas arruinadas, que son de la misma pared */
+  big: WreckSites | null = null;
+  /** ¿Hay ruinas, pequeñas o de una zona, en la columna x? */
+  at(x: number): boolean { return this.over(x) !== null || !!this.big?.near(x, x + 1); }
+
   /** La ruina de la columna x (con margen), si la hay. Cada una queda entera en su tramo */
   over(x: number, margin = EDGE): Ruin | null {
     const r = this.site(Math.floor(x / RUIN_CELL));
@@ -67,8 +74,38 @@ export class Ruins {
 
   /** Dentro de una ruina (> 0, px) o fuera (< 0); -99 lejos de todas */
   form(x: number, y: number): number {
-    const r = this.over(x);
-    if (!r) return -99;
+    const r = this.over(x), own = r ? this.sample(r, x, y) : -99, b = this.big?.shape(x);
+    if (!b) return own;
+    let v = Math.max(own, b.wall(x, y));
+    for (const q of this.among(b)) if (Math.abs(x - q.x) <= q.half + EDGE) v = Math.max(v, this.sample(q, x, y));
+    return v;
+  }
+
+  private mixed = new Map<number, Ruin[]>();
+  /** Alguna ruina pequeña más en los claros de una zona arruinada, con el pie metido en el escombro */
+  private among(b: WreckShape): Ruin[] {
+    let o = this.mixed.get(b.x0);
+    if (o) return o;
+    o = [];
+    const R = mulberry32(hashInt(b.x0, 7211, this.seed)), end = b.x0 + b.w * GEN_STEP;
+    for (let t = 0; t < 160 && o.length < WRECK_RUINS; t++) {
+      const k = R(), kind: Kind = k < 0.45 ? 'arco' : k < 0.75 ? 'hastial' : 'muro', half = Math.round(kind === 'arco' ? 85 + R() * 15 : 66 + R() * 24), x = Math.round(b.x0 + half + 60 + R() * (end - b.x0 - 2 * half - 120)), seed = Math.floor(R() * 1e7) * 100 + 40 + Math.floor(R() * 60);     // (los arcos, enteros: medio arco solo era un poste)
+      if (o.some((q) => Math.abs(q.x - x) < 420)) continue;
+      let ok = true, clear = 0, n = 0, lo = Infinity, hi = -Infinity, last = NaN;
+      for (let q = -half - 30; q <= half + 30 && ok; q += 10) {
+        const X = x + q, g = this.s.surfaceHeightF(X), near = this.over(X, 34);
+        if (near || Math.abs(g - last) > CLIFF || b.rock(X, g - 64) < 0) ok = false;      // (ni pegada a otra, ni en un cortado, ni enterrada)
+        lo = Math.min(lo, g); hi = Math.max(hi, g); last = g; n++;
+        if ([40, 90, 140].every((u) => b.wall(X, g - u) < -4 && b.rock(X, g - u) > 4)) clear++;
+      }
+      if (ok && hi - lo < WIDE + 40 && clear / n > 0.55) o.push({ cell: 1e7 + b.x0 * 4 + o.length, kind, x, half, base: Math.round(this.s.surfaceHeightF(x)), seed });
+    }
+    if (this.mixed.size > 20) this.mixed.clear();
+    this.mixed.set(b.x0, o);
+    return o;
+  }
+
+  private sample(r: Ruin, x: number, y: number): number {
     let S = this.shapes.get(r.cell);
     if (!S) { if (this.shapes.size > 40) this.shapes.clear(); this.shapes.set(r.cell, S = this.build(r)); }
     const fx = (x - S.x0) / CELL - 0.5, fy = Math.min((y - S.top) / CELL - 0.5, S.h - 1.001);   // (hacia abajo sigue: el pie se mete en la tierra)
@@ -233,6 +270,20 @@ export class Ruins {
       for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; t[k] = (d[k - (i ? 1 : 0)] + 2 * d[k] + d[k + (i < w - 1 ? 1 : 0)]) / 4; }
       for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; d[k] = (t[k - (j ? w : 0)] + 2 * t[k] + t[k + (j < h - 1 ? w : 0)]) / 4; }
     }
+    // El suavizado parte los cuellos finos: lo que solo cuelga de uno se quita, que si no queda una piedra en el aire
+    const near = new Uint8Array(w * h), q: number[] = [], CORE = 2.5;
+    const grow = (tag: number, min: number) => {
+      while (q.length) { const k = q.pop()!, i = k % w; for (const n of [i ? k - 1 : -1, i < w - 1 ? k + 1 : -1, k - w, k + w]) if (n >= 0 && n < d.length && !near[n] && d[n] > min) { near[n] = tag; q.push(n); } }
+    };
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; if (d[k] > 0 && up - (j + 0.5) * CELL <= ground(((i + 0.5) * CELL - r.half - EDGE) * flip) + 10) { near[k] = 1; q.push(k); } }
+    const foot = q.slice(); grow(1, CORE);
+    // Los macizos que no llegan al suelo, fuera enteros, con su borde
+    for (let k = 0; k < d.length; k++) if (d[k] > CORE && !near[k]) { near[k] = 2; q.push(k); }
+    for (let p = 0, ring = q.splice(0); p < 4 && ring.length; p++) { const next: number[] = []; for (const k of ring) { const i = k % w; for (const n of [i ? k - 1 : -1, i < w - 1 ? k + 1 : -1, k - w, k + w]) if (n >= 0 && n < d.length && !near[n] && d[n] > 0) { near[n] = 2; next.push(n); } } ring = next; }
+    // Y lo que quede suelto alrededor
+    for (let k = 0; k < d.length; k++) if (near[k] === 1) q.push(k);
+    q.push(...foot); grow(1, 0);
+    for (let k = 0; k < d.length; k++) if (d[k] > 0 && near[k] !== 1) d[k] = -CORE;
     return { x0: r.x - r.half - EDGE, top: r.base - up, w, h, d };
   }
 }

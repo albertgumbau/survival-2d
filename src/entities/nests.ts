@@ -24,13 +24,12 @@ export class Nests {
   readonly view: Container;
   private pane: Pane;
   /** Lo que mueve la carne: pisadas [x, y, hundido, -] y bultos dentro de los agujeros llenos [x, y, radio, px que empujan] (ver shaders/house.ts) */
-  private flesh = new UniformGroup({ uStreet: { value: 0, type: 'f32' }, uGround: { value: 0, type: 'f32' },
+  private flesh = new UniformGroup({ uStreet: { value: 0, type: 'f32' }, uGround: { value: 0, type: 'f32' }, uSkyTop: { value: new Float32Array(4), type: 'vec4<f32>' }, uSkyLow: { value: new Float32Array(3), type: 'vec3<f32>' },
     uPokes: { value: new Float32Array(8 * 4), type: 'vec4<f32>', size: 8 }, uPokeCount: { value: 0, type: 'f32' },
     uLumps: { value: new Float32Array(20 * 4), type: 'vec4<f32>', size: 20 }, uLumpCount: { value: 0, type: 'f32' } });
   /** Agujeros que se abren (+) o se cierran (-) al pasar un bicho: [x, y, radio, px] (los pone beetles.ts) */
   lips: number[][] = [];
   private pokes: { x: number; y: number; s: number; leg: number }[] = [];
-  private time = 0;
   private list = new Map<number, Nest>();
   /** Lo que ha dicho el otro hilo de cada tramo (null = ahí no hay) */
   private built = new Map<number, NestData | null>();
@@ -146,18 +145,24 @@ export class Nests {
     return any;
   }
 
-  private fleshAt(x: number, y: number) {
-    for (const { im } of this.list.values()) { const c = Math.floor(x) - im.x, r = Math.floor(y) - im.y; if (c >= 0 && r >= 0 && c < im.w && r < im.h) return im.tiles[r * im.w + c] === 2; }
-    return false;
+  /** El nido del que es la carne en (x, y) */
+  of(x: number, y: number): Nest | null {
+    for (const n of this.list.values()) { const { im } = n, c = Math.floor(x) - im.x, r = Math.floor(y) - im.y; if (c >= 0 && r >= 0 && c < im.w && r < im.h && im.tiles[r * im.w + c] === 2) return n; }
+    return null;
   }
+  /** El que se pisa con los pies en (x, y) */
+  under(x: number, y: number) { for (const d of [0, -6, 6]) { const n = this.of(x + d, y + 3); if (n) return n; } return null; }
+  /** Lo enfadado que está cada uno (lo dice beetles.ts): lo de los agujeros llenos se revuelve más */
+  mood: (n: Nest) => number = () => 0;
+  private stirred = new Map<number, number>();
 
   /** La carne cede bajo los pies, como la arena (World.updateFootprints), y al soltarla vuelve despacio. Solo se ve: no cambia los choques */
   animate(dt: number, feet: { x: number; y: number; down: boolean }[]) {
-    this.time += dt;
+    for (const n of this.list.values()) this.stirred.set(n.cell, (this.stirred.get(n.cell) ?? 0) + dt * (1 + 5 * Math.min(1, this.mood(n))));
     feet.forEach((f, i) => {
       let cur = this.pokes.find((p) => p.leg === i);
       if (cur && (!f.down || Math.abs(cur.x - f.x) > 1.5)) { cur.leg = -1; cur = undefined; }
-      if (!cur && f.down && this.fleshAt(f.x, f.y + 3)) {
+      if (!cur && f.down && this.of(f.x, f.y + 3)) {
         if (this.pokes.length >= 8) this.pokes.shift();
         this.pokes.push({ x: f.x, y: f.y, s: 0, leg: i });
       }
@@ -167,10 +172,10 @@ export class Nests {
   }
 
   /** Lo que se mueve la carne de los que se ven */
-  private stir(seen: NestData[]) {
+  private stir(seen: Nest[]) {
     const u = this.flesh.uniforms, a = u.uPokes as Float32Array, b = u.uLumps as Float32Array;
     this.pokes.forEach((p, i) => a.set([p.x, p.y, p.s * p.s * (3 - 2 * p.s), 0], i * 4));
-    const all = seen.flatMap((im) => im.full).slice(0, 8).flatMap((q) => curled(this.time, q.x * 0.7).map(([x, y, r, k]) => [q.x + x * q.r, q.y + y * q.r, r * q.r, k * q.r * NEST_STIR]));
+    const all = seen.flatMap((n) => n.im.full.map((q) => ({ q, t: this.stirred.get(n.cell) ?? 0 }))).slice(0, 8).flatMap(({ q, t }) => curled(t, q.x * 0.7).map(([x, y, r, k]) => [q.x + x * q.r, q.y + y * q.r, r * q.r, k * q.r * NEST_STIR]));
     all.unshift(...this.lips.slice(0, 4)); all.length = Math.min(all.length, 20);
     all.forEach((q, i) => b.set(q, i * 4));
     u.uPokeCount = this.pokes.length; u.uLumpCount = all.length;
@@ -179,11 +184,12 @@ export class Nests {
   draw(r: Renderer, vx: number, vy: number, viewW: number, viewH: number, zoom: number, w: number, h: number) {
     const next = this.cold.shift();
     if (next && !next.destroyed) (r as WebGLRenderer).texture.initSource(next.texture.source);
-    const shown: NestData[] = [];
-    for (const { im, views } of this.list.values()) {
+    const shown: Nest[] = [];
+    for (const n of this.list.values()) {
+      const { im, views } = n;
       const seen = im.x < vx + viewW && im.x + im.w > vx && im.y < vy + viewH && im.y + im.h > vy;
       for (const s of views) s.visible = seen;
-      if (seen) shown.push(im);
+      if (seen) shown.push(n);
       if (seen) this.props.bury(im.x, im.x + im.w, (x, y) => { const c = Math.floor(x) - im.x, r = Math.floor(y) - im.y; return c >= 0 && r >= 0 && c < im.w && r < im.h && im.tiles[r * im.w + c] === 2; });
     }
     this.stir(shown);

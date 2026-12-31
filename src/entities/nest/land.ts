@@ -74,7 +74,7 @@ export function findNest(gen: WorldGenerator, seed: number, c: number, half: (se
   const rock = new Rock(gen), STEP = 4;
   for (let t = 0; t < NEST_TRIES; t++) {
     const x = Math.round((c * NEST_CELL + NEST_REACH + r(10 + t) * (NEST_CELL - 2 * NEST_REACH)) / 2) * 2;
-    if (Math.abs(x) < NEST_START_CLEAR || gen.houses.near(x - 520, x + 520).length) continue;
+    if (Math.abs(x) < NEST_START_CLEAR || gen.houses.near(x - 520, x + 520).length || gen.wrecks.near(x - 420, x + 420)) continue;
     let ok = true;
     for (let q = -240; q <= 240 && ok; q += 20) if (gen.poolDipAt(x + q) > 0 || gen.ruins.over(x + q)) ok = false;
     if (!ok || gen.mouthIn(x - NEST_REACH - 60, x + NEST_REACH + 60)) continue;
